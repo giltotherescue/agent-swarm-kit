@@ -129,8 +129,10 @@ Waiting on you items that have sat for 14 days or more. Without a worker, ask ea
 Quick lookups, coordination and messages stay with the bots. All coding (any size), anything over about
 15 minutes, design, deep research, bulk scraping, and work for a specific model go to the worker.
 Connectors for OWNER's own accounts; treg for paid data and the private tools it connects to (Search
-Console, Google Ads); a worker task that needs a tool gets an API key through with-secrets. See
-docs/which-tool-when.md.
+Console, Google Ads); a worker task that needs a tool gets an API key through with-secrets. Every task
+on that worker can use every key the worker can decrypt, not just the task you meant it for, so only
+add keys that are safe to share with all of them (read-only, spending-capped). See
+docs/which-tool-when.md and docs/secrets.md.
 
 ## Setup choices
 Filled in during setup (SETUP-WITH-GROKBOT.md). Each choice, the date, and why:

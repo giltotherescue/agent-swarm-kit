@@ -98,7 +98,9 @@ tmux on one pinned worker, kept up by its own supervisor ([orchestrators.md](orc
 
 Give the worker an API key for that tool in an encrypted bundle ([secrets.md](secrets.md)), and have the
 task call the tool's API with `with-secrets`. For example, a worker task that must read your CRM to write
-personalized follow-ups gets a read-only CRM key. Keep it to the keys the task needs.
+personalized follow-ups gets a read-only CRM key. The key is not limited to that task: every task on
+that worker can use every key the worker can decrypt ([secrets.md](secrets.md), "Honest limit"). Add only
+keys that are safe to share with every task on that worker, such as read-only or spending-capped keys.
 
 ## Quick decision path
 

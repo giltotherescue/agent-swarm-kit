@@ -145,7 +145,10 @@ first (ground rule 5). Read `docs/which-tool-when.md` for when a connector is be
 same account.
 
 **A worker task that needs one of their tools.** Give the worker an API key for that tool in an
-encrypted bundle (`docs/secrets.md`) and have the task call it with `with-secrets`.
+encrypted bundle (`docs/secrets.md`) and have the task call it with `with-secrets`. Tell them plainly:
+every task on that worker can use every key the worker can decrypt, not only the task that needed it.
+Recommend only keys that are safe to share with every task on that worker (read-only, with spending
+caps), never admin, payment or production database keys.
 
 ## Step 7. Decide the approval level
 

@@ -4,6 +4,12 @@ All notable changes to this kit. Versions follow semantic versioning (MAJOR.MINO
 MAJOR breaks something you set up, MINOR adds something, PATCH fixes something.
 See docs/updating-the-kit.md for how to update.
 
+## Unreleased: say who can use a with-secrets key
+
+- The setup guide, which-tool-when and the Chief of Staff template now say, where they recommend `with-secrets`, that
+  every task on a worker can use every key that worker can decrypt, and recommend only keys safe to share with every
+  task there (read-only or spending-capped). Docs only; no access changes (docs/secrets.md already had the limit).
+
 ## Unreleased: agent-control Review push naming reviewed, nothing to port
 
 No code changes. agent-control's push naming change (`src/push.js` `pushNames`/`knownProjectName`, `src/push-copy.js`
