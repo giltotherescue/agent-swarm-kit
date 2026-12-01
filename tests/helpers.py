@@ -43,6 +43,9 @@ class Backend:
         if (not bare and method == "POST" and path == "/tasks" and tok == ADMIN and isinstance(body, dict)
                 and "owner" not in body and not body.get("follow_up")):
             body = dict(body, owner="tester")
+        if (not bare and isinstance(body, dict) and ((method == "POST" and path == "/waiting") or (method in ("PUT", "POST") and path == "/review/items"))):
+            # new cards must say who asked, the original ask and what they serve; tests add them unless bare=True
+            body = dict({"requester": "tester", "original_ask": "test ask", "serves": "test goal"}, **body)
         h = {"Content-Type": "application/json"}
         if tok is not None:
             h["Authorization"] = "Bearer " + tok

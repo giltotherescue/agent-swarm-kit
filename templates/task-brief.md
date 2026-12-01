@@ -6,6 +6,8 @@ A good brief lets someone who has never seen the project finish the work and let
 ---
 
 Goal: <one sentence: what should exist when this is done>
+Asked by: <who asked> · Original ask: <quote or short summary> · Serves: <client, goal or channel>
+(queue with `--requester`, `--ask`, `--serves`; any decision card the work files must carry the same three)
 
 Context:
 - Project and repo: <owner/name, branch if not the default>

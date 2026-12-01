@@ -23,12 +23,23 @@ OPEN = ("open", "changes_requested")
 ACTIONS = {"approve": "approved", "changes": "changes_requested", "request_changes": "changes_requested", "reject": "rejected"}
 KEY_RE = re.compile(r"^[A-Za-z0-9._:+-]{1,200}$")
 PROJECT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
-FILER_FIELDS = ("type", "title", "ask", "body", "recommendation", "options", "links")
-LIMITS = {"title": 200, "ask": 4000, "body": 100000, "recommendation": 2000}
+FILER_FIELDS = ("type", "title", "ask", "body", "recommendation", "options", "links", "requester", "original_ask", "serves")
+LIMITS = {"title": 200, "ask": 4000, "body": 100000, "recommendation": 2000, "requester": 200, "original_ask": 2000, "serves": 200}
 MAX_OPTIONS = 12
 MAX_LINKS = 20
 LIST_MAX = 500
 STALE_MSG = "This item changed since you opened it. Read it again and decide on the current version."
+
+
+CARD_FIELDS = (("requester", "who asked for this (a person, bot or channel)"),
+               ("original_ask", "a quote or short summary of the request that started this"),
+               ("serves", "which client, goal or channel this serves"))
+ORIGINAL_ASK_MAX = 2000
+
+
+def card_gaps(values):
+    """Plain-words list of every missing or blank card field (requester, original_ask, serves)."""
+    return [f"{k} is required: {why}" for k, why in CARD_FIELDS if not isinstance(values.get(k), str) or not values[k].strip()]
 
 
 def now():
@@ -167,6 +178,10 @@ class Review:
         f["options"], f["links"] = f["options"] or [], f["links"] or []
         if not f["title"] and not f["ask"]:
             errors.append("title or ask is required")
+        if not cur:
+            # a new card must say who asked, the original ask and what it serves; every gap is listed. An open item filed
+            # before this rule keeps working: its stored values are not required again.
+            errors += card_gaps(f)
         f["ask"] = f["ask"] or f["title"]
         f["title"] = f["title"] or (f["ask"] or "")[:200]
         if errors:
@@ -198,15 +213,18 @@ class Review:
                     return 200, {"item": self.shape(live, who), "result": "unchanged"}
                 reopened = live["status"] == "changes_requested"
                 self.s.run("UPDATE review_items SET type=?, title=?, ask=?, body=?, recommendation=?, options=?, links=?, status='open',"
-                           " revision = revision + 1, updated_at = ? WHERE id = ?", f["type"], f["title"], f["ask"], f["body"],
-                           f["recommendation"], json.dumps(f["options"]), json.dumps(f["links"]), t, live["id"])
+                           " requester=?, original_ask=?, serves=?, revision = revision + 1, updated_at = ? WHERE id = ?", f["type"], f["title"],
+                           f["ask"], f["body"], f["recommendation"], json.dumps(f["options"]), json.dumps(f["links"]),
+                           f["requester"], f["original_ask"], f["serves"], t, live["id"])
                 iid, result, status = live["id"], "reopened" if reopened else "updated", 200
             else:
                 iid, result, status = "r" + secrets.token_hex(8), "created", 201
                 self.s.run("INSERT INTO review_items(id, project, bot, key, type, title, ask, body, recommendation, options, links,"
-                           " status, revision, previous_item_id, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,'open',1,?,?,?)",
+                           " requester, original_ask, serves, status, revision, previous_item_id, created_at, updated_at)"
+                           " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,'open',1,?,?,?)",
                            iid, project, bot, key, f["type"], f["title"], f["ask"], f["body"], f["recommendation"],
-                           json.dumps(f["options"]), json.dumps(f["links"]), latest["id"] if latest else None, t, t)
+                           json.dumps(f["options"]), json.dumps(f["links"]), f["requester"], f["original_ask"], f["serves"],
+                           latest["id"] if latest else None, t, t)
         out = {"item": self.shape(self.s.one("SELECT * FROM review_items WHERE id = ?", iid), who), "result": result}
         if latest and not live and latest["status"] == "rejected":
             out["warning"] = "the previous item for this key was rejected; this re-files it as a new item"
@@ -217,7 +235,8 @@ class Review:
         d = json.loads(r["decision"]) if r["decision"] else None
         return {"id": r["id"], "project": r["project"], "bot": r["bot"], "key": r["key"], "type": r["type"], "title": r["title"],
                 "ask": r["ask"], "body": r["body"], "recommendation": r["recommendation"], "options": json.loads(r["options"] or "[]"),
-                "links": json.loads(r["links"] or "[]"), "status": r["status"], "revision": r["revision"],
+                "links": json.loads(r["links"] or "[]"), "requester": r["requester"], "original_ask": r["original_ask"],
+                "serves": r["serves"], "status": r["status"], "revision": r["revision"],
                 "previous_item_id": r["previous_item_id"], "content_hash": row_hash(r), "decision": d,
                 "delivery": {"state": r["delivery"], "bus_message_id": r["bus_message_id"], "error": r["delivery_error"],
                              "acked_at": r["acked_at"]} if d else None,

@@ -110,7 +110,8 @@ Have `website-bot` file a decision (it can only link items to its own tasks):
 
 ```bash
 swarmctl waiting add --project website --bot website-bot --kind decision \
-  --ask "Publish the new pricing page?" --rec "Publish it" --link https://example.com/preview --key pricing-page-v1
+  --ask "Publish the new pricing page?" --rec "Publish it" --link https://example.com/preview --key pricing-page-v1 \
+  --requester Sam --original-ask "Is the pricing page ready to publish?" --serves "website launch goal"
 ```
 
 Then see it and clear it as the human (through the Chief of Staff or the admin token):

@@ -10,6 +10,7 @@ Examples:
   swarmctl enqueue -p website --owner website-bot --pr brief.md
   swarmctl enqueue --owner website-bot --report-only --key seo-audit-2026-01 brief.md
   swarmctl enqueue -r you/app --command "npm ci && npm test" --owner app-bot - <<< "Run the full test suite"
+  swarmctl enqueue --owner app-bot --requester Dana --ask "Fix the pricing page typo" --serves "Acme client" brief.md
   swarmctl enqueue --follow-up TASK_ID brief.md        continue earlier work (same repo, branch and folder)
   swarmctl review -r you/app --pr-number 12 -P codex --owner app-bot
   swarmctl list --state waiting
@@ -18,7 +19,8 @@ Examples:
   swarmctl message TASK_ID "Also update the footer"
   swarmctl waiting list
   swarmctl waiting add --project website --bot website-bot --kind decision --ask "Ship the new homepage?" \\
-      --rec "Ship it" --link https://example.com/preview --key homepage-v2
+      --rec "Ship it" --link https://example.com/preview --key homepage-v2 \\
+      --requester Dana --original-ask "Can we ship the new homepage?" --serves "Acme client"
   swarmctl project set website --repo you/site --bot website-bot
   swarmctl bot set website-bot --notify-url https://example.com/hooks/website --notify-auth-file ~/.config/swarm/website.hook
   swarmctl bot test website-bot
@@ -132,6 +134,7 @@ def cmd_enqueue(a):
             "untrusted_input": a.untrusted_input, "command": a.command, "idempotency_key": a.key,
             "title": a.title, "allow_duplicate": a.allow_duplicate, "parent_id": a.parent, "follow_up": a.follow_up,
             "target_worker": a.worker, "base": a.base,
+            "requester": a.requester, "original_ask": a.ask, "serves": a.serves,
             "push_main": a.push_main, "allow_gitlink": a.allow_gitlink, "timeout_minutes": a.timeout_minutes, "chain": a.chain, "max_cycles": a.max_cycles}
     if a.attach:
         body["attachments"] = [{"name": os.path.basename(p), "content_base64": base64.b64encode(open(p, "rb").read()).decode()}
@@ -304,7 +307,8 @@ def cmd_waiting(a):
         return
     if a.action == "add":
         body = {"project": a.project, "bot": a.bot, "kind": a.kind, "ask": a.ask, "recommendation": a.rec,
-                "links": a.link or [], "options": a.option or [], "dedupe_key": a.key, "task_id": a.task_id}
+                "links": a.link or [], "options": a.option or [], "dedupe_key": a.key, "task_id": a.task_id,
+                "requester": a.requester, "original_ask": a.original_ask, "serves": a.serves}
         return show(call("POST", "/waiting", body))
     body = {"action": a.action, "answer": a.text, "note": a.text}
     if a.action == "snooze":
@@ -316,7 +320,8 @@ def cmd_review_queue(a):
     """The review queue (docs/review-queue.md)."""
     if a.action == "file":
         body = {"project": a.project, "key": a.key, "type": a.type, "title": a.title, "ask": a.ask, "recommendation": a.rec,
-                "options": a.option or [], "links": a.link or []}
+                "options": a.option or [], "links": a.link or [], "requester": a.requester, "original_ask": a.original_ask,
+                "serves": a.serves}
         if a.bot:
             body["bot"] = a.bot
         if a.body_file:
@@ -1064,6 +1069,9 @@ def main():
     e.add_argument("--command", help="script task: run this shell command with no model")
     e.add_argument("--attach", action="append"); e.add_argument("--key", help="idempotency key: same key returns the same task")
     e.add_argument("--allow-duplicate", action="store_true")
+    e.add_argument("--ask", metavar="TEXT", help="the original request, a quote or short summary (not --ask-human); stored on the task and copied onto any card it files")
+    e.add_argument("--requester", help="who asked for this; copied onto any card the task files")
+    e.add_argument("--serves", help="the client, goal or channel this serves; copied onto any card the task files")
     e.add_argument("--allow-gitlink", action="store_true", help="mark that submodule pin bumps are intended (metadata for a worker that auto-commits; the stock worker never auto-commits, so commit a pin bump yourself)")
     e.add_argument("--follow-up", metavar="TASK_ID", help="continue earlier work: same repo, branch, flags and folder")
     e.add_argument("--parent", help="link to a related task (just a label; use --follow-up to continue work)")
@@ -1106,11 +1114,15 @@ def main():
     w.add_argument("--status"); w.add_argument("--project"); w.add_argument("--bot")
     w.add_argument("--kind", choices=["decision", "deliverable-review"], default="decision")
     w.add_argument("--ask"); w.add_argument("--rec"); w.add_argument("--link", action="append"); w.add_argument("--option", action="append")
+    w.add_argument("--requester", help="who asked (required for a new item)")
+    w.add_argument("--original-ask", dest="original_ask", help="quote or short summary of the originating request (required for a new item)")
+    w.add_argument("--serves", help="client, goal or channel it serves (required for a new item)")
     w.add_argument("--key"); w.add_argument("--task-id"); w.add_argument("--days", type=int); w.add_argument("--json", action="store_true")
     w.set_defaults(fn=cmd_waiting)
 
     rq = sub.add_parser("review-queue", aliases=["rq"], help="the review queue: bots file items, you decide them",
                         epilog="""  swarmctl rq file --project P --key K [--type T] --title T [--ask A] [--rec R] [--option O]... [--link URL]... [--body-file F] [--bot B]
+      --requester WHO --original-ask QUOTE --serves CLIENT-GOAL-OR-CHANNEL   (all three required on a new item)
   swarmctl rq list [--status open|changes_requested|pending|decided|answered|closed|all] [--unacked] [--project P] [--bot B] [--json]
   swarmctl rq show ID                         prints the item with its content_hash
   swarmctl rq decide ID --action approve|changes|reject --hash HASH [--note N] [--choose OPTION] [--edited-file F]
@@ -1124,6 +1136,9 @@ def main():
     rq.add_argument("--action", dest="decision", choices=["approve", "changes", "reject"]); rq.add_argument("--hash")
     rq.add_argument("--note"); rq.add_argument("--choose", help="the option label you pick"); rq.add_argument("--edited-file", dest="edited_file")
     rq.add_argument("--revision", type=int)
+    rq.add_argument("--requester", help="who asked (required for a new item)")
+    rq.add_argument("--original-ask", dest="original_ask", help="quote or short summary of the originating request (required for a new item)")
+    rq.add_argument("--serves", help="client, goal or channel it serves (required for a new item)")
     rq.set_defaults(fn=cmd_review_queue)
 
     b = sub.add_parser("bot", help="bot settings")

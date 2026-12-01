@@ -204,7 +204,11 @@ MIGRATE_COLUMNS = {
               ("target_worker", "TEXT"), ("failure_escalated_at", "INTEGER"), ("failure_resolved_at", "INTEGER"),
               ("head_sha", "TEXT"), ("unpushed_commits", "INTEGER"), ("base", "TEXT"),
               # 0.8.1 (agent-control PR 63): opt-in for pin bumps; submodule pins the auto-commit left uncommitted (JSON list)
-              ("allow_gitlink", "INTEGER DEFAULT 0"), ("gitlink_skipped", "TEXT"), ("gitlink_skipped_count", "INTEGER")],
+              ("allow_gitlink", "INTEGER DEFAULT 0"), ("gitlink_skipped", "TEXT"), ("gitlink_skipped_count", "INTEGER"),
+              # 0.9.0 (agent-control: every card says who asked, the original ask, and what it serves)
+              ("requester", "TEXT"), ("original_ask", "TEXT"), ("serves", "TEXT")],
+    "items": [("requester", "TEXT"), ("original_ask", "TEXT"), ("serves", "TEXT")],
+    "review_items": [("requester", "TEXT"), ("original_ask", "TEXT"), ("serves", "TEXT")],
     "bots": [("notify_auth_fp", "TEXT"), ("notify_version", "INTEGER DEFAULT 0")],
     "projects": [("bots", "TEXT"), ("repos", "TEXT"), ("allow_push_main", "INTEGER DEFAULT 0"), ("log_git", "INTEGER DEFAULT 0")],
     "log_entries": [("ref", "TEXT"), ("status", "TEXT"), ("version", "INTEGER"), ("author", "TEXT"), ("source", "TEXT"),
@@ -991,6 +995,8 @@ class Backend:
         kind = clean_text(b.get("kind"), 20, "kind") or ("script" if command else "code" if repo and not report_only else "research")
         timeout, chain, max_cycles = self.run_limits(b, kind, command)
         idem = clean_text(b.get("idempotency_key"), 200, "idempotency_key")
+        provenance = {key: clean_text(b.get(key), limit, key) or None for key, limit in
+                      (("requester", 200), ("original_ask", swarm_review.ORIGINAL_ASK_MAX), ("serves", 200))}
         pr_number = b.get("pr_number")
         if pr_number is not None and not str(pr_number).isdigit():
             raise ApiError(400, "pr_number must be a number")
@@ -1029,6 +1035,7 @@ class Backend:
             canon["allow_gitlink"] = 1
         if base:
             canon["base"] = base
+        canon.update({key: value for key, value in provenance.items() if value})
         phash = hashlib.sha256(json.dumps(canon, sort_keys=True, default=str).encode()).hexdigest()
         scope = (owner or "").lower()
         t = now()
@@ -1056,15 +1063,15 @@ class Backend:
                     "INSERT INTO tasks(id, created_at, updated_at, project, owner, kind, title, prompt, prompt_hash, repo,"
                     " branch, pr_number, provider, model, command, report_only, push, open_pr, ask_human, untrusted,"
                     " idempotency_key, state, max_attempts, parent_id, follow_up, held_behind, push_main, workspace_host,"
-                    " timeout, chain, chain_root, cycle, max_cycles, target_worker, allow_gitlink, base)"
-                    " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    " timeout, chain, chain_root, cycle, max_cycles, target_worker, allow_gitlink, base, requester, original_ask, serves)"
+                    " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     tid, t, t, project, owner, kind, clean_text(b.get("title"), 200, "title"), prompt, phash, repo,
                     branch, int(pr_number) if pr_number is not None else None,
                     provider, model, command, report_only, push, open_pr, 1 if b.get("ask_human") else 0, untrusted,
                     idem, "queued", min(int(b.get("max_attempts") or self.max_attempts), 50), parent_id,
                     1 if follow_up else 0, held_behind, push_main, b.get("_workspace_host"),
                     timeout, chain, (b.get("_chain_root") or tid) if chain else None, int(b.get("_cycle") or 1) if chain else 0,
-                    max_cycles, target_worker, allow_gitlink, base)
+                    max_cycles, target_worker, allow_gitlink, base, provenance["requester"], provenance["original_ask"], provenance["serves"])
             except sqlite3.IntegrityError:
                 raise ApiError(409, "a task with that id or idempotency_key already exists")
             for name, data in decoded:
@@ -1152,7 +1159,8 @@ class Backend:
             r.update(answered_parent=True, duplicate=False)
             return r
         inherit = {k: parent[k] for k in ("project", "repo", "provider", "kind", "pr_number", "push", "open_pr", "push_main",
-                                          "report_only", "untrusted", "ask_human", "owner", "target_worker", "allow_gitlink", "base")}
+                                          "report_only", "untrusted", "ask_human", "owner", "target_worker", "allow_gitlink", "base",
+                                          "requester", "original_ask", "serves")}
         inherit["model"] = parent.get("session_model") or parent.get("model")
         if parent.get("command"):
             inherit["command"] = parent["command"]
@@ -1636,9 +1644,13 @@ class Backend:
                     if not self.s.one("SELECT 1 FROM items WHERE bot = ? AND dedupe_key = ?", bot, key):
                         iid = "i" + secrets.token_hex(6)
                         self.s.run("INSERT INTO items(id, project, bot, kind, ask, recommendation, options, links, dedupe_key, task_id,"
-                                   " created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", iid, t["project"] or "-", bot, "decision",
+                                   " created_at, updated_at, requester, original_ask, serves) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", iid,
+                                   t["project"] or "-", bot, "decision",
                                    f"Task {t['id']} has waited {age // 3600} hours on {bot} for an answer: {(t['question'] or '')[:3000]}",
-                                   "Answer it, or drop it if it is no longer needed.", "[]", "[]", key, t["id"], now(), now())
+                                   "Answer it, or drop it if it is no longer needed.", "[]", "[]", key, t["id"], now(), now(),
+                                   t["requester"] or "not recorded (task queued without one)",
+                                   t["original_ask"] or (t["title"] or t["prompt"] or "")[:500],
+                                   self.task_card_default(t, "serves"))
                     eid = f"{t['id']}:escalated:{since}"
                     p = dict(self.payload(t, eid, "alert"), event="escalated",
                              text=f"Task {t['id']} waited {age // 3600} hours on {bot}. It is now on the Waiting on you list.")
@@ -1812,12 +1824,21 @@ class Backend:
     def check_item_task(self, who, bot, task_id):
         """An item may link only to a task owned by the bot that files it."""
         if not task_id:
-            return
+            return None
         t = self.get_task(who, task_id) if who["role"] == "bot" else self.s.one("SELECT * FROM tasks WHERE id = ?", task_id)
         if not t:
             raise ApiError(404, "no such task")
         if t["owner"] and t["owner"].lower() != (bot or "").lower():
             raise ApiError(403, f"task {task_id} belongs to another bot")
+        return t
+
+    @staticmethod
+    def task_card_default(t, k, card_project=None):
+        """A card linked to a task inherits the task's value, else the same safe fallback a task-made card uses."""
+        if t.get(k):
+            return t[k]
+        return {"requester": t.get("owner"), "original_ask": (t.get("title") or t.get("prompt") or "")[:500] or None,
+                "serves": t.get("project") or card_project or "not recorded"}[k]
 
     def file_item(self, who, b):
         bot = clean_text(b.get("bot"), 80, "bot") or who["bot"]
@@ -1831,7 +1852,16 @@ class Backend:
                 raise ApiError(400, f"{k} is required")
         if fields["kind"] not in ("decision", "deliverable-review"):
             raise ApiError(400, "kind must be decision or deliverable-review")
-        self.check_item_task(who, bot, fields["task_id"])
+        task = self.check_item_task(who, bot, fields["task_id"])
+        cur0 = self.s.one("SELECT * FROM items WHERE bot = ? AND dedupe_key = ? AND status IN ('open','snoozed')", bot, fields["dedupe_key"])
+        for k, lim in (("requester", 200), ("original_ask", swarm_review.ORIGINAL_ASK_MAX), ("serves", 200)):
+            # a field left out falls back to the open item being updated, then to the linked task
+            supplied = clean_text(b.get(k), lim, k)
+            fields[k] = supplied or (cur0 and cur0[k]) or (task and self.task_card_default(task, k, fields["project"])) or None
+        if not cur0:
+            gaps = swarm_review.card_gaps(fields)
+            if gaps:
+                raise ApiError(400, "This card is missing: " + "; ".join(gaps), {"errors": gaps})
         lists = {}
         for k in ("links", "options"):
             v = b.get(k) or []
@@ -1846,14 +1876,17 @@ class Backend:
             cur = self.s.one("SELECT * FROM items WHERE bot = ? AND dedupe_key = ? AND status IN ('open','snoozed')", bot, fields["dedupe_key"])
             if cur:
                 self.s.run("UPDATE items SET project=?, kind=?, ask=?, recommendation=?, options=?, links=?, task_id=COALESCE(?, task_id),"
+                           " requester=COALESCE(?, requester), original_ask=COALESCE(?, original_ask), serves=COALESCE(?, serves),"
                            " revision = revision + 1, updated_at = ? WHERE id = ?", fields["project"], fields["kind"], fields["ask"],
-                           fields["recommendation"], lists["options"], lists["links"], fields["task_id"], t, cur["id"])
+                           fields["recommendation"], lists["options"], lists["links"], fields["task_id"], fields["requester"],
+                           fields["original_ask"], fields["serves"], t, cur["id"])
                 iid, updated = cur["id"], True
             else:
                 iid, updated = "i" + secrets.token_hex(6), False
-                self.s.run("INSERT INTO items(id, project, bot, kind, ask, recommendation, options, links, dedupe_key, task_id, created_at, updated_at)"
-                           " VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", iid, fields["project"], bot, fields["kind"], fields["ask"],
-                           fields["recommendation"], lists["options"], lists["links"], fields["dedupe_key"], fields["task_id"], t, t)
+                self.s.run("INSERT INTO items(id, project, bot, kind, ask, recommendation, options, links, dedupe_key, task_id, created_at, updated_at,"
+                           " requester, original_ask, serves) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", iid, fields["project"], bot,
+                           fields["kind"], fields["ask"], fields["recommendation"], lists["options"], lists["links"],
+                           fields["dedupe_key"], fields["task_id"], t, t, fields["requester"], fields["original_ask"], fields["serves"])
         return {"item": self.shape_item(self.s.one("SELECT * FROM items WHERE id = ?", iid)), "updated": updated}
 
     def list_items(self, who, qs):
@@ -1879,7 +1912,9 @@ class Backend:
                 items.append({"id": t["id"], "source": "task", "task_id": t["id"], "project": t["project"], "bot": t["owner"],
                               "kind": "decision", "ask": t["question"], "recommendation": None, "options": [], "links":
                               [x for x in (t["pr_url"],) if x], "status": "snoozed" if snoozed else "open",
-                              "snooze_until": t["human_snooze_until"] if snoozed else None, "created_at": t["updated_at"]})
+                              "snooze_until": t["human_snooze_until"] if snoozed else None, "created_at": t["updated_at"],
+                              "requester": t["requester"] or t["owner"], "original_ask": t["original_ask"] or (t["title"] or t["prompt"] or "")[:500],
+                              "serves": self.task_card_default(t, "serves")})
         for f in ("project", "bot"):
             if qs.get(f):
                 items = [i for i in items if (i.get(f) or "").lower() == qs[f].lower()]

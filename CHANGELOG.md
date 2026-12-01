@@ -4,6 +4,24 @@ All notable changes to this kit. Versions follow semantic versioning (MAJOR.MINO
 MAJOR breaks something you set up, MINOR adds something, PATCH fixes something.
 See docs/updating-the-kit.md for how to update.
 
+## Unreleased: cards say who asked, why, and what they serve
+
+Port of the agent-control change (contract: `requester`, `original_ask`, `serves`). The kit has no Review dashboard, `gil-item`,
+`run-task` or `report_util.py`; its card-filing paths are `swarmctl waiting add` (`POST /waiting`) and the review queue
+(`PUT /review/items`), and both are ported.
+
+- A new Waiting on you item or review-queue item must carry `requester`, `original_ask` and `serves`. A missing one is a 400 that
+  lists every gap in plain words; nothing is stored. Updates keep stored values; existing items are left alone.
+- `swarmctl enqueue --requester WHO --ask TEXT --serves WHAT` (`--ask` is separate from `--ask-human`) stores them on the task;
+  follow-ups inherit them, and the task's Waiting cards carry them.
+- `swarmctl waiting add` and `swarmctl rq file` take `--requester`, `--original-ask`, `--serves`. Docs, templates and examples updated.
+- A task's Waiting card with no provenance falls back to the task owner, brief title or prompt excerpt, and task project.
+  For projectless tasks, `serves` uses the card project if available or says `not recorded`.
+- Enqueue deduplication includes non-empty provenance; requests without provenance keep their existing hashes.
+- **Before upgrading:** update saved nightly memory cleanup routines and card-filing scripts to supply `requester`, `original_ask`
+  and `serves` on new standalone cards. Setup does not update saved routines. See [Pulling an update](docs/updating-the-kit.md#pulling-an-update).
+- Existing databases gain the columns in place. Tests: `tests/test_card_fields.py`.
+
 ## 0.8.2
 
 Fix: the health check failed on a healthy 0.8.1 install.

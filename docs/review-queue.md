@@ -36,15 +36,19 @@ A bot's items are the ones filed as its bot id or as a bus agent tied to it (the
 | `recommendation` | up to 2,000 |
 | `options` | up to 12: strings or `{label, reason, suggested}` (at most one suggested, labels unique) |
 | `links` | up to 20 http(s) URLs |
+| `requester` (required on a new item) | who asked for this, up to 200 |
+| `original_ask` (required on a new item) | a quote or short summary of the originating request, up to 2,000 |
+| `serves` (required on a new item) | which client, goal or channel it serves, up to 200 |
 
-A 400 lists every problem at once (`errors`). Text that looks like a secret is refused and not stored.
+A new item missing any of `requester`, `original_ask` or `serves` is refused with a 400 that names every gap; nothing is stored. An update that leaves them out keeps the stored values, and items filed before this rule are left alone. A 400 lists every problem at once (`errors`). Text that looks like a secret is refused and not stored.
 
 ```sh
 swarmctl rq file --project offerrun --key pricing-2026-11 --title 'Price the starter plan at $49 or $79?' \
-  --rec '$49' --option '$49' --option '$79' --link https://example.com/pricing-draft
+  --rec '$49' --option '$49' --option '$79' --link https://example.com/pricing-draft \
+  --requester Dana --original-ask 'What should the starter plan cost?' --serves 'Offerrun pricing goal'
 
 curl -sS -X PUT "$SWARM_URL/review/items" -H "Authorization: Bearer $(cat "$BUS_TOKEN_FILE")" -H 'content-type: application/json' \
-  -d '{"project":"offerrun","key":"pricing-2026-11","title":"Price the starter plan at $49 or $79?","recommendation":"$49",
+  -d '{"project":"offerrun","key":"pricing-2026-11","title":"Price the starter plan at $49 or $79?","recommendation":"$49","requester":"Dana","original_ask":"What should the starter plan cost?","serves":"Offerrun pricing goal",
        "options":[{"label":"$49","reason":"More signups in week one","suggested":true},{"label":"$79"}]}'
 ```
 
