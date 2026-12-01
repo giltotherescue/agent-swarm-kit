@@ -16,6 +16,11 @@ See docs/updating-the-kit.md for how to update.
 - With a macOS task account, the worker now re-checks before every claim that a job would run as the task UID in a security
   session other than the publisher's (startup alone checked it before). If the task account has signed out or the check
   fails, the worker reports itself draining and takes no new tasks until the check passes again; running tasks are left alone.
+- Draining check-ins (drain file, failed health check, failed macOS session check) now send the worker's
+  `SWARM_WORKER_PROJECTS` allowlist. The backend stores the list each claim request sends, so a drained worker used to
+  clear it, which let an admin pin an orchestrator for a project outside the allowlist.
+- An undecodable or oversized macOS session probe now counts as a failed check, so the worker reports draining instead
+  of skipping the check-in.
 - **Before upgrading:** check every `agent.env`, and `SWARM_TASK_BASE_ENV` (which feeds `agent-exec --task-env`), for
   `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_*` and `GIT_CONFIG_VALUE_*`, for example `grep -n GIT_CONFIG_ /etc/agent-swarm/agent.env`
   (macOS: `~/.config/agent-swarm/agent.env` and `$SWARM_MAC_TASK_ROOT/libexec/agent.env`). `agent-exec` now keeps those
