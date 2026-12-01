@@ -23,6 +23,16 @@ Port of the agent-control change (contract: `requester`, `original_ask`, `serves
   and `serves` on new standalone cards. Setup does not update saved routines. See [Pulling an update](docs/updating-the-kit.md#pulling-an-update).
 - Existing databases gain the columns in place. Tests: `tests/test_card_fields.py`.
 
+## Unreleased: agent-control PRs 248, 259 and 274 reviewed, nothing to port
+
+No code changes. The kit has no equivalent surface for any of the three:
+
+- PR 248 / 274 (image dedupe by content key, `source_url` fallback, recheck of duplicate identity after a failed write restores a link): the kit has no
+  image or link-restoring card path. Its only dedupe is the explicit `dedupe_key` on review-queue items, and the live-row lookup
+  and the insert-only checks already run in one transaction (`file_item`).
+- PR 259 (paging past lookalike re-scope tasks, wrapping terminal reasons on phones): the kit has no re-scope tasks, no Review
+  dashboard and no phone UI for terminal reasons.
+
 ## 0.8.2
 
 Fix: the health check failed on a healthy 0.8.1 install.
