@@ -76,11 +76,15 @@ class CardFieldsTest(unittest.TestCase):
             for method in ("PUT", "POST"):
                 self.b.req(method, "/review/items", {"project": "site", "title": ask, "key": "legacy-review",
                                                      "requester": "Private requester"}, tok=self.web, bare=True, expect=400)
-        self.assertEqual(log.getvalue().splitlines(), [
+        # stderr can also carry unrelated noise (Python 3.14 ResourceWarning for a GC'd HTTPError), so only check our lines
+        lines = log.getvalue().splitlines()
+        self.assertEqual([l for l in lines if l.startswith("card filing rejected")], [
             "card filing rejected on /waiting: missing requester, original_ask, serves",
             "card filing rejected on /review/items: missing original_ask, serves",
             "card filing rejected on /review/items: missing original_ask, serves",
         ])
+        self.assertNotIn(ask, log.getvalue())
+        self.assertNotIn("Private requester", log.getvalue())
 
     def test_review_card_requires_fields_on_create(self):
         base = {"project": "site", "key": "rv1", "title": "Price?"}

@@ -57,6 +57,7 @@ class Backend:
                 status, out = resp.status, resp.read()
         except urllib.error.HTTPError as e:
             status, out = e.code, e.read()
+            e.close()
         try:
             return status, json.loads(out)
         except ValueError:
