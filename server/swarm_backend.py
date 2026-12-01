@@ -1830,6 +1830,14 @@ class Backend:
             raise ApiError(403, f"task {task_id} belongs to another bot")
         return t
 
+    @staticmethod
+    def task_card_default(t, k):
+        """A card linked to a task inherits the task's value, else the same safe fallback a task-made card uses."""
+        if t.get(k):
+            return t[k]
+        return {"requester": t.get("owner"), "original_ask": (t.get("title") or t.get("prompt") or "")[:500] or None,
+                "serves": t.get("project")}[k]
+
     def file_item(self, who, b):
         bot = clean_text(b.get("bot"), 80, "bot") or who["bot"]
         if who["role"] == "bot" and (bot or "").lower() != who["bot"].lower():
@@ -1846,7 +1854,7 @@ class Backend:
         cur0 = self.s.one("SELECT * FROM items WHERE bot = ? AND dedupe_key = ? AND status IN ('open','snoozed')", bot, fields["dedupe_key"])
         for k, lim in (("requester", 200), ("original_ask", swarm_review.ORIGINAL_ASK_MAX), ("serves", 200)):
             # a field left out falls back to the open item being updated, then to the linked task
-            fields[k] = clean_text(b.get(k), lim, k) or (cur0 and cur0[k]) or (task and task.get(k)) or None
+            fields[k] = clean_text(b.get(k), lim, k) or (cur0 and cur0[k]) or (task and self.task_card_default(task, k)) or None
         if not cur0:
             gaps = swarm_review.card_gaps(fields)
             if gaps:

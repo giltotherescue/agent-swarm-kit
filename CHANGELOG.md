@@ -16,6 +16,7 @@ Port of the agent-control change (contract: `requester`, `original_ask`, `serves
   follow-ups inherit them; an item filed against the task, and the task's own waiting-on-human and 24-hour escalation items, carry them
   (fallback when the task has none: owner, brief title or first line, project).
 - `swarmctl waiting add` and `swarmctl rq file` take `--requester`, `--original-ask`, `--serves`. Docs, templates and examples updated.
+- A card linked to a task with no provenance inherits the same fallbacks (owner, brief title, project), so the bundled result-handler routine keeps working; the nightly routine prompt now says to pass the three fields for chat asks.
 - Existing databases gain the columns in place. Tests: `tests/test_card_fields.py`.
 
 ## 0.8.2

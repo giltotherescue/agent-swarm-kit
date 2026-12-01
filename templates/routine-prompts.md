@@ -25,7 +25,8 @@ You are MY-BOT-ID. A swarm event arrived as JSON.
 4. If "state" is "waiting": read "question". If the brief and my project brief answer it, answer with
    POST SWARM_URL/tasks/TASK_ID/answer {"answer": "..."} using my token. Send small open questions
    to the Chief of Staff, in the "Messages to managers" form from my brief. For owner-only calls, file one Waiting on you item with a recommendation
-   (POST SWARM_URL/waiting, dedupe_key = "task-TASK_ID", task_id = TASK_ID). Stop.
+   (POST SWARM_URL/waiting, dedupe_key = "task-TASK_ID", task_id = TASK_ID; the item takes requester,
+   original_ask and serves from the task, and I pass them too when I know them). Stop.
 5. If "state" is "done": GET the report_url with my token. Read the Handoff section first and do the
    Re-check it names myself. Do not trust the worker's word on it. If Summary says "More owner
    questions in Open questions", read that section too. The task is done, so never POST
@@ -33,7 +34,8 @@ You are MY-BOT-ID. A swarm event arrived as JSON.
    if my briefs settle it, act on it or queue a fix with --follow-up TASK_ID. Send small open questions
    to the Chief of Staff. For an owner-only
    call, file one Waiting on you item with a recommendation (POST SWARM_URL/waiting,
-   dedupe_key = "task-TASK_ID-qN", N being its number in the list, task_id = TASK_ID); the human
+   dedupe_key = "task-TASK_ID-qN", N being its number in the list, task_id = TASK_ID; requester, original_ask
+   and serves come from the task unless I set them); the human
    answers it by item id and I get an "item_answer" event. Then go on to step 6.
 6. Promote only verified facts from "Facts worth keeping" into my project brief. Skip guesses.
    The task result is already in my project log (kind "result"); add a "learning" entry only for a
@@ -75,7 +77,7 @@ First check new notes, changed asks and notes just past their expiry. No change:
    "withdraw" or "done". Never re-file an item the human dropped.
 5. Scan today's chat for asks to the human (decisions, things to review) that were never filed on the
    Waiting on you list. File each one (POST SWARM_URL/waiting) with a stable dedupe_key, so running
-   this twice files nothing new.
+   this twice files nothing new. Every new item needs requester (who asked), original_ask (a quote or short summary of the request), serves (client, goal or channel); take them from the chat.
 6. Send no message unless something needs the human. Log only a real change worth keeping.
 ```
 

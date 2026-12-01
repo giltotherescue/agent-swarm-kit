@@ -68,6 +68,20 @@ class CardFieldsTest(unittest.TestCase):
         self.assertEqual({k: items[t["id"]][k] for k in FIELDS}, FIELDS)
         self.assertEqual((items[plain["id"]]["requester"], items[plain["id"]]["serves"]), ("web", "site"))
 
+    def test_routine_payload_on_task_without_provenance_gets_fallbacks(self):
+        # the shipped result handler files {project, kind, ask, dedupe_key, task_id} and nothing else
+        t = self.b.req("POST", "/tasks", {"prompt": "Plain brief\nmore", "owner": "web", "project": "site"})["task"]
+        self.b.api.s.run("UPDATE tasks SET state = 'done' WHERE id = ?", t["id"])
+        item = self.b.req("POST", "/waiting", {"project": "site", "kind": "decision", "ask": "Owner call?",
+                                               "dedupe_key": f"task-{t['id']}-q1", "task_id": t["id"]}, tok=self.web, bare=True)["item"]
+        self.assertEqual((item["requester"], item["serves"]), ("web", "site"))
+        self.assertTrue(item["original_ask"].startswith("Plain brief"))
+
+    def test_routine_prompts_name_the_fields(self):
+        import os
+        txt = open(os.path.join(os.path.dirname(__file__), "..", "templates", "routine-prompts.md")).read()
+        self.assertIn("Every new item needs requester", txt)
+
 
 if __name__ == "__main__":
     unittest.main()
