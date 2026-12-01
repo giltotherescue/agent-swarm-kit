@@ -76,3 +76,27 @@ setting; the stock export passes `False`.
 ## Test base variable
 
 For a project listed in `SWARM_TASK_BASE_ENV` (default `clozy=CLOZY_TEST_BASE`; format `project=NAME,project2=NAME2`; set it empty to turn this off), the runner puts `NAME=origin/<PR base>` in the task's environment, so test scripts can narrow to changed files. The branch is the task's `--base`, else its parent's base, else `origin/main`. A name that is not a plain branch name falls back to `origin/main`. A variable already set in `agent.env` is not replaced. A target PR's live base is only known at publish time, so it is not used.
+
+## GitHub credentials in a task
+
+By default a task has no GitHub credentials, and the host sign-in is never used. `agent-exec run` starts every task with an
+empty `GH_CONFIG_DIR` (so `gh` cannot read any saved login), no `GH_TOKEN`, `GITHUB_TOKEN` or `GH_ENTERPRISE_TOKEN` (even if
+`agent.env` sets one), and an empty credential helper for github.com. The runner publishes; the task does not push.
+
+The only exception is a per-owner token map. In the root-owned `/etc/agent-swarm/agent.env` set
+
+```
+SWARM_GH_OWNER_BUNDLES=acme=gh-acme-worker,other-org=gh-other-worker
+```
+
+(`GitHub owner=secrets bundle name`, case-insensitive owner). When the task repo's `origin` is a github.com repo whose owner is
+in the map, `agent-exec` runs the task through `with-secrets --only GH_TOKEN BUNDLE --`, so the task gets `GH_TOKEN` and nothing
+else from that bundle. The bundle is an ordinary runtime bundle (see [secrets](secrets.md)) that must contain `GH_TOKEN`;
+use a fine-grained token limited to that owner's repos. `GH_CONFIG_DIR` stays empty in every case. An owner not in the map,
+a task with no repo, or no map at all stays fully stripped.
+
+If a configured bundle is not synced on the worker or has no `GH_TOKEN`, the task does not start; the error names the bundle,
+never a value. The token is never printed, logged or written to a file by the kit. Honest limit: that task's agent can read
+the token it was given, so only map owners whose repos you are happy for tasks to write to. Before turning this on for an
+existing install: add the bundle to `runtime-bundles`, run `swarm-sync-secrets`, check with `with-secrets --check NAME`, then set
+the map. Remove the line to return to no credentials.

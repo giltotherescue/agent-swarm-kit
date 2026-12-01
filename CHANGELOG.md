@@ -4,6 +4,20 @@ All notable changes to this kit. Versions follow semantic versioning (MAJOR.MINO
 MAJOR breaks something you set up, MINOR adds something, PATCH fixes something.
 See docs/updating-the-kit.md for how to update.
 
+## Unreleased: optional per-owner GitHub token for tasks
+
+Generic port of agent-control's FilmoreAI worker-token exception (no owner is hard-coded; no secrets in the repo).
+
+- The kit has no `run-task`; its equivalent is `agent-exec run`, which already builds a clean task environment. It now also
+  empties `GH_CONFIG_DIR`, drops `GH_TOKEN`/`GITHUB_TOKEN`/`GH_ENTERPRISE_TOKEN` (also when set in `agent.env`) and clears the
+  github.com credential helper. This tightens, never loosens.
+- New `SWARM_GH_OWNER_BUNDLES=owner=bundle,...` in `agent.env`: a repo owner in the map gets `GH_TOKEN` only, through
+  `with-secrets --only GH_TOKEN BUNDLE --`. New `with-secrets --only KEY[,KEY]` option. A missing bundle or one without `GH_TOKEN`
+  stops the task start, naming the bundle only. Docs: `docs/git-policy.md`, `config/swarm.env.example`.
+- Existing installs: nothing changes until the map is set. If a task relied on a `GH_TOKEN`/`GITHUB_TOKEN` in `agent.env`, it no
+  longer gets one; use the map instead.
+- Tests: `tests/test_owner_token.py` (stand-in loader, no live secrets).
+
 ## Unreleased: reviewer treats the author's summary as a claim; path-based high-risk floor not ported
 
 Port of the agent-control change (path-based `pr_high_risk` plus claim-not-evidence reviewer wording).

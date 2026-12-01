@@ -116,6 +116,62 @@ def clean_env(task=None, timeout=None, agent_env=None, task_env=None):
     return env
 
 
+GH_STRIP_VARS = ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN")
+OWNER_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
+
+
+def strip_github(env):
+    """No GitHub credentials in a task: empty GH_CONFIG_DIR (the host sign-in is never read), no token variables, and no
+    credential helper for github.com (git's env config; an empty helper resets the list)."""
+    for k in GH_STRIP_VARS:
+        env.pop(k, None)
+    env["GH_CONFIG_DIR"] = ""
+    env.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="credential.https://github.com.helper", GIT_CONFIG_VALUE_0="")
+    return env
+
+
+def owner_bundles(agent_env):
+    """GitHub owner (lowercase) -> bundle name, from SWARM_GH_OWNER_BUNDLES=owner=bundle,owner2=bundle2 in the root-owned
+    agent.env. Bad entries are ignored. Never read from the task, the repo or the agent's own files."""
+    out = {}
+    if not (agent_env and os.path.isfile(agent_env)):
+        return out
+    with open(agent_env) as fh:
+        lines = fh.read().splitlines()
+    for line in lines:
+        k, _, v = line.strip().partition("=")
+        if k.strip() == "SWARM_GH_OWNER_BUNDLES":
+            for pair in v.strip().strip('"').strip("'").split(","):
+                owner, _, bundle = pair.strip().partition("=")
+                owner, bundle = owner.strip(), bundle.strip()
+                if OWNER_RE.fullmatch(owner) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", bundle) and ".." not in bundle:
+                    out[owner.lower()] = bundle
+    return out
+
+
+def repo_owner(wd):
+    """Owner of origin when it is a github.com URL; '' when there is no repo or no such remote."""
+    r = git(wd, "remote", "get-url", "origin", check=False)
+    m = re.match(r"^(?:https://(?:[^/@]*@)?github\.com/|git@github\.com:|ssh://git@github\.com/)([A-Za-z0-9-]+)/[^/]+?(?:\.git)?/?$",
+                 (r.stdout or "").strip()) if r.returncode == 0 else None
+    return m.group(1) if m else ""
+
+
+def worker_token_command(wd, env, agent_env, command, with_secrets=None):
+    """Run after strip_github. If the repo owner is in the owner map, load only GH_TOKEN from the named bundle through
+    with-secrets (the value never passes through this process). A configured bundle that is missing or has no GH_TOKEN
+    fails the task start by name only. GH_CONFIG_DIR stays empty either way."""
+    bundle = owner_bundles(agent_env).get(repo_owner(wd).lower()) if os.path.isdir(os.path.join(wd, ".git")) else None
+    if not bundle:
+        return command
+    ws = with_secrets or shutil.which("with-secrets", path=env["PATH"]) or os.path.join(os.path.dirname(os.path.realpath(__file__)), "with-secrets")
+    r = subprocess.run([ws, "--check", bundle], env=env, capture_output=True, text=True)
+    keys = r.stdout.partition(":")[2].replace(" ", "").strip().split(",") if r.returncode == 0 else []
+    if "GH_TOKEN" not in keys:
+        die(f"the GitHub token bundle {bundle} for this repo owner is not available on this worker or has no GH_TOKEN", 5)
+    return [ws, "--only", "GH_TOKEN", bundle, "--"] + command
+
+
 def user_systemd(env):
     if not shutil.which("systemd-run") or "XDG_RUNTIME_DIR" not in env:
         return False
@@ -248,7 +304,8 @@ def cmd_run(p, task, name, timeout, scope, require_scope, memory, cpu, agent_env
     wd = p.wd(name)
     if not os.path.isdir(wd):
         die("work folder is missing")
-    env = clean_env(task, timeout, agent_env, task_env)
+    env = strip_github(clean_env(task, timeout, agent_env, task_env))
+    command = worker_token_command(wd, env, agent_env, command)
     for relative in ("AGENT_STATUS", ".task-context/activity-log.json"):
         path = os.path.join(wd, relative)
         if os.path.lexists(path):

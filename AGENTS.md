@@ -5,3 +5,4 @@
 - Keep an upsert's live-row lookup and insert-only validation in the same write transaction so both use the state being changed.
 - Before porting an agent-control PR, grep the kit for its surface (dashboard, gil-item, re-scope, image keys). The kit has only `swarmctl`, the review queue and the backend; when nothing matches, record the skip in CHANGELOG and do not build a new product.
 - When a brief ports an agent-control reviewer or risk-tier change, check for a poller, `pr_high_risk` and a project-policy table first (grep returned none in the kit); port only the reviewer prompt and record the rest in CHANGELOG.
+- When a brief names an agent-control surface the kit lacks (for example `run-task`), map it to the kit's equivalent (`agent-exec run`) and say so in CHANGELOG. For a credential option, strip first, then add the exception, and test the unmapped case.
