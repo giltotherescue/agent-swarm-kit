@@ -995,6 +995,8 @@ class Backend:
         kind = clean_text(b.get("kind"), 20, "kind") or ("script" if command else "code" if repo and not report_only else "research")
         timeout, chain, max_cycles = self.run_limits(b, kind, command)
         idem = clean_text(b.get("idempotency_key"), 200, "idempotency_key")
+        provenance = {key: clean_text(b.get(key), limit, key) or None for key, limit in
+                      (("requester", 200), ("original_ask", swarm_review.ORIGINAL_ASK_MAX), ("serves", 200))}
         pr_number = b.get("pr_number")
         if pr_number is not None and not str(pr_number).isdigit():
             raise ApiError(400, "pr_number must be a number")
@@ -1033,6 +1035,7 @@ class Backend:
             canon["allow_gitlink"] = 1
         if base:
             canon["base"] = base
+        canon.update({key: value for key, value in provenance.items() if value})
         phash = hashlib.sha256(json.dumps(canon, sort_keys=True, default=str).encode()).hexdigest()
         scope = (owner or "").lower()
         t = now()
@@ -1068,8 +1071,7 @@ class Backend:
                     idem, "queued", min(int(b.get("max_attempts") or self.max_attempts), 50), parent_id,
                     1 if follow_up else 0, held_behind, push_main, b.get("_workspace_host"),
                     timeout, chain, (b.get("_chain_root") or tid) if chain else None, int(b.get("_cycle") or 1) if chain else 0,
-                    max_cycles, target_worker, allow_gitlink, base, clean_text(b.get("requester"), 200, "requester") or None,
-                    clean_text(b.get("original_ask"), swarm_review.ORIGINAL_ASK_MAX, "original_ask") or None, clean_text(b.get("serves"), 200, "serves") or None)
+                    max_cycles, target_worker, allow_gitlink, base, provenance["requester"], provenance["original_ask"], provenance["serves"])
             except sqlite3.IntegrityError:
                 raise ApiError(409, "a task with that id or idempotency_key already exists")
             for name, data in decoded:
@@ -1648,7 +1650,7 @@ class Backend:
                                    "Answer it, or drop it if it is no longer needed.", "[]", "[]", key, t["id"], now(), now(),
                                    t["requester"] or "not recorded (task queued without one)",
                                    t["original_ask"] or (t["title"] or t["prompt"] or "")[:500],
-                                   t["serves"] or t["project"] or "not recorded")
+                                   self.task_card_default(t, "serves"))
                     eid = f"{t['id']}:escalated:{since}"
                     p = dict(self.payload(t, eid, "alert"), event="escalated",
                              text=f"Task {t['id']} waited {age // 3600} hours on {bot}. It is now on the Waiting on you list.")
@@ -1831,12 +1833,12 @@ class Backend:
         return t
 
     @staticmethod
-    def task_card_default(t, k):
+    def task_card_default(t, k, card_project=None):
         """A card linked to a task inherits the task's value, else the same safe fallback a task-made card uses."""
         if t.get(k):
             return t[k]
         return {"requester": t.get("owner"), "original_ask": (t.get("title") or t.get("prompt") or "")[:500] or None,
-                "serves": t.get("project")}[k]
+                "serves": t.get("project") or card_project or "not recorded"}[k]
 
     def file_item(self, who, b):
         bot = clean_text(b.get("bot"), 80, "bot") or who["bot"]
@@ -1854,7 +1856,8 @@ class Backend:
         cur0 = self.s.one("SELECT * FROM items WHERE bot = ? AND dedupe_key = ? AND status IN ('open','snoozed')", bot, fields["dedupe_key"])
         for k, lim in (("requester", 200), ("original_ask", swarm_review.ORIGINAL_ASK_MAX), ("serves", 200)):
             # a field left out falls back to the open item being updated, then to the linked task
-            fields[k] = clean_text(b.get(k), lim, k) or (cur0 and cur0[k]) or (task and self.task_card_default(task, k)) or None
+            supplied = clean_text(b.get(k), lim, k)
+            fields[k] = supplied or (cur0 and cur0[k]) or (task and self.task_card_default(task, k, fields["project"])) or None
         if not cur0:
             gaps = swarm_review.card_gaps(fields)
             if gaps:
@@ -1911,7 +1914,7 @@ class Backend:
                               [x for x in (t["pr_url"],) if x], "status": "snoozed" if snoozed else "open",
                               "snooze_until": t["human_snooze_until"] if snoozed else None, "created_at": t["updated_at"],
                               "requester": t["requester"] or t["owner"], "original_ask": t["original_ask"] or (t["title"] or t["prompt"] or "")[:500],
-                              "serves": t["serves"] or t["project"]})
+                              "serves": self.task_card_default(t, "serves")})
         for f in ("project", "bot"):
             if qs.get(f):
                 items = [i for i in items if (i.get(f) or "").lower() == qs[f].lower()]

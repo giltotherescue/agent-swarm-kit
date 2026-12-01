@@ -59,23 +59,62 @@ class CardFieldsTest(unittest.TestCase):
                                                "task_id": t["id"]}, tok=self.web, bare=True)["item"]
         self.assertEqual({k: item[k] for k in FIELDS}, FIELDS)
 
+    def test_enqueue_dedupe_uses_all_normalized_provenance(self):
+        body = dict(FIELDS, prompt="Enqueue distinct requests", owner="web")
+        first = self.b.req("POST", "/tasks", body)["task"]
+        padded = dict(body, **{key: f" {value} " for key, value in FIELDS.items()})
+        repeat = self.b.req("POST", "/tasks", padded)
+        self.assertTrue(repeat["duplicate"])
+        self.assertEqual(repeat["task"]["id"], first["id"])
+        for key, value in FIELDS.items():
+            with self.subTest(field=key):
+                changed = f"Different {value}"
+                task = self.b.req("POST", "/tasks", dict(body, **{key: changed}))["task"]
+                self.assertNotEqual(task["id"], first["id"])
+                self.assertEqual(task[key], changed)
+
+    def test_enqueue_validates_provenance_on_idempotent_replay(self):
+        body = dict(FIELDS, prompt="Retry the first client's request", owner="web", idempotency_key="provenance-replay")
+        first = self.b.req("POST", "/tasks", body)["task"]
+        conflict = self.b.req("POST", "/tasks", dict(body, serves="Another client"), expect=409)
+        self.assertEqual(conflict["task_id"], first["id"])
+        err = self.b.req("POST", "/tasks", dict(body, serves=[]), expect=400)
+        self.assertIn("serves must be text", err["error"])
+
+    def test_enqueue_without_provenance_keeps_legacy_hash(self):
+        body = {"prompt": "Replay a legacy enqueue", "owner": "web", "provider": "codex", "model": "test-model",
+                "idempotency_key": "legacy-provenance"}
+        first = self.b.req("POST", "/tasks", body)["task"]
+        row = self.b.api.s.one("SELECT prompt_hash FROM tasks WHERE id = ?", first["id"])
+        self.assertEqual(row["prompt_hash"], "9b7deefc0351f8f8768e212a34f66fb6b7115fd1e950c30adeb7a1a3f3d490b9")
+        repeat = self.b.req("POST", "/tasks", dict(body, requester=None, original_ask="", serves="  "))
+        self.assertTrue(repeat["duplicate"])
+        self.assertEqual(repeat["task"]["id"], first["id"])
+
     def test_waiting_task_card_carries_fields_with_fallbacks(self):
         t = self.b.req("POST", "/tasks", dict(FIELDS, prompt="ask the human", owner="web", project="site"))["task"]
         plain = self.b.req("POST", "/tasks", {"prompt": "no fields", "owner": "web", "project": "site"})["task"]
-        for x in (t, plain):
+        projectless = self.b.req("POST", "/tasks", {"prompt": "no project", "owner": "web"})["task"]
+        self.assertIsNone(projectless["project"])
+        for x in (t, plain, projectless):
             self.b.api.s.run("UPDATE tasks SET state='waiting', waiting_on='human', question='Which?' WHERE id = ?", x["id"])
         items = {i["task_id"]: i for i in self.b.req("GET", "/waiting", tok=self.web)["items"] if i.get("task_id")}
         self.assertEqual({k: items[t["id"]][k] for k in FIELDS}, FIELDS)
         self.assertEqual((items[plain["id"]]["requester"], items[plain["id"]]["serves"]), ("web", "site"))
+        self.assertEqual(items[projectless["id"]]["serves"], "not recorded")
 
     def test_routine_payload_on_task_without_provenance_gets_fallbacks(self):
         # the shipped result handler files {project, kind, ask, dedupe_key, task_id} and nothing else
-        t = self.b.req("POST", "/tasks", {"prompt": "Plain brief\nmore", "owner": "web", "project": "site"})["task"]
-        self.b.api.s.run("UPDATE tasks SET state = 'done' WHERE id = ?", t["id"])
-        item = self.b.req("POST", "/waiting", {"project": "site", "kind": "decision", "ask": "Owner call?",
-                                               "dedupe_key": f"task-{t['id']}-q1", "task_id": t["id"]}, tok=self.web, bare=True)["item"]
-        self.assertEqual((item["requester"], item["serves"]), ("web", "site"))
-        self.assertTrue(item["original_ask"].startswith("Plain brief"))
+        for task_project, expected_serves in (("task-project", "task-project"), (None, "site")):
+            with self.subTest(task_project=task_project):
+                task = self.b.req("POST", "/tasks", {"prompt": "Plain brief\nmore", "owner": "web", "project": task_project})["task"]
+                self.assertEqual(task["project"], task_project)
+                self.b.api.s.run("UPDATE tasks SET state = 'done' WHERE id = ?", task["id"])
+                item = self.b.req("POST", "/waiting", {"project": "site", "kind": "decision", "ask": "Owner call?",
+                                                       "dedupe_key": f"task-{task['id']}-q1", "task_id": task["id"]},
+                                  tok=self.web, bare=True)["item"]
+                self.assertEqual((item["requester"], item["serves"]), ("web", expected_serves))
+                self.assertTrue(item["original_ask"].startswith("Plain brief"))
 
     def test_routine_prompts_name_the_fields(self):
         import os
