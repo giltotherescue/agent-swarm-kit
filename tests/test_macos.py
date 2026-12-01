@@ -5,6 +5,7 @@ Homebrew, the real Claude and Codex installers, vm_stat on a real Mac. See docs/
 import importlib.machinery
 import importlib.util
 import os
+from pathlib import Path
 import plistlib
 import shutil
 import socket
@@ -13,6 +14,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 KIT = os.path.abspath(os.path.join(HERE, ".."))
@@ -54,6 +56,19 @@ class Helpers(unittest.TestCase):
         self.assertEqual(ax.timeout_command("p", lambda n, path=None: "/x/" + n), "timeout")
         self.assertEqual(ax.timeout_command("p", lambda n, path=None: "/x/gtimeout" if n == "gtimeout" else None), "gtimeout")
         self.assertEqual(ax.timeout_command("p", lambda n, path=None: None), "timeout")
+
+    def test_worker_uses_explicit_mac_security_session_and_task_user(self):
+        with mock.patch.object(sys, "platform", "darwin"), mock.patch.object(sw, "AGENT_USER", "swarmtask"), \
+                mock.patch.dict(os.environ, {"SWARM_MAC_TASK_UID": "12345"}):
+            self.assertEqual(sw.as_agent(), [
+                "sudo", "-n", "--", "/bin/launchctl", "asuser", "12345", "/usr/bin/sudo", "-n", "-u", "swarmtask", "--",
+                sw.AGENT_EXEC, "--work", sw.WORK, "--handoff", sw.HANDOFF,
+            ])
+
+    @unittest.skipUnless(sys.platform == "darwin", "uses the macOS Security framework")
+    def test_agent_exec_reports_the_mac_security_session(self):
+        session = subprocess.check_output([sys.executable, ax.__file__, "--mac-session-id"], text=True)
+        self.assertGreater(int(session), 0)
 
 
 class SetupScript(unittest.TestCase):
@@ -165,6 +180,7 @@ class SetupScript(unittest.TestCase):
         self.run_setup("--uninstall")
         self.assertEqual(os.listdir(f"{self.home}/Library/LaunchAgents"), [])
 
+    @unittest.skipUnless(sys.platform == "linux", "checks the Linux platform guard")
     def test_refuses_on_linux_without_the_test_switch(self):
         env = {k: v for k, v in self.env.items() if k != "SWARM_MAC_FORCE"}
         r = subprocess.run(["bash", SETUP, "--with-backend"], capture_output=True, text=True, env=env)
@@ -225,6 +241,66 @@ class SingleUserRun(unittest.TestCase):
 
 
 class Wrapper(unittest.TestCase):
+    def isolated_wrapper(self, user=None, probe_exit=0, task_session=202, role="worker"):
+        temp = tempfile.TemporaryDirectory(prefix="swarm-task-test-", dir="/tmp")
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        home = root / "publisher"
+        layout = root / "tasks"
+        conf = home / ".config/agent-swarm"
+        tools = home / ".local/bin"
+        kit = home / "kit"
+        for folder in (conf, tools, kit / "server", layout / "libexec", layout / "handoff/inbox", layout / "handoff/outbox"):
+            folder.mkdir(parents=True)
+        (layout / "handoff/outbox").chmod(0o550)
+        for name in ("agent-exec", "run-agent", "swarm_cleanup.py"):
+            (layout / "libexec" / name).touch(mode=0o755)
+        agent_exec = kit / "server/agent-exec"
+        agent_exec.write_text('#!/bin/sh\n[ "$1" = --mac-session-id ] && echo 101\n')
+        agent_exec.chmod(0o755)
+        (conf / "swarm.env").write_text(f"SWARM_RUNNER_DIR={home}/runner\nSWARM_WORKER_TOKEN_FILE={conf}/worker.token\n")
+        (conf / "task-isolation.env").write_text(f"SWARM_AGENT_USER={user or 'swarmtask'}\nSWARM_MAC_TASK_ROOT={layout}\n")
+        for name, script in {
+            "id": 'case "$*" in "-u swarmtask") echo 12345;; "-Gn swarmtask") echo staff;; *) /usr/bin/id "$@";; esac',
+            "sudo": f'printf "%s\\n" "$@" > "{layout}/sudo.args"; echo {task_session}; exit {probe_exit}',
+            "swarm-sync-secrets": 'echo sync',
+            "fakepy": 'printf "%s\\n" "$SWARM_AGENT_USER" "$SWARM_WORK_DIR" "$SWARM_HANDOFF_DIR" '
+                      '"$SWARM_RUN_AGENT" "$SWARM_AGENT_CLEANUP" "$SWARM_BACKUP_DIR"',
+        }.items():
+            path = tools / name
+            path.write_text(f"#!/bin/sh\n{script}\n")
+            path.chmod(0o755)
+        env = dict(os.environ, HOME=str(home), SWARM_MAC_CONF=str(conf), SWARM_MAC_KIT=str(kit),
+                   SWARM_PYTHON=str(tools / "fakepy"))
+        result = subprocess.run([os.path.join(KIT, "server", "macos", "swarm-launchd"), role],
+                                env=env, capture_output=True, text=True)
+        return result, layout
+
+    def test_isolation_routes_worker_and_cleanup_through_separate_account(self):
+        for role in ("worker", "cleanup"):
+            with self.subTest(role=role):
+                result, layout = self.isolated_wrapper(role=role)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                sudo_args = (layout / "sudo.args").read_text().splitlines()
+                self.assertEqual(sudo_args[:18], [
+                    "-n", "--", "/bin/launchctl", "asuser", "12345", "/usr/bin/sudo", "-n", "-u", "swarmtask", "--",
+                    str(layout / "libexec/agent-exec"), "--work", str(layout / "work"),
+                    "--handoff", str(layout / "handoff"), "exec", ".", "--",
+                ])
+                self.assertEqual(result.stdout.splitlines()[-6:], [
+                    "swarmtask", str(layout / "work"), str(layout / "handoff"), str(layout / "libexec/run-agent"),
+                    str(layout / "libexec/swarm_cleanup.py"), str(layout / "backups"),
+                ])
+
+    def test_isolation_rejects_same_user_same_session_and_failed_permission_probe(self):
+        user = subprocess.check_output(["/usr/bin/id", "-un"], text=True).strip()
+        for kwargs in ({"user": user}, {"task_session": 101}, {"probe_exit": 1}):
+            with self.subTest(kwargs=kwargs):
+                result, _ = self.isolated_wrapper(**kwargs)
+                self.assertEqual(result.returncode, 78)
+                self.assertIn("task isolation check failed", result.stderr)
+                self.assertNotIn("sync\n", result.stdout)
+
     def test_wrapper_loads_settings_puts_gnu_tools_first_and_syncs_before_the_runner(self):
         home = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, home, True)

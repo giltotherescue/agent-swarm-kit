@@ -127,7 +127,18 @@ def strip_github(env, config_dir):
     for k in GH_STRIP_VARS:
         env.pop(k, None)
     env["GH_CONFIG_DIR"] = config_dir
-    env.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="credential.https://github.com.helper", GIT_CONFIG_VALUE_0="")
+    try:
+        count = int(env.get("GIT_CONFIG_COUNT") or "0", 10)
+    except ValueError:
+        die("GIT_CONFIG_COUNT must be a nonnegative integer")
+    if not 0 <= count <= len(env) // 2:
+        die("GIT_CONFIG_COUNT does not match the Git configuration environment")
+    for index in range(count):
+        if not env.get(f"GIT_CONFIG_KEY_{index}") or f"GIT_CONFIG_VALUE_{index}" not in env:
+            die(f"missing Git configuration key or value at index {index}")
+    env[f"GIT_CONFIG_KEY_{count}"] = "credential.https://github.com.helper"
+    env[f"GIT_CONFIG_VALUE_{count}"] = ""
+    env["GIT_CONFIG_COUNT"] = str(count + 1)
 
 
 def user_systemd(env):
@@ -1002,6 +1013,15 @@ def main(argv):
             handoff, argv = argv[1], argv[2:]
         elif argv[0] == "--version":
             print(VERSION)
+            return 0
+        elif argv[0] == "--mac-session-id" and sys.platform == "darwin":
+            import ctypes
+
+            security = ctypes.CDLL("/System/Library/Frameworks/Security.framework/Security")
+            session = ctypes.c_uint32()
+            if security.SessionGetInfo(ctypes.c_uint32(-1), ctypes.byref(session), None) or not session.value:
+                die("cannot determine the macOS security session")
+            print(session.value)
             return 0
         else:
             die(f"unknown option {argv[0]}")

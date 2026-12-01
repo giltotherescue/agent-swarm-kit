@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # swarm-launchd: the one program the macOS launchd agents run (see scripts/setup-macos.sh).
-#   swarm-launchd worker    the runner (claims tasks and runs Claude Code or Codex as you)
+#   swarm-launchd worker    the runner (claims tasks and starts Claude Code or Codex)
 #   swarm-launchd backend   the task backend (only if you chose --with-backend)
 #   swarm-launchd sync      pull and decrypt the runtime secret bundles (every 10 minutes)
 #   swarm-launchd cleanup   remove old finished task folders (daily)
@@ -16,6 +16,50 @@ export PATH="$HOME/.local/bin:/opt/homebrew/opt/coreutils/libexec/gnubin:/opt/ho
 [[ -r "$CONF/swarm.env" ]] || { echo "swarm-launchd: missing $CONF/swarm.env (run scripts/setup-macos.sh)" >&2; exit 78; }
 set -a; . "$CONF/swarm.env"; set +a
 PY="${SWARM_PYTHON:-python3}"
+
+isolated_tasks() {
+  local settings="$CONF/task-isolation.env" task_uid task_groups publisher_session task_session
+  [[ -e "$settings" || -L "$settings" ]] || return 0
+  [[ -f "$settings" && -r "$settings" ]] || return 1
+  unset SWARM_AGENT_USER SWARM_MAC_TASK_ROOT
+  set -a; . "$settings" || return 1; set +a
+  [[ "${SWARM_AGENT_USER:-}" =~ ^[a-zA-Z_][a-zA-Z0-9_-]*$ ]] || return 1
+  task_uid=$(id -u "$SWARM_AGENT_USER") || return 1
+  [[ "$task_uid" =~ ^[0-9]+$ && "$task_uid" != 0 && "$task_uid" != "$(id -u)" ]] || return 1
+  task_groups=$(id -Gn "$SWARM_AGENT_USER") || return 1
+  [[ " $task_groups " != *" admin "* && " $task_groups " != *" wheel "* ]] || return 1
+  [[ "${SWARM_MAC_TASK_ROOT:-}" =~ ^(/[a-zA-Z0-9_-]+)+$ ]] || return 1
+  export SWARM_WORK_DIR="$SWARM_MAC_TASK_ROOT/work" SWARM_HANDOFF_DIR="$SWARM_MAC_TASK_ROOT/handoff"
+  export SWARM_AGENT_EXEC="$SWARM_MAC_TASK_ROOT/libexec/agent-exec"
+  export SWARM_RUN_AGENT="$SWARM_MAC_TASK_ROOT/libexec/run-agent"
+  export SWARM_AGENT_CLEANUP="$SWARM_MAC_TASK_ROOT/libexec/swarm_cleanup.py"
+  export SWARM_AGENT_ENV_FILE="$SWARM_MAC_TASK_ROOT/libexec/agent.env"
+  export SWARM_BACKUP_DIR="$SWARM_MAC_TASK_ROOT/backups"
+  [[ -x "$SWARM_AGENT_EXEC" && -x "$SWARM_RUN_AGENT" && -r "$SWARM_AGENT_CLEANUP" &&
+     -w "$SWARM_HANDOFF_DIR/inbox" && -x "$SWARM_HANDOFF_DIR/inbox" &&
+     -r "$SWARM_HANDOFF_DIR/outbox" && -x "$SWARM_HANDOFF_DIR/outbox" && ! -w "$SWARM_HANDOFF_DIR/outbox" ]] || return 1
+  publisher_session=$("$KIT/server/agent-exec" --mac-session-id) || return 1
+  [[ "$publisher_session" =~ ^[1-9][0-9]*$ ]] || return 1
+  export SWARM_MAC_TASK_UID="$task_uid"
+  task_session=$(sudo -n -- /bin/launchctl asuser "$task_uid" /usr/bin/sudo -n -u "$SWARM_AGENT_USER" -- \
+    "$SWARM_AGENT_EXEC" --work "$SWARM_WORK_DIR" --handoff "$SWARM_HANDOFF_DIR" \
+    exec . -- /bin/sh -c '
+      [ "$(/usr/bin/id -u)" = "$1" ] && [ ! -x "$2" ] && [ ! -x "$3" ] && [ ! -r "$4" ] &&
+      [ -w "$5" ] && [ ! -w "$6" ] && [ -r "$6/inbox" ] && [ -x "$6/inbox" ] && [ ! -w "$6/inbox" ] &&
+      [ -w "$6/outbox" ] && [ -x "$6/outbox" ] && [ -w "$7" ] && [ ! -w "$8" ] &&
+      [ ! -w "$8/libexec" ] && [ ! -w "$8/libexec/agent-exec" ] &&
+      [ ! -w "$8/libexec/run-agent" ] && [ ! -w "$8/libexec/swarm_cleanup.py" ] &&
+      exec "$8/libexec/agent-exec" --mac-session-id
+    ' sh "$task_uid" "$HOME" "$SWARM_RUNNER_DIR" "$SWARM_WORKER_TOKEN_FILE" "$SWARM_WORK_DIR" "$SWARM_HANDOFF_DIR" \
+      "$SWARM_BACKUP_DIR" "$SWARM_MAC_TASK_ROOT") || return 1
+  [[ "$task_session" =~ ^[1-9][0-9]*$ && "$task_session" != "$publisher_session" ]]
+}
+
+case "$role" in
+  worker|cleanup)
+    unset SWARM_MAC_TASK_UID
+    isolated_tasks || { echo "swarm-launchd: task isolation check failed; see docs/macos-worker.md" >&2; exit 78; };;
+esac
 case "$role" in
   worker)
     # Like the Linux service: a failed secrets sync stops the start, so a broken bundle is never ignored.

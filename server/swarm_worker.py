@@ -143,6 +143,12 @@ def as_agent():
     """Command prefix that runs agent-exec as the agent user (or directly in single-user mode)."""
     base = [AGENT_EXEC, "--work", WORK, "--handoff", HANDOFF]
     me = pwd.getpwuid(os.getuid()).pw_name
+    task_uid = os.environ.get("SWARM_MAC_TASK_UID")
+    if sys.platform == "darwin" and task_uid:
+        if not AGENT_USER or AGENT_USER == me or not task_uid.isascii() or not task_uid.isdecimal() or int(task_uid) == 0:
+            raise RuntimeError("invalid macOS task account")
+        return ["sudo", "-n", "--", "/bin/launchctl", "asuser", task_uid,
+                "/usr/bin/sudo", "-n", "-u", AGENT_USER, "--"] + base
     if AGENT_USER and AGENT_USER != me:
         return ["sudo", "-n", "-u", AGENT_USER] + base
     return base
