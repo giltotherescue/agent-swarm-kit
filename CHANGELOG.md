@@ -4,6 +4,13 @@ All notable changes to this kit. Versions follow semantic versioning (MAJOR.MINO
 MAJOR breaks something you set up, MINOR adds something, PATCH fixes something.
 See docs/updating-the-kit.md for how to update.
 
+## Unreleased: keep publisher credentials out of the task environment
+
+- The kit's equivalent of `run-task` is `agent-exec run`. It now gives each launch a fresh, private `GH_CONFIG_DIR` outside
+  the checkout, drops GitHub token variables (including from `agent.env`), and clears the github.com credential helper.
+- Not ported: agent-control's per-owner token exception. Tasks share the runtime bundle cache, so the cache cannot enforce
+  owner eligibility. Single-user workers also cannot isolate the publisher's saved login; see `docs/git-policy.md`.
+
 ## Unreleased: reviewer treats the author's summary as a claim; path-based high-risk floor not ported
 
 Port of the agent-control change (path-based `pr_high_risk` plus claim-not-evidence reviewer wording).

@@ -76,3 +76,18 @@ setting; the stock export passes `False`.
 ## Test base variable
 
 For a project listed in `SWARM_TASK_BASE_ENV` (default `clozy=CLOZY_TEST_BASE`; format `project=NAME,project2=NAME2`; set it empty to turn this off), the runner puts `NAME=origin/<PR base>` in the task's environment, so test scripts can narrow to changed files. The branch is the task's `--base`, else its parent's base, else `origin/main`. A name that is not a plain branch name falls back to `origin/main`. A variable already set in `agent.env` is not replaced. A target PR's live base is only known at publish time, so it is not used.
+
+## GitHub credentials in a task
+
+`agent-exec run` gives each task a fresh private `GH_CONFIG_DIR` under `/tmp` and removes it when the launch exits normally.
+An unset or empty value would make `gh` fall back to its usual config directory. The launcher also strips `GH_TOKEN`,
+`GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN` and `GITHUB_ENTERPRISE_TOKEN` (even if `agent.env` sets them) and resets the credential
+helper for github.com. The runner publishes; the task does not push.
+
+**Needs a separate OS user.** That strip only hides the sign-in from a task running as a different user. On the single-user
+Mac worker (`docs/macos-worker.md`, publisher signed in at `~/.config/gh`) or any worker where `agent` is also the publisher, a
+task can read the saved login directly, so no isolation is possible there: do not use single-user mode with a login you
+mind sharing. On Linux the login lives under `/var/lib/swarm-runner`, readable by `swarm-runner` only.
+
+The kit does not inject per-owner GitHub tokens. Do not put a token intended for selected tasks in the shared runtime bundle
+cache: any task running as `agent` on that worker can read it.

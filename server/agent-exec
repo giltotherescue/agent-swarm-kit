@@ -44,6 +44,7 @@ import signal
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 import unicodedata
 
@@ -114,6 +115,19 @@ def clean_env(task=None, timeout=None, agent_env=None, task_env=None):
                 if re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", k) and not k.startswith("SWARM_"):
                     env[k] = v.strip().strip('"').strip("'")
     return env
+
+
+GH_STRIP_VARS = ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN")
+
+
+def strip_github(env, config_dir):
+    """No GitHub credentials in a task: GH_CONFIG_DIR points at an explicit empty directory (an unset or empty value makes
+    gh fall back to ~/.config/gh, where a single-user worker's sign-in lives), no token variables, and no credential
+    helper for github.com (git's env config; an empty helper resets the list)."""
+    for k in GH_STRIP_VARS:
+        env.pop(k, None)
+    env["GH_CONFIG_DIR"] = config_dir
+    env.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="credential.https://github.com.helper", GIT_CONFIG_VALUE_0="")
 
 
 def user_systemd(env):
@@ -253,18 +267,20 @@ def cmd_run(p, task, name, timeout, scope, require_scope, memory, cpu, agent_env
         path = os.path.join(wd, relative)
         if os.path.lexists(path):
             os.remove(path)
-    cmd = [timeout_command(env["PATH"]), "--kill-after=30", str(int(timeout))] + command
-    if scope:
-        if user_systemd(env):
-            cmd = ["systemd-run", "--user", "--scope", "--quiet", f"--unit=swarm-task-{task}-{int(time.time())}",
-                   "--slice=swarm-tasks.slice", "-p", f"MemoryMax={memory}", "-p", f"CPUQuota={cpu}", "-p", "TasksMax=2048"] + cmd
-        elif require_scope:
-            die("per-task limits could not be applied: no systemd user manager for this user. "
-                "Fix: sudo loginctl enable-linger agent (see docs/troubleshooting.md)", 70)
-    proc = subprocess.Popen(cmd, cwd=wd, env=env, start_new_session=True)
-    with open(p.pidfile(task), "w") as fh:
-        fh.write(str(proc.pid))
-    code = proc.wait()
+    with tempfile.TemporaryDirectory(prefix="swarm-gh-", dir="/tmp") as config_dir:
+        strip_github(env, config_dir)
+        cmd = [timeout_command(env["PATH"]), "--kill-after=30", str(int(timeout))] + command
+        if scope:
+            if user_systemd(env):
+                cmd = ["systemd-run", "--user", "--scope", "--quiet", f"--unit=swarm-task-{task}-{int(time.time())}",
+                       "--slice=swarm-tasks.slice", "-p", f"MemoryMax={memory}", "-p", f"CPUQuota={cpu}", "-p", "TasksMax=2048"] + cmd
+            elif require_scope:
+                die("per-task limits could not be applied: no systemd user manager for this user. "
+                    "Fix: sudo loginctl enable-linger agent (see docs/troubleshooting.md)", 70)
+        proc = subprocess.Popen(cmd, cwd=wd, env=env, start_new_session=True)
+        with open(p.pidfile(task), "w") as fh:
+            fh.write(str(proc.pid))
+        code = proc.wait()
     return 128 - code if code < 0 else code
 
 
