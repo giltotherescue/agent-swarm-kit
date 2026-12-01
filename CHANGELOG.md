@@ -11,7 +11,8 @@ Port of the agent-control change (contract: `requester`, `original_ask`, `serves
 (`PUT /review/items`), and both are ported.
 
 - A new Waiting on you item or review-queue item must carry `requester`, `original_ask` and `serves`. A missing one is a 400 that
-  lists every gap in plain words; nothing is stored. Updates keep stored values; existing items are left alone.
+  lists every gap in plain words; nothing is stored. The backend logs those rejections without logging request contents.
+  Updates keep stored provenance when a field is omitted, null or blank. Existing items do not need a backfill.
 - `swarmctl enqueue --requester WHO --ask TEXT --serves WHAT` (`--ask` is separate from `--ask-human`) stores them on the task;
   follow-ups inherit them, and the task's Waiting cards carry them.
 - `swarmctl waiting add` and `swarmctl rq file` take `--requester`, `--original-ask`, `--serves`. Docs, templates and examples updated.

@@ -21,7 +21,7 @@ A bot's items are the ones filed as its bot id or as a bus agent tied to it (the
 `PUT /review/items` (or `POST`) upserts by **(project, bot, key)**:
 
 - no open item for the key: creates one (201, `result: "created"`);
-- an open item: updates it in place. Any change bumps `revision`; an identical re-send returns `result: "unchanged"`. Fields you leave out keep their value; `null` clears one;
+- an open item: updates it in place. Any change bumps `revision`; an identical re-send returns `result: "unchanged"`. Fields you leave out keep their value; `null` clears optional fields other than provenance;
 - the item is in **changes requested**: a changed upsert reopens that same item as its next revision (`result: "reopened"`);
 - the latest item was approved, rejected or closed: a new item is created with `previous_item_id`. If you rejected the previous one, the response carries a `warning`. Do not use this to re-ask something you were told no to.
 
@@ -40,7 +40,10 @@ A bot's items are the ones filed as its bot id or as a bus agent tied to it (the
 | `original_ask` (required on a new item) | a quote or short summary of the originating request, up to 2,000 |
 | `serves` (required on a new item) | which client, goal or channel it serves, up to 200 |
 
-A new item missing any of `requester`, `original_ask` or `serves` is refused with a 400 that names every gap; nothing is stored. An update that leaves them out keeps the stored values, and items filed before this rule are left alone. A 400 lists every problem at once (`errors`). Text that looks like a secret is refused and not stored.
+A new item missing any of `requester`, `original_ask` or `serves` is refused with a 400 that names every gap; nothing is stored.
+The backend logs these rejections without logging request contents. An update that omits those fields or sends them as `null`, empty
+or whitespace-only keeps the stored values. Items filed before this rule can still be updated without a backfill. A 400 lists every
+problem at once (`errors`). Text that looks like a secret is refused and not stored.
 
 ```sh
 swarmctl rq file --project offerrun --key pricing-2026-11 --title 'Price the starter plan at $49 or $79?' \

@@ -1852,16 +1852,6 @@ class Backend:
                 raise ApiError(400, f"{k} is required")
         if fields["kind"] not in ("decision", "deliverable-review"):
             raise ApiError(400, "kind must be decision or deliverable-review")
-        task = self.check_item_task(who, bot, fields["task_id"])
-        cur0 = self.s.one("SELECT * FROM items WHERE bot = ? AND dedupe_key = ? AND status IN ('open','snoozed')", bot, fields["dedupe_key"])
-        for k, lim in (("requester", 200), ("original_ask", swarm_review.ORIGINAL_ASK_MAX), ("serves", 200)):
-            # a field left out falls back to the open item being updated, then to the linked task
-            supplied = clean_text(b.get(k), lim, k)
-            fields[k] = supplied or (cur0 and cur0[k]) or (task and self.task_card_default(task, k, fields["project"])) or None
-        if not cur0:
-            gaps = swarm_review.card_gaps(fields)
-            if gaps:
-                raise ApiError(400, "This card is missing: " + "; ".join(gaps), {"errors": gaps})
         lists = {}
         for k in ("links", "options"):
             v = b.get(k) or []
@@ -1870,10 +1860,14 @@ class Backend:
             lists[k] = json.dumps([str(x)[:2000] for x in v])
         t = now()
         with self.s.tx():
+            task = self.check_item_task(who, bot, fields["task_id"])
             dropped = self.s.one("SELECT id FROM items WHERE bot = ? AND dedupe_key = ? AND status = 'dropped'", bot, fields["dedupe_key"])
             if dropped and not b.get("refile_dropped"):
                 raise ApiError(409, "the human dropped this ask. Do not file it again unless they ask for it.", {"item_id": dropped["id"]})
             cur = self.s.one("SELECT * FROM items WHERE bot = ? AND dedupe_key = ? AND status IN ('open','snoozed')", bot, fields["dedupe_key"])
+            for k, lim in (("requester", 200), ("original_ask", swarm_review.ORIGINAL_ASK_MAX), ("serves", 200)):
+                supplied = clean_text(b.get(k), lim, k)
+                fields[k] = supplied or (cur and cur[k]) or (task and self.task_card_default(task, k, fields["project"])) or None
             if cur:
                 self.s.run("UPDATE items SET project=?, kind=?, ask=?, recommendation=?, options=?, links=?, task_id=COALESCE(?, task_id),"
                            " requester=COALESCE(?, requester), original_ask=COALESCE(?, original_ask), serves=COALESCE(?, serves),"
@@ -1882,6 +1876,9 @@ class Backend:
                            fields["original_ask"], fields["serves"], t, cur["id"])
                 iid, updated = cur["id"], True
             else:
+                gaps = swarm_review.card_filing_errors(fields, "/waiting")
+                if gaps:
+                    raise ApiError(400, "This card is missing: " + "; ".join(gaps), {"errors": gaps})
                 iid, updated = "i" + secrets.token_hex(6), False
                 self.s.run("INSERT INTO items(id, project, bot, kind, ask, recommendation, options, links, dedupe_key, task_id, created_at, updated_at,"
                            " requester, original_ask, serves) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", iid, fields["project"], bot,

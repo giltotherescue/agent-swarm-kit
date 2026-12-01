@@ -16,6 +16,7 @@ import hashlib
 import json
 import re
 import secrets
+import sys
 import time
 
 TYPES = ("decision", "copy", "creative", "social_post", "deliverable", "pr")
@@ -37,9 +38,13 @@ CARD_FIELDS = (("requester", "who asked for this (a person, bot or channel)"),
 ORIGINAL_ASK_MAX = 2000
 
 
-def card_gaps(values):
-    """Plain-words list of every missing or blank card field (requester, original_ask, serves)."""
-    return [f"{k} is required: {why}" for k, why in CARD_FIELDS if not isinstance(values.get(k), str) or not values[k].strip()]
+def card_filing_errors(values, route):
+    """List missing card fields and log the rejection without including request values."""
+    missing = [(k, why) for k, why in CARD_FIELDS if not isinstance(values.get(k), str) or not values[k].strip()]
+    if missing:
+        names = ", ".join(k for k, _ in missing)
+        print(f"card filing rejected on {route}: missing {names}", file=sys.stderr, flush=True)
+    return [f"{k} is required: {why}" for k, why in missing]
 
 
 def now():
@@ -158,7 +163,7 @@ class Review:
         return out
 
     def parse(self, b, cur):
-        """The filer fields after this request: a field left out keeps its stored value, null clears it."""
+        """Omitted fields keep their stored values; null clears a field except for provenance."""
         errors = []
         f = {}
         for k in FILER_FIELDS:
@@ -178,10 +183,12 @@ class Review:
         f["options"], f["links"] = f["options"] or [], f["links"] or []
         if not f["title"] and not f["ask"]:
             errors.append("title or ask is required")
-        if not cur:
-            # a new card must say who asked, the original ask and what it serves; every gap is listed. An open item filed
-            # before this rule keeps working: its stored values are not required again.
-            errors += card_gaps(f)
+        if cur:
+            for k, _ in CARD_FIELDS:
+                if f[k] is None:
+                    f[k] = cur[k]
+        else:
+            errors += card_filing_errors(f, "/review/items")
         f["ask"] = f["ask"] or f["title"]
         f["title"] = f["title"] or (f["ask"] or "")[:200]
         if errors:
