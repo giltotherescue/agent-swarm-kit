@@ -71,7 +71,10 @@ Switching versions means moving the `current` link, which happens in one step. I
    scripts that file new Waiting or Review Queue cards. Have them send `requester` (who asked), `original_ask` (the request as quoted
    or summarized), and `serves` (the client, goal, or channel). For chat asks, take these from the conversation. Stage any scripts
    using the new `swarmctl` flags before the switch and run them only once the new CLI is installed. Missing fields on new standalone
-   cards cause a 400 after the switch; existing cards do not need a backfill.
+   cards cause a 400 after the switch; existing cards do not need a backfill. Make scripts check the response and surface failures.
+   After switching, use `sudo journalctl -u swarm-backend.service --grep 'card filing rejected'` to find requests rejected for
+   missing card fields, even if the caller ignored the 400. The log lists the endpoint and missing fields, not the request contents.
+   Fix the routine or script and refile any rejected card that is still needed.
 
 5. Re-run the setup script. It keeps your settings and tokens. Before switching it **drains** the worker (stops it taking new tasks) and waits for running tasks to end, up to `--max-wait` seconds (default an hour). If tasks are still running then, it stops and changes nothing; run it again later.
 

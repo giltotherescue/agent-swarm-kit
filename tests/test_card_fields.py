@@ -1,5 +1,8 @@
 """Every new card says who asked, the original ask and what it serves (requester, original_ask, serves)."""
+from contextlib import redirect_stderr
+from io import StringIO
 import unittest
+from unittest.mock import patch
 
 from helpers import Backend
 
@@ -37,6 +40,48 @@ class CardFieldsTest(unittest.TestCase):
         self.assertTrue(again["updated"])
         self.assertEqual({k: again["item"][k] for k in FIELDS}, FIELDS)
 
+    def test_waiting_upsert_uses_state_at_transaction_entry(self):
+        store = self.b.api.s
+        tx = store.tx
+        for initial, changed in (("open", "done"), ("done", "open")):
+            with self.subTest(initial=initial, changed=changed):
+                body = {"project": "site", "kind": "decision", "ask": "Ship?", "dedupe_key": f"race-{initial}"}
+                item = self.b.req("POST", "/waiting", dict(body, **FIELDS), tok=self.web, bare=True)["item"]
+                store.run("UPDATE items SET status = ? WHERE id = ?", initial, item["id"])
+
+                def transition_at_entry():
+                    store.run("UPDATE items SET status = ? WHERE id = ?", changed, item["id"])
+                    return tx()
+
+                with patch.object(store, "tx", side_effect=transition_at_entry):
+                    status, out = self.b.call("POST", "/waiting", dict(body, ask="Ship now?"), tok=self.web, bare=True)
+                if changed == "done":
+                    self.assertEqual(status, 400)
+                    self.assertEqual(len(out["errors"]), 3)
+                else:
+                    self.assertEqual(status, 200)
+                    self.assertTrue(out["updated"])
+                    self.assertEqual(out["item"]["id"], item["id"])
+                rows = store.q("SELECT * FROM items WHERE bot = 'web' AND dedupe_key = ?", body["dedupe_key"])
+                self.assertEqual(len(rows), 1)
+                self.assertEqual((rows[0]["status"], rows[0]["ask"]), (changed, "Ship?" if changed == "done" else "Ship now?"))
+                self.assertEqual({k: rows[0][k] for k in FIELDS}, FIELDS)
+
+    def test_legacy_standalone_filings_log_missing_fields_without_payloads(self):
+        log = StringIO()
+        ask = "Private card text that must not appear in logs"
+        with redirect_stderr(log):
+            self.b.req("POST", "/waiting", {"project": "site", "kind": "decision", "ask": ask, "dedupe_key": "nightly-chat-ask"},
+                       tok=self.web, bare=True, expect=400)
+            for method in ("PUT", "POST"):
+                self.b.req(method, "/review/items", {"project": "site", "title": ask, "key": "legacy-review",
+                                                     "requester": "Private requester"}, tok=self.web, bare=True, expect=400)
+        self.assertEqual(log.getvalue().splitlines(), [
+            "card filing rejected on /waiting: missing requester, original_ask, serves",
+            "card filing rejected on /review/items: missing original_ask, serves",
+            "card filing rejected on /review/items: missing original_ask, serves",
+        ])
+
     def test_review_card_requires_fields_on_create(self):
         base = {"project": "site", "key": "rv1", "title": "Price?"}
         st, err = self.b.call("PUT", "/review/items", base, tok=self.web, bare=True)
@@ -47,6 +92,20 @@ class CardFieldsTest(unittest.TestCase):
         # an update that leaves the fields out keeps them
         out = self.b.req("PUT", "/review/items", dict(base, recommendation="$49"), tok=self.web, bare=True)
         self.assertEqual((out["result"], out["item"]["serves"]), ("updated", "Acme client"))
+
+    def test_review_update_preserves_blank_provenance_but_can_replace_it(self):
+        base = {"project": "site", "key": "rv-blank", "title": "Price?"}
+        self.b.req("PUT", "/review/items", dict(base, **FIELDS, recommendation="$49"), tok=self.web, bare=True, expect=201)
+        for blank in (None, "", " \t "):
+            with self.subTest(blank=blank):
+                body = dict(base, **dict.fromkeys(FIELDS, blank), recommendation=None)
+                out = self.b.req("PUT", "/review/items", body, tok=self.web, bare=True)
+                self.assertEqual({k: out["item"][k] for k in FIELDS}, FIELDS)
+                self.assertIsNone(out["item"]["recommendation"])
+                self.assertEqual(out["result"], "updated" if blank is None else "unchanged")
+        self.b.req("PUT", "/review/items", dict(base, requester=[]), tok=self.web, bare=True, expect=400)
+        out = self.b.req("PUT", "/review/items", dict(base, requester="  Alex  "), tok=self.web, bare=True)
+        self.assertEqual(out["item"]["requester"], "Alex")
 
     def test_task_fields_flow_into_follow_up_and_cards(self):
         t = self.b.req("POST", "/tasks", dict(FIELDS, prompt="do the thing", owner="web", project="site"))["task"]
