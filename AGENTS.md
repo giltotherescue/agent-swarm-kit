@@ -11,3 +11,4 @@
 - A startup-only isolation check does not cover a long-running worker. When safety depends on state that can change later (a signed-in account, a security session), re-check it before each claim and drain while it fails.
 - The backend's `/worker/claim` stores the `projects` each request sends (absent means `NULL`, "all"). Build every claim body, drain check-ins included, with `claim_body()` so no check-in clears the allowlist.
 - A probe parser that treats bad output as "failed" must catch everything parsing can raise: `text=True` decoding raises `UnicodeDecodeError` (a `ValueError`) and `int()` rejects very long digit strings. Bound the length and catch `ValueError` inside the probe.
+- Tests that fake `os.getuid()` (for example `run_loop` in `tests/test_macos.py`, which uses 501) must not reach real `pwd` lookups such as `as_agent()`: Linux CI has no such UID. Compute or patch those values before faking the UID.
