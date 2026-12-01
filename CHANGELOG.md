@@ -13,7 +13,7 @@ Generic port of agent-control's FilmoreAI worker-token exception (no owner is ha
   github.com credential helper. This tightens, never loosens.
 - New `SWARM_GH_OWNER_BUNDLES=owner=bundle,...` in `agent.env`: a repo owner in the map gets `GH_TOKEN` only, through
   `with-secrets --only GH_TOKEN BUNDLE --`. New `with-secrets --only KEY[,KEY]` option. A missing bundle or one without `GH_TOKEN`
-  stops the task start, naming the bundle only. Docs: `docs/git-policy.md`, `config/swarm.env.example`.
+  stops the task start, naming the bundle only. Docs: `docs/git-policy.md`.
 - Existing installs: nothing changes until the map is set. If a task relied on a `GH_TOKEN`/`GITHUB_TOKEN` in `agent.env`, it no
   longer gets one; use the map instead.
 - Tests: `tests/test_owner_token.py` (stand-in loader, no live secrets).
