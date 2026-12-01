@@ -112,7 +112,6 @@ just a Grok Bot and add the rest later.
 | [Tailscale](https://tailscale.com) | A private network for your own devices | You and your bots reach the worker without opening it to the internet | 🖥️ Essential |
 | [GitHub](https://github.com) | Where code lives online | The worker saves code changes there as draft pull requests for you to review | 🖥️ Essential if you have code |
 | [treg](https://treg.to) | Pay per call access to paid data | SEO and contact data without a monthly plan; also reaches your Google Search Console and Google Ads | ➕ Nice to have |
-| [Executor](https://executor.sh) | Keeps logins for your own tools in one place (cloud or self-hosted) | Lets a worker job use your connected tools too | ➕ Nice to have (most people skip it) |
 | An email inbox per bot | A separate email address for one bot | Sign-ups and codes stay out of your own inbox | ➕ Nice to have |
 | [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) | A helper that spreads AI requests over several subscriptions | For heavy users who hit one plan's limits ([read the cautions first](docs/optional-services.md#cliproxyapi-advanced)) | ➕ Nice to have (advanced) |
 | [Vercel](https://vercel.com) (or a similar web host) | A service that hosts websites | Puts your website online. It hosts websites, not the worker | ➕ Nice to have (only for websites) |
@@ -189,7 +188,6 @@ maybe type a code). How it works: [docs/cloud-init.md](docs/cloud-init.md).
 | **A chain on the worker** | Jobs that run for days as their own orchestrator, in short cycles that hand on a checkpoint ([long-running jobs](docs/long-running-jobs.md)) | A "polisher" that keeps walking the app, fixing bugs and testing again |
 | **An orchestrator on the worker** | Rare: one agent that must keep a single session up for days on one worker ([orchestrators](docs/orchestrators.md)) | A product agent other bots message by name |
 | **The bot itself** | Quick lookups, coordination, messages | "What did we decide about the logo?", replying in Slack |
-| **Executor** | Later, only if the worker needs your connected tools too | A worker task that must read your CRM |
 
 ## Set it up by hand
 
@@ -299,7 +297,7 @@ Start with the concepts, then follow your path.
 
 - [Set it up with your Grok Bot](SETUP-WITH-GROKBOT.md): the guided path, every choice explained.
 - [Concepts](docs/concepts.md): bots, tasks, states, reports, the Waiting on you list.
-- [Which tool when](docs/which-tool-when.md): connectors, treg, the worker or Executor.
+- [Which tool when](docs/which-tool-when.md): connectors, treg or the worker.
 - [Goals meeting and work heartbeat](docs/goals-and-heartbeat.md): how bots keep moving each week.
 - [Project log](docs/project-log.md): items with status and version, decisions, feedback, and a short rules doc per project.
 - [Activity and decisions](docs/activity-and-decisions.md): recent feed and nightly export to the memory repo.
@@ -321,7 +319,7 @@ Start with the concepts, then follow your path.
 - [Approvals](docs/approvals.md): a light default you can loosen.
 - [Secrets](docs/secrets.md): set up encrypted bundles, use `with-secrets`, and rotate or recover keys.
 - [Usage and cost](docs/usage-and-cost.md): keep bots quiet and spend low.
-- [Optional services](docs/optional-services.md): GitHub, Tailscale, treg, Executor, email inboxes, the
+- [Optional services](docs/optional-services.md): GitHub, Tailscale, treg, email inboxes, the
   multi-subscription proxy and its web panel.
 - [Routines](docs/routines.md): morning decisions, nightly memory cleanup, result handling.
 - [First week](docs/first-week.md): one task end to end.

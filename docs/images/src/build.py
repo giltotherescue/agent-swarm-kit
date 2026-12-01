@@ -640,7 +640,6 @@ def which_tool_when():
     L.card("q3", 5, 1, "Paid data?", "keywords, search results, enrichment", None)
     L.card("self", 7, 1, "Bot does it", "lookups, messages, short drafts", None)
     L.card("worker", 2, 4, "Worker task", "any size of code; a draft PR comes back. Jobs that run for days: a chain", None)
-    L.card("exec", 4, 4, "Executor, later", "only if a worker task needs your connected tools too", None, "plain")
     L.card("conn", 4, 2, "Use a connector", "quick reads and drafts; nothing sent without your yes", None)
     L.card("treg", 6, 3, "Use treg", "also your Search Console and Google Ads; ask before a big batch", None)
     L.link("ask", "q1")

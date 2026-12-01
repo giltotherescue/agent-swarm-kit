@@ -131,7 +131,7 @@ Ask: **"Want me to connect these for each bot?"** The human usually has to click
 themselves; that is fine and expected. Write each connector into that bot's brief under "Connectors and
 apps".
 
-## Step 6. Decide about treg and Executor
+## Step 6. Decide about treg
 
 **treg.** Explain:
 
@@ -144,12 +144,8 @@ Recommend: **add it for marketing or SEO projects**, with a monthly spending cap
 first (ground rule 5). Read `docs/which-tool-when.md` for when a connector is better than treg for the
 same account.
 
-**Executor.** Explain:
-
-> Executor holds logins for your own tools in one safe place so the worker can use them too. Most
-> people do not need it at first.
-
-Recommend: **skip it for now.** Add it later only if a worker task needs one of their connected tools.
+**A worker task that needs one of their tools.** Give the worker an API key for that tool in an
+encrypted bundle (`docs/secrets.md`) and have the task call it with `with-secrets`.
 
 ## Step 7. Decide the approval level
 
@@ -346,7 +342,6 @@ Then go quiet. From now on you only message them when something changed.
 | Project bots | One per real project, small ones merged | More later as projects grow |
 | Connectors | Only what each project needs | Add when a bot keeps asking for the same data |
 | treg | Yes for marketing and SEO, with a monthly cap | No if no paid data is ever needed |
-| Executor | Skip at first | When a worker task needs their connected tools |
 | Approvals | Light default: ask only for outside messages, deletions and money | Loosen per project as trust grows |
 | Goals meeting | Monday 9:00, about 10 minutes | Any fixed weekly slot they will keep |
 | Morning list | 8:00 | Whenever they first check messages |

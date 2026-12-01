@@ -30,14 +30,6 @@ This page lists the outside services the swarm can use, why each one helps, and 
 
 **Tip:** treat it like spending money. Put a monthly cap in the project brief, and have bots ask before large batches.
 
-## Executor cloud
-
-**What it is:** a host for MCP (Model Context Protocol) servers and custom tools. MCP is a standard way to give a model access to a tool or app.
-
-**Why:** if you have your own tools or MCP servers (an internal database, a custom API, a niche app), Executor lets your bots and workers use them, with the logins kept in one secure place instead of in each bot.
-
-**Skip it if:** your bots' built-in connectors already cover what you use. Most people can skip it.
-
 ## A per-bot email inbox
 
 **What it is:** a separate email address for a bot.
