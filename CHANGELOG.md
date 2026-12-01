@@ -9,7 +9,10 @@ See docs/updating-the-kit.md for how to update.
 - The kit's equivalent of `run-task` is `agent-exec run`. It now gives each launch a fresh, private `GH_CONFIG_DIR` outside
   the checkout, drops GitHub token variables (including from `agent.env`), and clears the github.com credential helper.
 - Not ported: agent-control's per-owner token exception. Tasks share the runtime bundle cache, so the cache cannot enforce
-  owner eligibility. Single-user workers also cannot isolate the publisher's saved login; see `docs/git-policy.md`.
+  owner eligibility.
+- Preserve existing indexed environment Git settings when appending the GitHub credential-helper reset.
+- macOS workers can opt into a separate task account and security session; operators must provision the accounts and handoff
+  before switching. Single-user workers still cannot isolate the publisher's saved login; see `docs/macos-worker.md`.
 
 ## Unreleased: reviewer treats the author's summary as a claim; path-based high-risk floor not ported
 

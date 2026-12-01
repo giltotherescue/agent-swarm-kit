@@ -7,3 +7,4 @@
 - When a brief ports an agent-control reviewer or risk-tier change, check for a poller, `pr_high_risk` and a project-policy table first (grep returned none in the kit); port only the reviewer prompt and record the rest in CHANGELOG.
 - When a brief names an agent-control surface the kit lacks (for example `run-task`), map it to the kit's equivalent (`agent-exec run`) and say so in CHANGELOG.
 - A shared-UID cache is not a per-task credential boundary. Omit credential exceptions unless ineligible tasks cannot read the credentials. Use fresh private directories outside the checkout for launch-only configuration; never recursively clear a path selected by the checkout.
+- On macOS a UID switch is not a security-session switch. Before relying on a separate task account to protect publisher credentials, check both the actual task UID and its security session and fail before claiming work if either check fails.

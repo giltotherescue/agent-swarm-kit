@@ -81,13 +81,15 @@ For a project listed in `SWARM_TASK_BASE_ENV` (default `clozy=CLOZY_TEST_BASE`; 
 
 `agent-exec run` gives each task a fresh private `GH_CONFIG_DIR` under `/tmp` and removes it when the launch exits normally.
 An unset or empty value would make `gh` fall back to its usual config directory. The launcher also strips `GH_TOKEN`,
-`GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN` and `GITHUB_ENTERPRISE_TOKEN` (even if `agent.env` sets them) and resets the credential
-helper for github.com. The runner publishes; the task does not push.
+`GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN` and `GITHUB_ENTERPRISE_TOKEN` (even if `agent.env` sets them). It appends an empty
+github.com credential helper after the existing `GIT_CONFIG_COUNT` entries, leaving their order and values intact.
+An invalid count or missing indexed key or value stops the launch with an error instead of silently dropping settings.
+The runner publishes; the task does not push.
 
-**Needs a separate OS user.** That strip only hides the sign-in from a task running as a different user. On the single-user
-Mac worker (`docs/macos-worker.md`, publisher signed in at `~/.config/gh`) or any worker where `agent` is also the publisher, a
-task can read the saved login directly, so no isolation is possible there: do not use single-user mode with a login you
-mind sharing. On Linux the login lives under `/var/lib/swarm-runner`, readable by `swarm-runner` only.
+**Needs a separate OS user.** Stripping the environment is defense in depth; an OS account boundary keeps tasks from
+reading the publisher's saved login. On a Mac, [configure separate task and publisher accounts](macos-worker.md#isolate-task-jobs).
+In the default single-user setup, tasks can still access the publisher's GitHub files and login keychain as that user.
+On Linux the login lives under `/var/lib/swarm-runner`, readable by `swarm-runner` only.
 
 The kit does not inject per-owner GitHub tokens. Do not put a token intended for selected tasks in the shared runtime bundle
 cache: any task running as `agent` on that worker can read it.

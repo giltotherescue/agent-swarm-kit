@@ -293,8 +293,9 @@ def agent_cmd():
 
 def plan(dry):
     prefix, handoff = agent_cmd()
-    me = os.path.realpath(__file__)
-    env_keys = ("SWARM_KEEP_DAYS", "SWARM_SLIM_AFTER_DAYS", "SWARM_SCRATCH_DAYS", "SWARM_BACKUP_KEEP_DAYS")
+    me = os.environ.get("SWARM_AGENT_CLEANUP") or os.path.realpath(__file__)
+    env_keys = ("SWARM_WORK_DIR", "SWARM_BACKUP_DIR", "SWARM_KEEP_DAYS", "SWARM_SLIM_AFTER_DAYS", "SWARM_SCRATCH_DAYS",
+                "SWARM_BACKUP_KEEP_DAYS")
     settings = [f"{k}={os.environ[k]}" for k in env_keys if os.environ.get(k)] + [f"SWARM_HANDOFF_DIR={handoff}"]
     r = subprocess.run(prefix + ["exec", ".", "--", "env"] + settings + ["python3", me, "--list"], capture_output=True, text=True)
     if r.returncode != 0:
