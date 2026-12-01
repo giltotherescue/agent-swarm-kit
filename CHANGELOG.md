@@ -4,6 +4,14 @@ All notable changes to this kit. Versions follow semantic versioning (MAJOR.MINO
 MAJOR breaks something you set up, MINOR adds something, PATCH fixes something.
 See docs/updating-the-kit.md for how to update.
 
+## Unreleased: agent-control Review push naming reviewed, nothing to port
+
+No code changes. agent-control's push naming change (`src/push.js` `pushNames`/`knownProjectName`, `src/push-copy.js`
+"<Project> · <Tag>" titles, batch and digest naming, `display_title_auto` 0/2) changes Web Push lock-screen copy. The kit
+has no Web Push: no subscriptions, VAPID keys, push sweep, batches, digests or lock-screen copy layer, and no task
+`display_title_auto` column. It tells bots about work through webhooks and the Agent Bus only, never a person's device.
+Building a push layer would be a new product, so this port is skipped.
+
 ## Unreleased: keep publisher credentials out of the task environment
 
 - The kit's equivalent of `run-task` is `agent-exec run`. It now gives each launch a fresh, private `GH_CONFIG_DIR` outside
