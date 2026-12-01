@@ -62,5 +62,5 @@ said counts as your yes.
 The swimlane shows the questions a bot weighs for each ask, not a fixed checklist. Grok Bot
 connectors for your own accounts. treg for paid data without a subscription, and for some of your
 private tools like Search Console and Google Ads. The worker for all coding and anything
-long. Executor only later, if the worker needs your connected tools too. The full guide is
+long; when a worker task needs one of your tools, it uses an API key from your encrypted secrets. The full guide is
 [which-tool-when.md](which-tool-when.md).

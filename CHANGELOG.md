@@ -12,6 +12,12 @@ has no Web Push: no subscriptions, VAPID keys, push sweep, batches, digests or l
 `display_title_auto` column. It tells bots about work through webhooks and the Agent Bus only, never a person's device.
 Building a push layer would be a new product, so this port is skipped.
 
+## Unreleased: drop Executor from the setup guides
+
+- Executor is no longer suggested anywhere in the kit (README, setup guide, which-tool-when, optional services, the
+  Chief of Staff template and the which-tool-when diagram). A worker task that needs one of your tools gets an API key
+  through an encrypted bundle and `with-secrets` (docs/secrets.md).
+
 ## Unreleased: keep publisher credentials out of the task environment
 
 - The kit's equivalent of `run-task` is `agent-exec run`. It now gives each launch a fresh, private `GH_CONFIG_DIR` outside

@@ -129,14 +129,15 @@ Waiting on you items that have sat for 14 days or more. Without a worker, ask ea
 Quick lookups, coordination and messages stay with the bots. All coding (any size), anything over about
 15 minutes, design, deep research, bulk scraping, and work for a specific model go to the worker.
 Connectors for OWNER's own accounts; treg for paid data and the private tools it connects to (Search
-Console, Google Ads); Executor only when a worker task needs connected tools. See docs/which-tool-when.md.
+Console, Google Ads); a worker task that needs a tool gets an API key through with-secrets. See
+docs/which-tool-when.md.
 
 ## Setup choices
 Filled in during setup (SETUP-WITH-GROKBOT.md). Each choice, the date, and why:
 - Worker: YES/NO, provider, size.
 - Model logins: plain Claude and Codex CLIs (default) / proxy.
 - Project bots and their projects: LIST.
-- treg: YES/NO, monthly cap. Executor: skipped / added for WHAT.
+- treg: YES/NO, monthly cap.
 - Approvals: light default / changes.
 - Goals meeting: DAY TIME. Morning list: TIME.
 
