@@ -4,6 +4,17 @@ All notable changes to this kit. Versions follow semantic versioning (MAJOR.MINO
 MAJOR breaks something you set up, MINOR adds something, PATCH fixes something.
 See docs/updating-the-kit.md for how to update.
 
+## Unreleased: reviewer treats the author's summary as a claim; path-based high-risk floor not ported
+
+Port of the agent-control change (path-based `pr_high_risk` plus claim-not-evidence reviewer wording).
+
+- `templates/review-prompt.md` (used by `swarmctl review`): the PR description and any REPORT.md are claims to check, not evidence;
+  a check the reviewer could not run is reported under "Risks checked" and never inferred as passed.
+- Not ported: the high-risk path globs (`migrations/**`, `**/auth*`, `**/billing*`, `**/payments*`, `.github/workflows/**`) and the
+  dependency-only / very-small-change review rules. The kit has no poller, no `pr_high_risk` flag, no project-policy table and no
+  review tiering, so there is nothing to attach them to. Building one would add a second control plane.
+- Written against the brief, not the agent-control PR; compare names once that PR is open. Test: `tests/test_review_prompt.py`.
+
 ## Unreleased: cards say who asked, why, and what they serve
 
 Port of the agent-control change (contract: `requester`, `original_ask`, `serves`). The kit has no Review dashboard, `gil-item`,
