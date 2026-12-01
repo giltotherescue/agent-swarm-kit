@@ -118,6 +118,14 @@ class SessionRecheck(unittest.TestCase):
             with self.subTest(kwargs=kwargs):
                 self.assertFalse(self.check(**kwargs))
 
+    def test_undecodable_or_oversized_probe_output_is_a_failed_probe(self):
+        """Both used to raise ValueError (UnicodeDecodeError; int() past Python's digit limit) out of the check."""
+        for out in (b"\xff\xfe\n", b"9" * 5000 + b"\n", b"9" * 11 + b"\n"):
+            with self.subTest(out=out[:8]):
+                cmd = [sys.executable, "-c", f"import sys; sys.stdout.buffer.write({out!r})"]
+                self.assertIsNone(sw._session_id(cmd))
+        self.assertEqual(sw._session_id([sys.executable, "-c", "print(4242)"]), 4242)
+
     def test_fails_when_the_job_runs_as_another_uid(self):
         with mock.patch.dict(os.environ, {"SWARM_MAC_TASK_UID": str(os.getuid() + 1)}):
             self.assertFalse(self.check())
@@ -129,8 +137,9 @@ class SessionRecheck(unittest.TestCase):
             with mock.patch.object(sys, "platform", "linux"):
                 self.assertTrue(sw.mac_isolation_ok())
 
-    def run_loop(self, results):
-        """Run main() for len(results) claim rounds with mac_isolation_ok returning each result in turn."""
+    def run_loop(self, results, isolation=None, drain=False, projects=None, healthy=True):
+        """Run main() for len(results) claim rounds with mac_isolation_ok returning each result in turn (or calling
+        `isolation`), optionally with the drain file present, healthy() returning `healthy` and SWARM_WORKER_PROJECTS set to `projects`."""
         calls = []
 
         class Stop(Exception):
@@ -146,12 +155,17 @@ class SessionRecheck(unittest.TestCase):
             calls.append(body)
             return {"task": None}
         with mock.patch.object(sw.os, "getuid", return_value=501), mock.patch.object(sw, "stop_leftovers"), \
-                mock.patch.object(sw, "write_state"), mock.patch.object(sw, "healthy", return_value=True), \
-                mock.patch.object(sw, "mac_isolation_ok", side_effect=results), mock.patch.object(sw, "api", api), \
+                mock.patch.object(sw, "write_state"), mock.patch.object(sw, "healthy", return_value=healthy), \
+                mock.patch.object(sw, "mac_isolation_ok", side_effect=isolation or results), \
+                mock.patch.object(sw, "api", api), mock.patch.object(sw, "PROJECTS", projects), \
                 mock.patch.object(sw.time, "sleep", sleep), mock.patch.object(sw, "RUNNER_DIR", self.tmp), \
                 mock.patch.object(sw, "DRAIN_FILE", os.path.join(self.tmp, "drain")), mock.patch.object(sw, "log"):
+            if drain:
+                open(os.path.join(self.tmp, "drain"), "w").close()
             with self.assertRaises(Stop):
                 sw.main()
+            if drain:
+                os.remove(os.path.join(self.tmp, "drain"))
         return calls
 
     def test_worker_drains_instead_of_claiming_when_the_check_fails_and_resumes_after(self):
@@ -159,6 +173,33 @@ class SessionRecheck(unittest.TestCase):
         self.assertEqual(calls[0], {"worker": sw.NAME, "draining": True})
         self.assertNotIn("draining", calls[1])
 
+    def test_drain_check_ins_keep_the_project_allowlist(self):
+        """The backend stores the allowlist each check-in sends; a drain check-in without it used to clear it."""
+        want = {"worker": sw.NAME, "draining": True, "projects": ["alpha", "beta"]}
+        self.assertEqual(self.run_loop([False, True], projects=" alpha, beta ,")[0], want)
+        self.assertEqual(self.run_loop([None], drain=True, projects="alpha,beta"), [want])
+        self.assertEqual(self.run_loop([True], healthy=False, projects="alpha,beta"), [want])
+        self.assertEqual(self.run_loop([True], projects="alpha,beta")[0], {"worker": sw.NAME, "projects": ["alpha", "beta"]})
+        self.assertEqual(self.run_loop([False])[0], {"worker": sw.NAME, "draining": True})
+
+    def test_broken_probe_output_reports_draining(self):
+        """Undecodable or oversized task-probe output is a failed check, so the worker sends the draining check-in
+        instead of letting ValueError skip it."""
+        bad = UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
+        for task_probe in (bad, subprocess.CompletedProcess([], 0, "9" * 5000 + "\n", "")):
+            with self.subTest(task_probe=type(task_probe).__name__):
+                def run(cmd, *a, _task=task_probe, **kw):
+                    if cmd == [os.path.join(sw.HERE, "agent-exec"), "--mac-session-id"]:
+                        return subprocess.CompletedProcess(cmd, 0, "101\n", "")
+                    if isinstance(_task, Exception):
+                        raise _task
+                    return _task
+                real_check = sw.mac_isolation_ok
+                # run_loop fakes getuid() as 501, which pwd cannot resolve on Linux CI; take the prefix from the real UID.
+                launch = sw.as_agent()
+                with mock.patch.object(sw.subprocess, "run", run), mock.patch.object(sw, "as_agent", return_value=launch):
+                    calls = self.run_loop([None], isolation=lambda: real_check())
+                self.assertEqual(calls, [{"worker": sw.NAME, "draining": True}])
 
 class SetupScript(unittest.TestCase):
     def setUp(self):

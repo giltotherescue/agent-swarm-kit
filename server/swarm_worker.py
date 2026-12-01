@@ -158,10 +158,23 @@ def _session_id(cmd):
     """A positive macOS security session id printed by `agent-exec --mac-session-id` (or a wrapper of it), or None."""
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
-    except (OSError, subprocess.SubprocessError):
+        out = r.stdout.strip()
+        # A macOS session id is 32-bit (at most 10 digits); the bound also keeps int() under its digit limit.
+        n = int(out) if r.returncode == 0 and out.isascii() and out.isdecimal() and len(out) <= 10 else 0
+    except (OSError, subprocess.SubprocessError, ValueError):  # UnicodeDecodeError is a ValueError
         return None
-    out = r.stdout.strip()
-    return int(out) if r.returncode == 0 and out.isascii() and out.isdecimal() and int(out) > 0 else None
+    return n if n > 0 else None
+
+
+def claim_body(draining=False):
+    """The /worker/claim body. Every check-in, draining or not, carries the configured allowlist: the backend stores
+    what each request sends, and orchestrator pinning checks that stored list."""
+    body = {"worker": NAME}
+    if draining:
+        body["draining"] = True
+    if PROJECTS is not None:
+        body["projects"] = [project.strip() for project in PROJECTS.split(",") if project.strip()]
+    return body
 
 
 def mac_isolation_ok():
@@ -1173,7 +1186,7 @@ def main():
             write_state()
         if os.path.exists(DRAIN_FILE):
             try:
-                api("POST", "/worker/claim", {"worker": NAME, "draining": True})
+                api("POST", "/worker/claim", claim_body(draining=True))
             except Exception as e:
                 log("check-in failed:", e)
             time.sleep(POLL_SECONDS)
@@ -1183,21 +1196,18 @@ def main():
         task = None
         try:
             if not healthy():
-                api("POST", "/worker/claim", {"worker": NAME, "draining": True})
+                api("POST", "/worker/claim", claim_body(draining=True))
             elif not mac_isolation_ok():
                 if not isolation_failed:
                     log("macOS task account UID/session check failed (task account signed out, sudo rule or "
                         "task helper broken); draining until it passes. See docs/macos-worker.md")
                 isolation_failed = True
-                api("POST", "/worker/claim", {"worker": NAME, "draining": True})
+                api("POST", "/worker/claim", claim_body(draining=True))
             else:
                 if isolation_failed:
                     log("macOS task account session check passes again; taking tasks")
                 isolation_failed = False
-                claim = {"worker": NAME}
-                if PROJECTS is not None:
-                    claim["projects"] = [project.strip() for project in PROJECTS.split(",") if project.strip()]
-                task = api("POST", "/worker/claim", claim).get("task")
+                task = api("POST", "/worker/claim", claim_body()).get("task")
         except (urllib.error.URLError, OSError, ValueError) as e:
             log("claim failed:", e)
         if task:
