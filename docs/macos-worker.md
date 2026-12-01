@@ -133,7 +133,10 @@ orchestrators, tasks from each other, or add resource caps. Do not run untrusted
    Switching so its launchd user domain is available, then switch back to the publisher. Start the worker and
    cleanup agents with the current kit, then undrain. If startup fails the isolation check, inspect the LaunchAgent
    log and check the task user's login, permissions and sudo rule; it will not fall back while the isolation file
-   exists. Verify with a script job that `id -un` reports `swarmtask`, that it cannot traverse the publisher's home
+   exists. While running, the worker repeats the UID and session check before every claim; if the task user signs
+   out, the worker logs it, reports itself draining and takes no new tasks until the check passes again. The
+   file-permission probes run only at startup, so restart the worker after changing permissions. Verify
+   with a script job that `id -un` reports `swarmtask`, that it cannot traverse the publisher's home
    or read its token, and that the job's report is collected. Check a draft publish against a disposable repo if
    this Mac publishes.
 

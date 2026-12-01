@@ -13,6 +13,15 @@ See docs/updating-the-kit.md for how to update.
 - Preserve existing indexed environment Git settings when appending the GitHub credential-helper reset.
 - macOS workers can opt into a separate task account and security session; operators must provision the accounts and handoff
   before switching. Single-user workers still cannot isolate the publisher's saved login; see `docs/macos-worker.md`.
+- With a macOS task account, the worker now re-checks before every claim that a job would run as the task UID in a security
+  session other than the publisher's (startup alone checked it before). If the task account has signed out or the check
+  fails, the worker reports itself draining and takes no new tasks until the check passes again; running tasks are left alone.
+- **Before upgrading:** check every `agent.env`, and `SWARM_TASK_BASE_ENV` (which feeds `agent-exec --task-env`), for
+  `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_*` and `GIT_CONFIG_VALUE_*`, for example `grep -n GIT_CONFIG_ /etc/agent-swarm/agent.env`
+  (macOS: `~/.config/agent-swarm/agent.env` and `$SWARM_MAC_TASK_ROOT/libexec/agent.env`). `agent-exec` now keeps those
+  settings, so a count that does not match the numbered keys and values stops every task with exit 2. Earlier versions
+  silently replaced the count with 1, so a leftover file used to keep working. Fix the count or remove the lines before
+  restarting the worker.
 
 ## Unreleased: reviewer treats the author's summary as a claim; path-based high-risk floor not ported
 

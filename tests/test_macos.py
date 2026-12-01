@@ -71,6 +71,95 @@ class Helpers(unittest.TestCase):
         self.assertGreater(int(session), 0)
 
 
+class SessionRecheck(unittest.TestCase):
+    """The worker re-checks the task account's UID and security session before every claim (swarm-launchd checks once)."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        for patcher in (mock.patch.object(sys, "platform", "darwin"), mock.patch.object(sw, "AGENT_USER", "swarmtask"),
+                        mock.patch.dict(os.environ, {"SWARM_MAC_TASK_UID": str(os.getuid())})):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def fake_run(self, publisher="101", task="202", task_exit=0):
+        """subprocess.run stand-in: the publisher probe prints `publisher`; the task probe runs its real /bin/sh check
+        (UID test, then the task agent-exec) with a stub agent-exec that prints `task`."""
+        stub = os.path.join(self.tmp, "agent-exec")
+        with open(stub, "w") as fh:
+            fh.write(f'#!/bin/sh\n[ "$1" = --mac-session-id ] && echo "{task}"; exit {task_exit}\n')
+        os.chmod(stub, 0o755)
+        self.calls = []
+        real_run = subprocess.run
+
+        def run(cmd, **kw):
+            self.calls.append(cmd)
+            if cmd == [os.path.join(sw.HERE, "agent-exec"), "--mac-session-id"]:
+                return subprocess.CompletedProcess(cmd, 0, publisher + "\n", "")
+            prefix = sw.as_agent() + ["exec", ".", "--"]
+            self.assertEqual(cmd[:len(prefix)], prefix)
+            return real_run(cmd[len(prefix):], **kw)
+        return mock.patch.object(sw, "AGENT_EXEC", stub), mock.patch.object(sw.subprocess, "run", run)
+
+    def check(self, **kwargs):
+        exec_patch, run_patch = self.fake_run(**kwargs)
+        with exec_patch, run_patch:
+            return sw.mac_isolation_ok()
+
+    def test_passes_with_task_uid_and_a_different_session(self):
+        self.assertTrue(self.check())
+        self.assertEqual(self.calls[1][:6], ["sudo", "-n", "--", "/bin/launchctl", "asuser", str(os.getuid())])
+
+    def test_fails_when_the_task_shares_the_publisher_session(self):
+        self.assertFalse(self.check(task="101"))
+
+    def test_fails_when_the_task_probe_fails_or_prints_garbage(self):
+        for kwargs in ({"task_exit": 1}, {"task": "not-a-number"}, {"task": "0"}, {"task": ""}, {"publisher": "x"}):
+            with self.subTest(kwargs=kwargs):
+                self.assertFalse(self.check(**kwargs))
+
+    def test_fails_when_the_job_runs_as_another_uid(self):
+        with mock.patch.dict(os.environ, {"SWARM_MAC_TASK_UID": str(os.getuid() + 1)}):
+            self.assertFalse(self.check())
+
+    def test_no_check_without_a_task_account_or_off_mac(self):
+        with mock.patch.object(sw.subprocess, "run", side_effect=AssertionError("no probe")):
+            with mock.patch.dict(os.environ, {"SWARM_MAC_TASK_UID": ""}):
+                self.assertTrue(sw.mac_isolation_ok())
+            with mock.patch.object(sys, "platform", "linux"):
+                self.assertTrue(sw.mac_isolation_ok())
+
+    def run_loop(self, results):
+        """Run main() for len(results) claim rounds with mac_isolation_ok returning each result in turn."""
+        calls = []
+
+        class Stop(Exception):
+            pass
+
+        sleeps = iter(range(len(results) - 1))
+
+        def sleep(_):
+            if next(sleeps, None) is None:
+                raise Stop
+
+        def api(method, path, body=None, **kw):
+            calls.append(body)
+            return {"task": None}
+        with mock.patch.object(sw.os, "getuid", return_value=501), mock.patch.object(sw, "stop_leftovers"), \
+                mock.patch.object(sw, "write_state"), mock.patch.object(sw, "healthy", return_value=True), \
+                mock.patch.object(sw, "mac_isolation_ok", side_effect=results), mock.patch.object(sw, "api", api), \
+                mock.patch.object(sw.time, "sleep", sleep), mock.patch.object(sw, "RUNNER_DIR", self.tmp), \
+                mock.patch.object(sw, "DRAIN_FILE", os.path.join(self.tmp, "drain")), mock.patch.object(sw, "log"):
+            with self.assertRaises(Stop):
+                sw.main()
+        return calls
+
+    def test_worker_drains_instead_of_claiming_when_the_check_fails_and_resumes_after(self):
+        calls = self.run_loop([False, True])
+        self.assertEqual(calls[0], {"worker": sw.NAME, "draining": True})
+        self.assertNotIn("draining", calls[1])
+
+
 class SetupScript(unittest.TestCase):
     def setUp(self):
         self.home = tempfile.mkdtemp()
