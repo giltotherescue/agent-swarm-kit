@@ -195,7 +195,9 @@ class SessionRecheck(unittest.TestCase):
                         raise _task
                     return _task
                 real_check = sw.mac_isolation_ok
-                with mock.patch.object(sw.subprocess, "run", run):
+                # run_loop fakes getuid() as 501, which pwd cannot resolve on Linux CI; take the prefix from the real UID.
+                launch = sw.as_agent()
+                with mock.patch.object(sw.subprocess, "run", run), mock.patch.object(sw, "as_agent", return_value=launch):
                     calls = self.run_loop([None], isolation=lambda: real_check())
                 self.assertEqual(calls, [{"worker": sw.NAME, "draining": True}])
 
