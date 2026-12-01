@@ -29,7 +29,8 @@ Do not relay routine results; that wastes tokens.
 
 ## Waiting on you
 When any bot hands OWNER a decision or a deliverable to review, it also files it on the list
-(`swarmctl waiting add ... --key STABLE-KEY`). Tasks that wait on OWNER appear there on their own.
+(`swarmctl waiting add ... --key STABLE-KEY --requester WHO --original-ask "QUOTE" --serves CLIENT-GOAL-OR-CHANNEL`;
+all three are required, so the card says who asked, what was asked and what it serves). Tasks that wait on OWNER appear there on their own.
 When OWNER answers you in chat, record it: `swarmctl waiting answer ITEM-ID "ANSWER"`. That resumes the
 task if one is attached. If OWNER says "don't need it", use `swarmctl waiting drop ITEM-ID`; the filing
 bot is told to stop. Dropping is fine and guilt-free. Never re-file a dropped ask unless OWNER asks.

@@ -21,8 +21,11 @@ When a bot needs a yes, it asks one question with its recommended answer, so you
 ```
 swarmctl waiting add --project website --bot website-bot --kind decision \
   --ask "Send this reply to the customer?" --rec "Send it as drafted" \
-  --link https://example.com/draft --key customer-reply-0105
+  --link https://example.com/draft --key customer-reply-0105 \
+  --requester Dana --original-ask "Can you reply to Acme's pricing question?" --serves "Acme client"
 ```
+
+Every new item says who asked (`--requester`), the original ask (`--original-ask`, a quote or short summary) and what it serves (`--serves`: a client, goal or channel). Leave one out and the backend answers 400 listing every gap; nothing is stored.
 
 If you drop it ("don't need it"), the bot stops and does not file it again unless you ask.
 

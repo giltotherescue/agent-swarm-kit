@@ -291,7 +291,8 @@ Bots notice friction first. When a bot sees something worth changing in the kit:
 ```bash
 swarmctl waiting add --project agent-swarm-kit --bot MY-BOT-ID --kind deliverable-review \
   --ask "Review this kit improvement?" --rec "Merge it" --link https://github.com/YOUR-ACCOUNT/agent-swarm-kit/pull/N \
-  --key kit-improvement-short-name
+  --key kit-improvement-short-name \
+  --requester HUMAN-OR-BOT --original-ask "WHAT WAS ASKED" --serves agent-swarm-kit
 ```
 
 3. The human reviews, then merges or drops it. A dropped improvement is not filed again.

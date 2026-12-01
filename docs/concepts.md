@@ -84,7 +84,7 @@ A waiting task waits on one of two people:
 
 ## The Waiting on you list
 
-One list of everything that needs you: decisions and deliverables to review. Bots file items with `swarmctl waiting add`, and tasks waiting on the human show up there too. You can answer, snooze, or drop an item ("don't need it"). Dropping means stop work on it, and the bot cannot file the same ask again unless you ask for it. It is meant to make saying no easy and guilt-free. See [routines](routines.md) for the morning batch that walks this list.
+One list of everything that needs you: decisions and deliverables to review. Bots file items with `swarmctl waiting add` (every new item says who asked, the original ask and what it serves: `--requester`, `--original-ask`, `--serves`), and tasks waiting on the human show up there too. You can answer, snooze, or drop an item ("don't need it"). Dropping means stop work on it, and the bot cannot file the same ask again unless you ask for it. It is meant to make saying no easy and guilt-free. See [routines](routines.md) for the morning batch that walks this list.
 
 ## Script tasks
 
@@ -100,7 +100,7 @@ The worker runs the command, saves the output as `artifacts/script.log`, and mar
 
 - **Message a running task:** `swarmctl message TASK_ID "Also update the footer"`. The worker writes it to `.task-context/messages.md` within about 30 seconds, and the agent checks that file between steps. A message to a task that waits on its owner is treated as the answer.
 - **Answer a waiting task:** `swarmctl answer TASK_ID "Use the blue logo"`.
-- **Continue or change earlier work:** `swarmctl enqueue --follow-up TASK_ID brief.md`. The follow-up reuses the earlier task's repo, branch and push or PR settings. If the earlier folder is still on the worker, it picks up the same folder and session; if not, it starts from the pushed branch (or the saved unpushed work) and gets the earlier report as `previous-REPORT.md`. Follow-ups and child tasks also get the parent's uploaded report and artifacts copied into `.task-context/parent/` (the agent has no key to fetch them itself). If the earlier task is still waiting on its bot, the follow-up counts as the answer. If it is still queued or running, message it instead. Two follow-ups of the same task run one after the other; the second shows `held behind` the first.
+- **Continue or change earlier work:** `swarmctl enqueue --follow-up TASK_ID brief.md`. When a request came from someone, add `--requester WHO --ask "WHAT THEY ASKED" --serves "CLIENT, GOAL OR CHANNEL"` (not `--ask-human`); the task keeps them, follow-ups inherit them, and any card the task files or waits on carries them (without them the card falls back to the owner, the brief title and the project). The follow-up reuses the earlier task's repo, branch and push or PR settings. If the earlier folder is still on the worker, it picks up the same folder and session; if not, it starts from the pushed branch (or the saved unpushed work) and gets the earlier report as `previous-REPORT.md`. Follow-ups and child tasks also get the parent's uploaded report and artifacts copied into `.task-context/parent/` (the agent has no key to fetch them itself). If the earlier task is still waiting on its bot, the follow-up counts as the answer. If it is still queued or running, message it instead. Two follow-ups of the same task run one after the other; the second shows `held behind` the first.
 
 Messages never grant permission to push, merge, deploy or send anything outside.
 
