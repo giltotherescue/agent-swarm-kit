@@ -549,9 +549,6 @@ class Runner(threading.Thread):
         extra = task_base_env(self.task)
         if extra:
             args += ["--task-env", ",".join(f"{k}={v}" for k, v in extra.items())]
-        # The owner-token exception is decided from the runner's own task record: never for untrusted or report-only tasks.
-        if self.task.get("repo") and not self.task.get("untrusted") and not self.task.get("report_only"):
-            args += ["--token-repo", self.task["repo"]]
         started = time.time()
         logf = open(os.path.join(RUNNER_DIR, "logs", self.task["id"] + ".log"), "ab")
         self.proc = subprocess.Popen(as_agent() + args + ["--"] + command, stdout=logf, stderr=subprocess.STDOUT)

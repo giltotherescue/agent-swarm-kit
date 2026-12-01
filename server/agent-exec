@@ -11,7 +11,7 @@ or reads files inside the agent's folders itself; it exchanges files through two
 Usage (all paths are passed by the runner; sudo removes the caller's environment):
   agent-exec --work DIR --handoff DIR prepare TASK WORKNAME [--branch B] [--origin URL] [--drop-checkpoint]
   agent-exec --work DIR --handoff DIR run TASK WORKNAME --timeout SECONDS [--scope] [--require-scope]
-             [--memory 75%] [--cpu 200%] [--agent-env FILE] [--task-env A=v,B=w] [--token-repo OWNER/NAME] -- COMMAND ARGS...
+             [--memory 75%] [--cpu 200%] [--agent-env FILE] [--task-env A=v,B=w] -- COMMAND ARGS...
   agent-exec --work DIR --handoff DIR stop TASK [--grace 20]
   agent-exec --work DIR --handoff DIR stop-all
   agent-exec --work DIR --handoff DIR collect TASK WORKNAME
@@ -44,6 +44,7 @@ import signal
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 import unicodedata
 
@@ -117,7 +118,6 @@ def clean_env(task=None, timeout=None, agent_env=None, task_env=None):
 
 
 GH_STRIP_VARS = ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN")
-OWNER_RE = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$")
 
 
 def strip_github(env, config_dir):
@@ -126,52 +126,8 @@ def strip_github(env, config_dir):
     helper for github.com (git's env config; an empty helper resets the list)."""
     for k in GH_STRIP_VARS:
         env.pop(k, None)
-    os.makedirs(config_dir, mode=0o700, exist_ok=True)
-    for f in os.listdir(config_dir):   # always empty at task start
-        path = os.path.join(config_dir, f)
-        if os.path.isdir(path) and not os.path.islink(path):
-            shutil.rmtree(path, ignore_errors=True)
-        else:
-            os.remove(path)
     env["GH_CONFIG_DIR"] = config_dir
     env.update(GIT_CONFIG_COUNT="1", GIT_CONFIG_KEY_0="credential.https://github.com.helper", GIT_CONFIG_VALUE_0="")
-    return env
-
-
-def owner_bundles(agent_env):
-    """GitHub owner (lowercase) -> bundle name, from SWARM_GH_OWNER_BUNDLES=owner=bundle,owner2=bundle2 in the root-owned
-    agent.env. Bad entries are ignored. Never read from the task, the repo or the agent's own files."""
-    out = {}
-    if not (agent_env and os.path.isfile(agent_env)):
-        return out
-    with open(agent_env) as fh:
-        lines = fh.read().splitlines()
-    for line in lines:
-        k, _, v = line.strip().partition("=")
-        if k.strip() == "SWARM_GH_OWNER_BUNDLES":
-            for pair in v.strip().strip('"').strip("'").split(","):
-                owner, _, bundle = pair.strip().partition("=")
-                owner, bundle = owner.strip(), bundle.strip()
-                if OWNER_RE.fullmatch(owner) and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", bundle) and ".." not in bundle:
-                    out[owner.lower()] = bundle
-    return out
-
-
-def worker_token_command(repo, env, agent_env, command, with_secrets=None):
-    """Run after strip_github. `repo` is OWNER/NAME from the runner's task record (--repo, passed only for tasks that may hold
-    a token), never the worktree's origin, which the task can change. If the repo owner is in the owner map, load only GH_TOKEN from the named bundle through
-    with-secrets (the value never passes through this process). A configured bundle that is missing or has no GH_TOKEN
-    fails the task start by name only. GH_CONFIG_DIR stays empty either way."""
-    m = re.fullmatch(r"([A-Za-z0-9](?:[A-Za-z0-9-]{0,38}))/[A-Za-z0-9._-]+", repo or "")
-    bundle = owner_bundles(agent_env).get(m.group(1).lower()) if m else None
-    if not bundle:
-        return command
-    ws = with_secrets or shutil.which("with-secrets", path=env["PATH"]) or os.path.join(os.path.dirname(os.path.realpath(__file__)), "with-secrets")
-    r = subprocess.run([ws, "--check", bundle], env=env, capture_output=True, text=True)
-    keys = r.stdout.partition(":")[2].replace(" ", "").strip().split(",") if r.returncode == 0 else []
-    if "GH_TOKEN" not in keys:
-        die(f"the GitHub token bundle {bundle} for this repo owner is not available on this worker or has no GH_TOKEN", 5)
-    return [ws, "--only", "GH_TOKEN", bundle, "--"] + command
 
 
 def user_systemd(env):
@@ -302,28 +258,29 @@ def cmd_prepare(p, task, name, branch, origin, drop_checkpoint=False):
     print(json.dumps({"state": state, "restored": restored, "head": head or None, "git": head is not None}))
 
 
-def cmd_run(p, task, name, timeout, scope, require_scope, memory, cpu, agent_env, command, task_env=None, token_repo=None):
+def cmd_run(p, task, name, timeout, scope, require_scope, memory, cpu, agent_env, command, task_env=None):
     wd = p.wd(name)
     if not os.path.isdir(wd):
         die("work folder is missing")
-    env = strip_github(clean_env(task, timeout, agent_env, task_env), os.path.join(wd, ".task-context", "gh-empty"))
-    command = worker_token_command(token_repo, env, agent_env, command)
+    env = clean_env(task, timeout, agent_env, task_env)
     for relative in ("AGENT_STATUS", ".task-context/activity-log.json"):
         path = os.path.join(wd, relative)
         if os.path.lexists(path):
             os.remove(path)
-    cmd = [timeout_command(env["PATH"]), "--kill-after=30", str(int(timeout))] + command
-    if scope:
-        if user_systemd(env):
-            cmd = ["systemd-run", "--user", "--scope", "--quiet", f"--unit=swarm-task-{task}-{int(time.time())}",
-                   "--slice=swarm-tasks.slice", "-p", f"MemoryMax={memory}", "-p", f"CPUQuota={cpu}", "-p", "TasksMax=2048"] + cmd
-        elif require_scope:
-            die("per-task limits could not be applied: no systemd user manager for this user. "
-                "Fix: sudo loginctl enable-linger agent (see docs/troubleshooting.md)", 70)
-    proc = subprocess.Popen(cmd, cwd=wd, env=env, start_new_session=True)
-    with open(p.pidfile(task), "w") as fh:
-        fh.write(str(proc.pid))
-    code = proc.wait()
+    with tempfile.TemporaryDirectory(prefix="swarm-gh-", dir="/tmp") as config_dir:
+        strip_github(env, config_dir)
+        cmd = [timeout_command(env["PATH"]), "--kill-after=30", str(int(timeout))] + command
+        if scope:
+            if user_systemd(env):
+                cmd = ["systemd-run", "--user", "--scope", "--quiet", f"--unit=swarm-task-{task}-{int(time.time())}",
+                       "--slice=swarm-tasks.slice", "-p", f"MemoryMax={memory}", "-p", f"CPUQuota={cpu}", "-p", "TasksMax=2048"] + cmd
+            elif require_scope:
+                die("per-task limits could not be applied: no systemd user manager for this user. "
+                    "Fix: sudo loginctl enable-linger agent (see docs/troubleshooting.md)", 70)
+        proc = subprocess.Popen(cmd, cwd=wd, env=env, start_new_session=True)
+        with open(p.pidfile(task), "w") as fh:
+            fh.write(str(proc.pid))
+        code = proc.wait()
     return 128 - code if code < 0 else code
 
 
@@ -1070,7 +1027,7 @@ def main(argv):
     elif cmd == "run" and len(positional) == 2 and command:
         return cmd_run(p, positional[0], positional[1], int(opts.get("--timeout") or 14400), opts.get("--scope", False),
                        opts.get("--require-scope", False), opts.get("--memory") or "75%", opts.get("--cpu") or "200%",
-                       opts.get("--agent-env"), command, opts.get("--task-env"), opts.get("--token-repo"))
+                       opts.get("--agent-env"), command, opts.get("--task-env"))
     elif cmd == "stop" and len(positional) == 1:
         cmd_stop(p, positional[0], float(opts.get("--grace") or 20))
     elif cmd == "stop-all":
