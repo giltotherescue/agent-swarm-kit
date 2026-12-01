@@ -12,3 +12,4 @@
 - The backend's `/worker/claim` stores the `projects` each request sends (absent means `NULL`, "all"). Build every claim body, drain check-ins included, with `claim_body()` so no check-in clears the allowlist.
 - A probe parser that treats bad output as "failed" must catch everything parsing can raise: `text=True` decoding raises `UnicodeDecodeError` (a `ValueError`) and `int()` rejects very long digit strings. Bound the length and catch `ValueError` inside the probe.
 - Tests that fake `os.getuid()` (for example `run_loop` in `tests/test_macos.py`, which uses 501) must not reach real `pwd` lookups such as `as_agent()`: Linux CI has no such UID. Compute or patch those values before faking the UID.
+- The kit has no Web Push or other lock-screen notifications (no subscriptions, sweep, digests or `display_title_auto`). It notifies only bots, through webhooks and the Agent Bus. Push-copy ports from agent-control are skip-and-record in CHANGELOG.
