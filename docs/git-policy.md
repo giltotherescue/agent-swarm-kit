@@ -79,24 +79,38 @@ For a project listed in `SWARM_TASK_BASE_ENV` (default `clozy=CLOZY_TEST_BASE`; 
 
 ## GitHub credentials in a task
 
-By default a task has no GitHub credentials, and the host sign-in is never used. `agent-exec run` starts every task with an
-empty `GH_CONFIG_DIR` (so `gh` cannot read any saved login), no `GH_TOKEN`, `GITHUB_TOKEN` or `GH_ENTERPRISE_TOKEN` (even if
-`agent.env` sets one), and an empty credential helper for github.com. The runner publishes; the task does not push.
+By default a task has no GitHub credentials, and the host sign-in is never used. `agent-exec run` starts every task with
+`GH_CONFIG_DIR` pointing at an explicit empty folder (`.task-context/gh-empty` in the work folder, emptied at each start; an
+unset or empty value would make `gh` fall back to `~/.config/gh`), no `GH_TOKEN`, `GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN` or
+`GITHUB_ENTERPRISE_TOKEN` (even if `agent.env` sets one), and an empty credential helper for github.com. The runner publishes;
+the task does not push.
 
-The only exception is a per-owner token map. In the root-owned `/etc/agent-swarm/agent.env` set
+**Needs a separate OS user.** That strip only hides the sign-in from a task running as a different user. On the single-user
+Mac worker (`docs/macos-worker.md`, publisher signed in at `~/.config/gh`) or any worker where `agent` is also the publisher, a
+task can read the saved login directly, so no isolation is possible there: do not use single-user mode with a login you
+mind sharing. On Linux the login lives under `/var/lib/swarm-runner`, readable by `swarm-runner` only.
+
+The only exception is a per-owner token map. In the root-owned `/etc/agent-swarm/agent.env` (Linux; `~/.config/agent-swarm/agent.env`
+on the Mac worker) set
 
 ```
 SWARM_GH_OWNER_BUNDLES=acme=gh-acme-worker,other-org=gh-other-worker
 ```
 
-(`GitHub owner=secrets bundle name`, case-insensitive owner). When the task repo's `origin` is a github.com repo whose owner is
-in the map, `agent-exec` runs the task through `with-secrets --only GH_TOKEN BUNDLE --`, so the task gets `GH_TOKEN` and nothing
-else from that bundle. The bundle is an ordinary runtime bundle (see [secrets](secrets.md)) that must contain `GH_TOKEN`;
-use a fine-grained token limited to that owner's repos. `GH_CONFIG_DIR` stays empty in every case. An owner not in the map,
-a task with no repo, or no map at all stays fully stripped.
+(`GitHub owner=secrets bundle name`, case-insensitive owner). The runner passes the task's own repo (from its task record, never
+the work folder's `origin`, which a task can change) only for tasks that are neither `untrusted` nor `report-only`. If that repo's
+owner is in the map, `agent-exec` runs the task through `with-secrets --only GH_TOKEN BUNDLE --`, so the task gets `GH_TOKEN`
+and nothing else from that bundle. Untrusted tasks, report-only tasks, unmapped owners, tasks with no repo, or no map at all stay
+fully stripped. `GH_CONFIG_DIR` stays an empty folder in every case.
+
+The bundle is an ordinary runtime bundle (see [secrets](secrets.md)) that must contain `GH_TOKEN`. **Make it a read-only
+fine-grained token** (contents: read, limited to that owner's repos): the publisher still does every push and PR, so a task
+needs no write access, and a write-capable token would let a task bypass the publisher's checks. The kit cannot check the
+token's scope. **Honest limit:** runtime bundles are synced into one cache owned by the shared `agent` user, so any task on that
+worker can run `with-secrets BUNDLE` and read the token, mapped owner or not. The map decides what a task gets by default, not who
+can read the bundle. If that matters, give the mapped owner its own worker.
 
 If a configured bundle is not synced on the worker or has no `GH_TOKEN`, the task does not start; the error names the bundle,
-never a value. The token is never printed, logged or written to a file by the kit. Honest limit: that task's agent can read
-the token it was given, so only map owners whose repos you are happy for tasks to write to. Before turning this on for an
-existing install: add the bundle to `runtime-bundles`, run `swarm-sync-secrets`, check with `with-secrets --check NAME`, then set
-the map. Remove the line to return to no credentials.
+never a value. The kit never prints, logs or writes the token to a file. Before turning this on for an existing install: add the
+bundle to `runtime-bundles`, run `swarm-sync-secrets`, check with `with-secrets --check NAME`, then set the map. Remove the line
+to return to no credentials.

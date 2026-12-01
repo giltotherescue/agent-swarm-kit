@@ -9,11 +9,12 @@ See docs/updating-the-kit.md for how to update.
 Generic port of agent-control's FilmoreAI worker-token exception (no owner is hard-coded; no secrets in the repo).
 
 - The kit has no `run-task`; its equivalent is `agent-exec run`, which already builds a clean task environment. It now also
-  empties `GH_CONFIG_DIR`, drops `GH_TOKEN`/`GITHUB_TOKEN`/`GH_ENTERPRISE_TOKEN` (also when set in `agent.env`) and clears the
+  points `GH_CONFIG_DIR` at an explicit empty folder (empty would fall back to `~/.config/gh`), drops `GH_TOKEN`/`GITHUB_TOKEN`/`GH_ENTERPRISE_TOKEN`/`GITHUB_ENTERPRISE_TOKEN` (also when set in `agent.env`) and clears the
   github.com credential helper. This tightens, never loosens.
-- New `SWARM_GH_OWNER_BUNDLES=owner=bundle,...` in `agent.env`: a repo owner in the map gets `GH_TOKEN` only, through
+- New `SWARM_GH_OWNER_BUNDLES=owner=bundle,...` in `agent.env`: the runner's task repo (not the work folder's `origin`), only for tasks that are not untrusted or report-only; an owner in the map gets `GH_TOKEN` only, through
   `with-secrets --only GH_TOKEN BUNDLE --`. New `with-secrets --only KEY[,KEY]` option. A missing bundle or one without `GH_TOKEN`
   stops the task start, naming the bundle only. Docs: `docs/git-policy.md`.
+- Limits (documented): single-user workers cannot isolate the publisher's login; mapped tokens sit in the shared bundle cache, so use a read-only token and give the owner its own worker if that matters.
 - Existing installs: nothing changes until the map is set. If a task relied on a `GH_TOKEN`/`GITHUB_TOKEN` in `agent.env`, it no
   longer gets one; use the map instead.
 - Tests: `tests/test_owner_token.py` (stand-in loader, no live secrets).
