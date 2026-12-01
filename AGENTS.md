@@ -8,3 +8,4 @@
 - When a brief names an agent-control surface the kit lacks (for example `run-task`), map it to the kit's equivalent (`agent-exec run`) and say so in CHANGELOG.
 - A shared-UID cache is not a per-task credential boundary. Omit credential exceptions unless ineligible tasks cannot read the credentials. Use fresh private directories outside the checkout for launch-only configuration; never recursively clear a path selected by the checkout.
 - On macOS a UID switch is not a security-session switch. Before relying on a separate task account to protect publisher credentials, check both the actual task UID and its security session and fail before claiming work if either check fails.
+- A startup-only isolation check does not cover a long-running worker. When safety depends on state that can change later (a signed-in account, a security session), re-check it before each claim and drain while it fails.

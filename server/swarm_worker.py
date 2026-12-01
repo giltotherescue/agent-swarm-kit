@@ -154,6 +154,34 @@ def as_agent():
     return base
 
 
+def _session_id(cmd):
+    """A positive macOS security session id printed by `agent-exec --mac-session-id` (or a wrapper of it), or None."""
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=60)
+    except (OSError, subprocess.SubprocessError):
+        return None
+    out = r.stdout.strip()
+    return int(out) if r.returncode == 0 and out.isascii() and out.isdecimal() and int(out) > 0 else None
+
+
+def mac_isolation_ok():
+    """With a separate macOS task account (SWARM_MAC_TASK_UID), confirm before each claim that a job launched now still
+    runs as that UID and in a security session other than the publisher's. swarm-launchd checks this once at start;
+    the task account can sign out later. Without the setting there is nothing to check."""
+    task_uid = os.environ.get("SWARM_MAC_TASK_UID")
+    if sys.platform != "darwin" or not task_uid:
+        return True
+    try:
+        launch = as_agent()
+    except RuntimeError:
+        return False
+    publisher = _session_id([os.path.join(HERE, "agent-exec"), "--mac-session-id"])
+    task = _session_id(launch + ["exec", ".", "--", "/bin/sh", "-c",
+                                 '[ "$(/usr/bin/id -u)" = "$1" ] && exec "$2" --mac-session-id',
+                                 "sh", task_uid, AGENT_EXEC])
+    return publisher is not None and task is not None and task != publisher
+
+
 def parse_vm_stat(text):
     """Available memory in MB from macOS `vm_stat` output (free, inactive and speculative pages), or None."""
     m = re.search(r"page size of (\d+) bytes", text)
@@ -1139,6 +1167,7 @@ def main():
     slots = threading.BoundedSemaphore(MAX_PARALLEL)
     log(f"swarm-worker {VERSION} {NAME} polling {URL}, up to {MAX_PARALLEL} tasks at once"
         + (f", agents run as {AGENT_USER}" if AGENT_USER else ", single-user mode"))
+    isolation_failed = False
     while True:
         with _state_lock:
             write_state()
@@ -1153,13 +1182,22 @@ def main():
             continue
         task = None
         try:
-            if healthy():
+            if not healthy():
+                api("POST", "/worker/claim", {"worker": NAME, "draining": True})
+            elif not mac_isolation_ok():
+                if not isolation_failed:
+                    log("macOS task account UID/session check failed (task account signed out, sudo rule or "
+                        "task helper broken); draining until it passes. See docs/macos-worker.md")
+                isolation_failed = True
+                api("POST", "/worker/claim", {"worker": NAME, "draining": True})
+            else:
+                if isolation_failed:
+                    log("macOS task account session check passes again; taking tasks")
+                isolation_failed = False
                 claim = {"worker": NAME}
                 if PROJECTS is not None:
                     claim["projects"] = [project.strip() for project in PROJECTS.split(",") if project.strip()]
                 task = api("POST", "/worker/claim", claim).get("task")
-            else:
-                api("POST", "/worker/claim", {"worker": NAME, "draining": True})
         except (urllib.error.URLError, OSError, ValueError) as e:
             log("claim failed:", e)
         if task:
