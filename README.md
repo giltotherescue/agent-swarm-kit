@@ -44,8 +44,6 @@ decisions in one place, the review queue, instead of in chat.
 
 ## Why it stays cheap
 
-<img src="docs/images/coordinator-before-after.png" width="800" alt="Before, the chat bot woke for every step. Now workers carry the work, wakes are instant, and you decide on the review queue.">
-
 A chat bot is a costly place to run a swarm from: every status check, every review round and every
 handoff wakes it and spends a turn. The kit keeps the chat bot (your coordinator) out of the loop wherever
 it can:
@@ -81,8 +79,6 @@ the [Agent Bus](docs/agent-bus.md).
 
 ### A task's life
 
-<img src="docs/images/task-lifecycle.png" width="800" alt="A bot queues a task; it waits on needed tasks; a worker claims it with brief and rules; it ends in a report, draft PR or question you review.">
-
 1. **Queue.** A bot queues a task with a brief, a project and an owner (`swarmctl enqueue`, the API, or an
    MCP client). It can [wait on other tasks](docs/task-dependencies.md) (`--needs`) or start later.
 2. **Claim.** A free worker takes it at once ([event wakes](docs/event-wakes.md)). The task gets the brief,
@@ -98,8 +94,6 @@ the [Agent Bus](docs/agent-bus.md).
 
 ### The review loop
 
-<img src="docs/images/review-loop.png" width="800" alt="A bot files a card; you decide; the answer goes over the Agent Bus to that bot; the waiting task resumes.">
-
 Anything that needs you becomes a card on the [review queue](docs/review-queue.md): a decision, copy,
 creative, a pull request, or a question a task is waiting on. Every card says who asked, the original ask,
 what it serves and what the bot recommends. You decide with `swarmctl rq` (or a bot does it for you when
@@ -110,16 +104,12 @@ Bots can also file *FYI* cards for things they did at Tell level, with an undo.
 
 ### How work ships
 
-<img src="docs/images/ship-path.png" width="800" alt="Worker commits on a branch, a draft PR runs CI, an optional review comes from the other model family, and only you merge and deploy.">
-
 The worker commits on the task's own branch, scans for secrets, and opens a **draft** pull request. You can
 queue a second opinion from the other model family (`swarmctl review`, report only). **You merge, and your
 own CI deploys.** The kit never merges or deploys for you. agent-control's automatic review-then-ship chain
 is not in the kit yet: it needs a CI poller and deploy credentials the kit keeps off workers on purpose.
 
 ### Trust levels
-
-<img src="docs/images/trust-levels.png" width="800" alt="Ask, Tell, Silent: each step up needs your approval, an undo drops a level, and spending, public sends and direction stay Ask.">
 
 Each project has a level per kind of decision (copy, design, merge, spend, public sends, direction):
 **Ask** (file a card and wait), **Tell** (do it, then an FYI card with an undo) or **Silent** (do it and log
@@ -129,8 +119,6 @@ move only when you set them. [Earned autonomy](docs/earned-autonomy.md).
 
 ### How the swarm learns
 
-<img src="docs/images/learning-loop.png" width="800" alt="Your decisions and bot notes feed a nightly pass that writes scoped rules; you approve level-ups; the next task gets the rules.">
-
 Every decision you make writes one ledger row (kind, outcome, card id; never your words). Once a night, a
 strong-model routine reads each project's new signals and rewrites a short note (15 lines at most), keeps a
 few scoped rules, and proposes level-ups the server says are earned. Your own words never become a shared
@@ -138,8 +126,6 @@ rule: a pass that copies them is refused. The next task gets the matching rules 
 An outcome goal per project (statement, metric, target, date) is confirmed only by you.
 
 ### Guardrails
-
-<img src="docs/images/guardrails.png" width="800" alt="Tasks declare risky actions, caps vary by tier, anything over the cap waits for your yes, and a kill switch stops all or one project.">
 
 - **Tiers and caps.** A project is `client` (strict, the default) or `own` (looser), with per-task caps on
   people reached, live publishes and production records changed.

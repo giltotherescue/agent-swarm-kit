@@ -62,9 +62,10 @@ workers**, then re-run worker setup to install the new in-task helpers (`task-si
   `SWARM_TASK_BASE_ENV` now defaults to `shopbot=SHOPBOT_TEST_BASE` (set your own), and a long bus outage escalates to
   your registered agent of kind `human` (not one with a fixed name).
 - **README and diagrams.** The README now tells the whole story end to end: why the coordinator stays cheap, a task's
-  life, the review loop, how work ships (draft PR, you merge), trust levels, the learning loop, guardrails and MCP. New
-  codex-image diagrams for each; the "Where decisions land" and "Who does what" figures are rebuilt around the review
-  queue. No Mermaid was added.
+  life, the review loop, how work ships (draft PR, you merge), trust levels, the learning loop, guardrails and MCP. The
+  "Where decisions land" and "Who does what" figures are rebuilt around the review queue. Prompts and layouts for seven
+  new codex-image figures (one per README section, plus a before/after of the coordinator) are in docs/images/src; their
+  images are not generated yet because codex-image could not make images on the build worker. No Mermaid was added.
 
 Skipped, and why:
 

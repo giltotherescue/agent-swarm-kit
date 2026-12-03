@@ -55,16 +55,12 @@ long; when a worker task needs one of your tools, it uses an API key from your e
 
 ## Why it stays cheap
 
-![Before, the chat bot woke for every step. Now workers carry the work, wakes are instant, and you decide on the review queue.](images/coordinator-before-after.png)
-
 A chat bot that sits in every step (every status check, review round and handoff) spends a turn each time.
 The kit moves that work off it: tasks wait on each other and check back on their own, workers wake the
 moment work is ready, status comes from `swarmctl` and bus digests, and you decide on the review queue
 instead of in chat. The bot wakes only when a message needs it.
 
 ## A task's life
-
-![A bot queues a task; it waits on needed tasks; a worker claims it with brief and rules; it ends in a report, draft PR or question you review.](images/task-lifecycle.png)
 
 A task can wait on other tasks or start later ([task-dependencies.md](task-dependencies.md)). A worker
 claims it the moment it is ready ([event-wakes.md](event-wakes.md)) and runs it with the brief, the
@@ -73,31 +69,21 @@ tasks](siblings.md). It ends with a report, a draft pull request, a question, or
 
 ## The review loop
 
-![A bot files a card; you decide; the answer goes over the Agent Bus to that bot; the waiting task resumes.](images/review-loop.png)
-
 See [review-queue.md](review-queue.md).
 
 ## How work ships
-
-![Worker commits on a branch, a draft PR runs CI, an optional review comes from the other model family, and only you merge and deploy.](images/ship-path.png)
 
 Workers never merge or deploy. A second opinion from the other model family is a report-only task
 (`swarmctl review`). See [git-policy.md](git-policy.md).
 
 ## Trust levels
 
-![Ask, Tell, Silent: each step up needs your approval, an undo drops a level, and spending, public sends and direction stay Ask.](images/trust-levels.png)
-
 See [earned-autonomy.md](earned-autonomy.md).
 
 ## How the swarm learns
 
-![Your decisions and bot notes feed a nightly pass that writes scoped rules; you approve level-ups; the next task gets the rules.](images/learning-loop.png)
-
 See [earned-autonomy.md](earned-autonomy.md#the-nightly-pass).
 
 ## Guardrails
-
-![Tasks declare risky actions, caps vary by tier, anything over the cap waits for your yes, and a kill switch stops all or one project.](images/guardrails.png)
 
 See [safety.md](safety.md).
