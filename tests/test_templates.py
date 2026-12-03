@@ -242,7 +242,7 @@ class WithSecretsBoundary(unittest.TestCase):
 class Formatting(unittest.TestCase):
     def test_new_template_sections_wrapped(self):
         for rel, heads in (
-            ("templates/chief-of-staff.md", ("Live calls with the human", "Messages to managers",
+            ("templates/chief-of-staff.md", ("Messages to managers",
                                              "Push work to workers")),
             ("templates/project-bot-brief.md", ("Messages to managers",)),
         ):

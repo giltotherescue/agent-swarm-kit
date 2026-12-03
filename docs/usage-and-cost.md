@@ -15,7 +15,7 @@ Heavy users can spread work over several subscriptions with a proxy; see CLIProx
 - **No "nothing to report" messages.** A passing check needs no message. Silence means fine.
 - **Idle until there is work.** Bots do not run "anything new?" loops in chat. Results arrive by trigger (see [results routing](results-routing.md)), so the bot wakes only when one of its tasks changed.
 - **Speak only when it adds something.** In group rooms, a bot speaks only when it adds something essential.
-- **Batch small updates** into one message, and batch questions for the human into the morning decision batch.
+- **Batch small updates** into one message, and batch questions for the human into the daily decision digest.
 
 ## Routines check cheaply first
 

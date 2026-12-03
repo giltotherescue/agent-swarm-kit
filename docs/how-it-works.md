@@ -9,7 +9,7 @@ For flow charts and states, see [how-it-works-technical.md](how-it-works-technic
 
 ![Four columns: you, the Chief of Staff, one project bot per project, and the worker that runs Claude Code or Codex.](images/who-does-what.png)
 
-![Who does what on a normal day, in swimlanes: the morning list, your one-line reply, the project bot queues a task, the worker does it, a draft PR, and the result goes straight back to the bot that asked.](images/who-does-what-steps.png)
+![Who does what on a normal day, in swimlanes: you decide on the review queue, the project bot queues a task, the worker does it, a draft PR, and the result goes straight back to the bot that asked.](images/who-does-what-steps.png)
 
 You talk to your Grok Bots: a Chief of Staff plus one bot per project. They plan, draft and keep
 track. The worker is a rented server that does the long or hard jobs with Claude or Codex, and
@@ -28,30 +28,18 @@ or asks you if only you can decide. More in [results-routing.md](results-routing
 
 ## Where decisions land
 
-![Bots file decisions on one Waiting on you list, the Chief of Staff sends one morning message, you reply in one line or talk it through on a voice call, and a weekly goals meeting sets 1 to 3 goals per project.](images/decisions-and-goals.png)
+![Bots file cards on one review queue, you decide there, the bot that asked gets the answer at once, and a weekly goals check sets 1 to 3 goals per project.](images/decisions-and-goals.png)
 
-![Where decisions land in swimlanes: items are filed during the day, sent as one morning list, answered by you, and routed back to the bot or task that asked; the weekly goals meeting runs once a week.](images/decisions-and-goals-steps.png)
+![Where decisions land in swimlanes: cards are filed during the day, you decide on the review queue, and the answer goes back to the bot or task that asked; the weekly goals check runs once a week.](images/decisions-and-goals-steps.png)
 
-Anything that needs you goes on one "Waiting on you" list. The Chief of Staff sends one short morning
-note for new asks and [delegated calls](delegated-decisions.md) you can overrule. No change means no note.
+Anything that needs you goes on one "Waiting on you" list or the [review queue](review-queue.md). Once a
+day, at a time you pick, the Chief of Staff sends one short digest only when something new waits on you
+(new asks and [delegated calls](delegated-decisions.md) you can overrule). It points you to the list,
+where you decide: answer, approve, request changes, reject, snooze or drop. No change means no message.
 Once a week the Chief of Staff runs a goals meeting: what each
 project got done, and one to three clear goals for next week. Between meetings each project bot
 checks its goals daily and stays quiet unless a goal is at risk. More in
 [approvals.md](approvals.md) and [goals-and-heartbeat.md](goals-and-heartbeat.md).
-
-### The morning review call
-
-You do not have to answer the morning list by typing. The Chief of Staff rolls up every open question
-and action item from overnight and the previous day into that one list. You can then start a voice
-conversation with the Chief of Staff in the Grok Bot app and go through the items back and forth,
-hands free, for example on a drive. Ask what an item is about, push back on a recommendation, or
-just say "yes", "snooze" or "drop it".
-
-When the call ends, the Chief of Staff does the same as for a typed reply: it writes each answer to
-its item on the Waiting on you list (answered, snoozed or dropped), which also logs it as a decision
-for that project, and it messages the project bots so they get back to work. If a worker task was
-waiting on one of those answers, it goes back in the queue and carries on. Only what you actually
-said counts as your yes.
 
 ## Which tool when
 
