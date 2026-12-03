@@ -106,13 +106,14 @@ def main():
 
         task_id = "t-handoff-1"
         task = {"id": task_id, "prompt": "Brief for the handoff check", "attachments": ["notes.txt"],
-                "parent": {"report": "Earlier report"}}
+                "parent": {"report": "Earlier report"}, "siblings": [], "rules": "- Keep it short.\n"}
 
         def runner_writes_inbox():
             run = sw.Runner.__new__(sw.Runner)
             run.task, run.prompt_n = task, 0
             run.inbox = os.path.join(handoff, "inbox", task_id)
             run.tapi = lambda *a_, **k_: b"attached file\n"
+            run.siblings = sw.swarm_siblings.Relay(run, sw.log)   # what __init__ sets up; writes siblings.json too
             run.fill_inbox()
             run.write_prompt("prompt text")
             with open(os.path.join(run.inbox, "messages.md"), "a") as fh:   # what beat() does

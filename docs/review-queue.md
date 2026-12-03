@@ -29,7 +29,7 @@ A bot's items are the ones filed as its bot id or as a bus agent tied to it (the
 |---|---|
 | `project` (required) | project name |
 | `key` (required) | the bot's stable id for the thing, 1-200 characters `A-Za-z0-9._:+-` (alias `dedupe_key`) |
-| `type` | `decision` (default), `copy`, `creative`, `social_post`, `deliverable`, `pr` |
+| `type` | `decision` (default), `copy`, `creative`, `social_post`, `deliverable`, `pr`, `fyi` |
 | `title` | one line, up to 200 |
 | `ask` | the question, up to 4,000 (defaults to the title). `title` or `ask` is required |
 | `body` | the text to review (markdown or post copy), up to 100,000 |
@@ -39,6 +39,10 @@ A bot's items are the ones filed as its bot id or as a bus agent tied to it (the
 | `requester` (required on a new item) | who asked for this, up to 200 |
 | `original_ask` (required on a new item) | a quote or short summary of the originating request, up to 2,000 |
 | `serves` (required on a new item) | which client, goal or channel it serves, up to 200 |
+| `kind` | the decision kind for [earned autonomy](earned-autonomy.md): `copy`, `design`, `merge`, `spend`, `public_send`, `direction`. Without it, `pr` counts as merge, `copy` as copy, `creative` and `social_post` as public_send, anything else as direction |
+| `tell`, `undo` | a Tell filing: `tell: true` says the work is already done; `undo` (required with it, with `kind`, up to 1,000) says how to undo it. Rejecting a Tell filing is your undo |
+
+Keys starting with `autonomy:` belong to the server (freedom and goal cards); a filing under one is refused with 403.
 
 A new item missing any of `requester`, `original_ask` or `serves` is refused with a 400 that names every gap; nothing is stored.
 The backend logs these rejections without logging request contents. An update that omits those fields or sends them as `null`, empty
@@ -46,12 +50,12 @@ or whitespace-only keeps the stored values. Items filed before this rule can sti
 problem at once (`errors`). Text that looks like a secret is refused and not stored.
 
 ```sh
-swarmctl rq file --project offerrun --key pricing-2026-11 --title 'Price the starter plan at $49 or $79?' \
+swarmctl rq file --project acme-shop --key pricing-2026-11 --title 'Price the starter plan at $49 or $79?' \
   --rec '$49' --option '$49' --option '$79' --link https://example.com/pricing-draft \
-  --requester Dana --original-ask 'What should the starter plan cost?' --serves 'Offerrun pricing goal'
+  --requester Dana --original-ask 'What should the starter plan cost?' --serves 'acme-shop pricing goal'
 
 curl -sS -X PUT "$SWARM_URL/review/items" -H "Authorization: Bearer $(cat "$BUS_TOKEN_FILE")" -H 'content-type: application/json' \
-  -d '{"project":"offerrun","key":"pricing-2026-11","title":"Price the starter plan at $49 or $79?","recommendation":"$49","requester":"Dana","original_ask":"What should the starter plan cost?","serves":"Offerrun pricing goal",
+  -d '{"project":"acme-shop","key":"pricing-2026-11","title":"Price the starter plan at $49 or $79?","recommendation":"$49","requester":"Dana","original_ask":"What should the starter plan cost?","serves":"acme-shop pricing goal",
        "options":[{"label":"$49","reason":"More signups in week one","suggested":true},{"label":"$79"}]}'
 ```
 
@@ -91,7 +95,7 @@ Right after the decision is recorded, the backend looks for the filing bot's bus
 - **It has one:** an urgent bus message from `agent-control` on thread `review:ID`, client id `review:ID:REVISION`, `reply_expected` false. A webhook bot is woken at once, a tmux orchestrator gets it typed, a poll agent finds it in its inbox. `meta` is `{kind: "review_decision", item_id, key, project, decision, revision, option}`.
 
   ```text
-  [review-decision] item=r3f2... key=pricing-2026-11 project=offerrun decision=approve revision=1
+  [review-decision] item=r3f2... key=pricing-2026-11 project=acme-shop decision=approve revision=1
 
   Type: decision · decided by admin
 
@@ -126,6 +130,15 @@ Plain words; keep the numbers; spell out acronyms; no paths, ids, code or placeh
 technical reader needs goes lower in `body`. Give your bots the skill: copy `skills/huh/` into the bot's skills folder
 (for Claude Code, `~/.claude/skills/huh/`), or paste its rules into the bot's brief.
 
+## Link the artifact, not the report
+
+Intended behavior: a card about finished work links the artifact the worker wrote (a short page with visuals, or a
+clickable HTML report for a big deliverable) in `links`, and keeps `body` to the decision. The worker that did the work
+writes that artifact ([worker-card.md](worker-card.md#the-worker-writes-its-own-artifact)); when several tasks feed one
+result, a report-writer worker writes one rollup artifact. Coordinators never paste a raw REPORT.md into a card or a
+message to the human. The kit's card already asks workers for the artifact; serving it and linking it automatically
+come with a later engine port.
+
 ## Poll-only bots
 
 A bot that cannot take a webhook can register as a poll agent and check in on its own schedule: `swarmctl bus register NAME --kind bot --wake poll --poll-window 1500` (`PUT /bus/agents/NAME {"kind":"bot","wake":"poll","poll_window_minutes":1500}`). It is then not reported unreachable between daily check-ins. See [agent-bus.md](agent-bus.md).
@@ -134,4 +147,4 @@ A bot that cannot take a webhook can register as a poll agent and check in on it
 
 Kept out on purpose to keep this small: the dashboard page (and with it the Review detail redesign, the AI-written card
 summary, Cmd-K quick search, jump to the next card, the shared header and copy-link UX and the live work log panel; the
-kit has no web UI beyond the read-only `/bus` page, and has `rq search`, `rq show` and `swarmctl worklog` instead), meeting flags, SLA and held-feedback alerts, batches and sync, media uploads, `[NEED: ...]` fill-ins and variants, comments and version snapshots, expiry, the legacy `/gil-items` migration, linked-task and parent-task propagation with its retry ledger, an activity-log row per decision, idempotency keys on decisions, and a retry sweep for decisions whose bus send failed (the bot still finds them in its answered, unacked list).
+kit has no web UI beyond the read-only `/bus` page, and has `rq search`, `rq show` and `swarmctl worklog` instead), meeting flags, SLA and held-feedback alerts, batches and sync, media uploads, `[NEED: ...]` fill-ins and variants, comments and version snapshots, expiry, the legacy item-list migration, linked-task and parent-task propagation with its retry ledger, an activity-log row per decision, idempotency keys on decisions, and a retry sweep for decisions whose bus send failed (the bot still finds them in its answered, unacked list).

@@ -19,13 +19,17 @@ import secrets
 import sys
 import time
 
-TYPES = ("decision", "copy", "creative", "social_post", "deliverable", "pr")
+import swarm_autonomy
+
+TYPES = ("decision", "copy", "creative", "social_post", "deliverable", "pr", "fyi")
 OPEN = ("open", "changes_requested")
 ACTIONS = {"approve": "approved", "changes": "changes_requested", "request_changes": "changes_requested", "reject": "rejected"}
 KEY_RE = re.compile(r"^[A-Za-z0-9._:+-]{1,200}$")
 PROJECT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
-FILER_FIELDS = ("type", "title", "ask", "body", "recommendation", "options", "links", "requester", "original_ask", "serves")
-LIMITS = {"title": 200, "ask": 4000, "body": 100000, "recommendation": 2000, "requester": 200, "original_ask": 2000, "serves": 200}
+FILER_FIELDS = ("type", "title", "ask", "body", "recommendation", "options", "links", "requester", "original_ask", "serves",
+                "kind", "tell", "undo")
+LIMITS = {"title": 200, "ask": 4000, "body": 100000, "recommendation": 2000, "requester": 200, "original_ask": 2000, "serves": 200,
+          "undo": 1000}
 MAX_OPTIONS = 12
 MAX_LINKS = 20
 LIST_MAX = 500
@@ -205,14 +209,24 @@ class Review:
                 f[k] = self._options(b[k], errors)
             elif k == "links":
                 f[k] = self._links(b[k], errors)
-            elif k == "type":
+            elif k in ("type", "kind"):
                 f[k] = b[k]
+            elif k == "tell":
+                f[k] = 1 if b[k] is True else 0 if b[k] in (False, None) else b[k]
             else:
                 f[k] = self._text(b, k, errors)
         f["type"] = f["type"] or "decision"
         if f["type"] not in TYPES:
             errors.append("type must be one of " + ", ".join(TYPES))
         f["options"], f["links"] = f["options"] or [], f["links"] or []
+        # Earned autonomy (docs/earned-autonomy.md): the decision kind, and a Tell filing (done already, with its undo).
+        if f["kind"] is not None and f["kind"] not in swarm_autonomy.KINDS:
+            errors.append("kind must be one of " + ", ".join(swarm_autonomy.KINDS))
+        f["tell"] = f["tell"] or 0
+        if f["tell"] not in (0, 1):
+            errors.append("tell must be true or false")
+        elif f["tell"] and (not f["undo"] or not f["kind"]):
+            errors.append("a Tell filing (tell: true) needs kind and undo (how to undo what was done)")
         if not f["title"] and not f["ask"]:
             errors.append("title or ask is required")
         if cur:
@@ -239,6 +253,8 @@ class Review:
             errors.append("key is required: 1-200 characters A-Za-z0-9._:+-")
         if errors:
             raise ReviewError(400, "; ".join(errors), errors=errors)
+        if key.lower().startswith(swarm_autonomy.RESERVED_PREFIX):
+            raise ReviewError(403, "keys starting with autonomy: are reserved for the server", code="autonomy_key_reserved")
         bot = self.filer(who, b)
         t = now()
         with self.s.tx():
@@ -252,18 +268,19 @@ class Review:
                     return 200, {"item": self.shape(live, who), "result": "unchanged"}
                 reopened = live["status"] == "changes_requested"
                 self.s.run("UPDATE review_items SET type=?, title=?, ask=?, body=?, recommendation=?, options=?, links=?, status='open',"
-                           " requester=?, original_ask=?, serves=?, revision = revision + 1, updated_at = ? WHERE id = ?", f["type"], f["title"],
+                           " requester=?, original_ask=?, serves=?, kind=?, tell=?, undo=?, revision = revision + 1, updated_at = ?"
+                           " WHERE id = ?", f["type"], f["title"],
                            f["ask"], f["body"], f["recommendation"], json.dumps(f["options"]), json.dumps(f["links"]),
-                           f["requester"], f["original_ask"], f["serves"], t, live["id"])
+                           f["requester"], f["original_ask"], f["serves"], f["kind"], f["tell"], f["undo"], t, live["id"])
                 iid, result, status = live["id"], "reopened" if reopened else "updated", 200
             else:
                 iid, result, status = "r" + secrets.token_hex(8), "created", 201
                 self.s.run("INSERT INTO review_items(id, project, bot, key, type, title, ask, body, recommendation, options, links,"
-                           " requester, original_ask, serves, status, revision, previous_item_id, created_at, updated_at)"
-                           " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,'open',1,?,?,?)",
+                           " requester, original_ask, serves, status, revision, previous_item_id, created_at, updated_at, kind, tell, undo)"
+                           " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,'open',1,?,?,?,?,?,?)",
                            iid, project, bot, key, f["type"], f["title"], f["ask"], f["body"], f["recommendation"],
                            json.dumps(f["options"]), json.dumps(f["links"]), f["requester"], f["original_ask"], f["serves"],
-                           latest["id"] if latest else None, t, t)
+                           latest["id"] if latest else None, t, t, f["kind"], f["tell"], f["undo"])
         out = {"item": self.shape(self.s.one("SELECT * FROM review_items WHERE id = ?", iid), who), "result": result}
         if latest and not live and latest["status"] == "rejected":
             out["warning"] = "the previous item for this key was rejected; this re-files it as a new item"
@@ -275,7 +292,8 @@ class Review:
         return {"id": r["id"], "project": r["project"], "bot": r["bot"], "key": r["key"], "type": r["type"], "title": r["title"],
                 "ask": r["ask"], "body": r["body"], "recommendation": r["recommendation"], "options": json.loads(r["options"] or "[]"),
                 "links": json.loads(r["links"] or "[]"), "requester": r["requester"], "original_ask": r["original_ask"],
-                "serves": r["serves"], "status": r["status"], "revision": r["revision"],
+                "serves": r["serves"], "kind": r.get("kind"), "tell": bool(r.get("tell")), "undo": r.get("undo"),
+                "status": r["status"], "revision": r["revision"],
                 "previous_item_id": r["previous_item_id"], "content_hash": row_hash(r), "decision": d,
                 "delivery": {"state": r["delivery"], "bus_message_id": r["bus_message_id"], "error": r["delivery_error"],
                              "acked_at": r["acked_at"]} if d else None,
@@ -374,6 +392,11 @@ class Review:
             self.s.run("UPDATE review_items SET status = ?, decision = ?, decided_at = ?, delivery = 'pending', bus_message_id = NULL,"
                        " delivery_error = NULL, acked_at = NULL, updated_at = ? WHERE id = ?",
                        ACTIONS[action], json.dumps(decision), t, t, cur["id"])
+            # Earned autonomy: the ledger row (kind, outcome, ids; never the note) and any level move, in this transaction.
+            try:
+                self.be.autonomy.on_decision(cur, decision, who, t)
+            except swarm_autonomy.AutonomyError as e:
+                raise ReviewError(e.status, e.message, **e.extra)
         self.deliver(cur["id"])
         return {"item": self.shape(self.s.one("SELECT * FROM review_items WHERE id = ?", cur["id"]), who)}
 
@@ -387,6 +410,8 @@ class Review:
         if pointer_only:
             return head + "\n\nThe decision text could not go on the bus; read the full record." + tail
         parts = [head, f"Type: {r['type']} · decided by {d['by']}", f"Title: {r['title']}"]
+        if r.get("tell") and d["action"] == "reject":
+            parts.append(f"Undo asked (this kind dropped one level). How to undo, as you filed it:\n{r.get('undo') or ''}")
         if d.get("option"):
             parts.append(f"Chosen option: {d['option']}")
         if d.get("note"):

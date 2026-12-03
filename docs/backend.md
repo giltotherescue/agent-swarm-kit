@@ -25,7 +25,8 @@ A background loop runs every few seconds. It:
 | `messages` | Notes sent to a running task, kept until the runner confirms it passed them on |
 | `files` | Attachments, `REPORT.md`, artifacts and saved work bundles |
 | `bots` | Bot id, role (`chief` or `project`), notify URL, a short fingerprint of its trigger key, a hashed token. Never the key itself |
-| `projects` | Default repo, extra repos, bound bots, provider and model, and the push rules |
+| `projects` | Default repo, extra repos, bound bots, provider and model, the push rules, and the safety `tier` and `safety_caps` |
+| `safety_requests`, `safety_stops`, `safety_events` | Safety limits: each `outbound check` a task made and its verdict, the kill switch rows, and the append-only safety ledger. See [safety.md](safety.md) |
 | `items` | The Waiting on you list |
 | `review_items` | The review queue: items bots file for a human decision, upserted by project, bot and key, with the latest decision, its bus delivery and ack. See [review-queue.md](review-queue.md) |
 | `notices` | The delivery outbox. One row per event per bot, with a unique key so nothing is queued twice |
@@ -75,6 +76,7 @@ The table below is generated from the code (`python3 server/swarm_backend.py --p
 | PUT | `/tasks/ID/files/KIND/ID` | no | no | no | no | yes | no | Upload a report, artifact or work bundle (raw body, `X-Claim-Id` header) |
 | POST | `/worker/claim` | no | no | no | yes | no | no | Take the oldest due queued task. Returns a task token for it |
 | GET | `/worker/task-states` | no | no | no | yes | no | no | States only (no content) for `ids=a,b,c`, used by cleanup |
+| GET | `/worker/wake` | no | no | no | yes | no | no | Long-poll (`after`, `wait` up to 25 s) until new work may be claimable; then claim |
 | POST | `/tasks/ID/heartbeat` | no | no | no | no | yes | no | Extend the lease, get new messages, acknowledge delivered ones |
 | POST | `/tasks/ID/publish-check` | no | no | no | no | yes | no | Right before a push: is the claim live and is publishing still allowed |
 | POST | `/tasks/ID/finish` | no | no | no | no | yes | no | End the run: `done`, `waiting`, `next`, `limit` or `failed`. Idempotent per claim |
@@ -84,7 +86,7 @@ The table below is generated from the code (`python3 server/swarm_backend.py --p
 | POST | `/bots/ID/token` | yes | no | no | no | no | no | Make a new token for the bot. Shown once |
 | POST | `/bots/ID/test` | yes | yes | yes | no | no | no | Send one test notice to the bot's inbox. Bot: itself only |
 | GET | `/projects` | yes | yes | yes | no | no | no | Project settings. Bot: only projects it is bound to |
-| PUT | `/projects/ID` | yes | yes | no | no | no | no | Set repo, extra repos, bound bots, provider, model, `allow_push`, `allow_push_main` |
+| PUT | `/projects/ID` | yes | yes | no | no | no | no | Set repo, extra repos, bound bots, provider, model, `allow_push`, `allow_push_main`, safety `tier` and `safety_caps` |
 | GET | `/waiting` | yes | yes | yes | no | no | no | The Waiting on you list. Bot: its own items only |
 | POST | `/waiting` | yes | yes | yes | no | no | no | File an item. A linked task must belong to the filing bot |
 | POST | `/waiting/ID` | yes | yes | yes | no | no | no | answer, snooze, drop (human, through admin or chief); done, withdraw, update (filing bot too) |
@@ -121,6 +123,11 @@ The table below is generated from the code (`python3 server/swarm_backend.py --p
 | GET | `/bus/agents/ID/token` | yes | no | no | yes | no | no | The agent's token. Admin: any. Worker token: the `worker` query is required and the agent's orchestrator must be pinned to that worker name (the name is self-declared: the kit has one shared worker token) |
 | POST | `/bus/agents/ID/token/rotate` | yes | no | no | no | no | no | Revoke every token of the agent and return a new one |
 | GET | `/bus` | yes | no | no | no | no | no | Plain HTML view of agents and the last 100 messages. Read only; admin token only (a reverse proxy makes every request look like loopback, so there is no loopback exception) |
+| GET | `/tasks/ID/siblings` | yes | no | no | no | yes | no | Other tasks on the same project with the same owner: `{siblings, more, as_of}`. Task token: own task, live claim only |
+| POST | `/tasks/ID/promises` | yes | no | no | no | yes | no | Set what this task promises its siblings (`body`, up to 500 characters, empty clears). Task token: own task, live claim only |
+| POST | `/tasks/ID/sibling-message` | yes | no | no | no | yes | no | Send a note (`to`, `text`) to a queued or running sibling: same project and owner, both trusted, at most 20 unread. Task token: own task, live claim only |
+| GET | `/tasks/ID/peer-notes` | yes | no | no | no | yes | no | Notes from sibling tasks only (`pending=1`: unacknowledged). Task token: own task, live claim only |
+| POST | `/tasks/ID/peer-notes/ack` | yes | no | no | no | yes | no | Acknowledge filed sibling notes (`ids`). Task token: own task, live claim only |
 | PUT | `/review/items` | yes | yes | yes | no | no | yes | File or update a review item, upsert by (`project`, `bot`, `key`). Bot and bus agent: as itself. Admin and chief name `bot` |
 | POST | `/review/items` | yes | yes | yes | no | no | yes | Same as PUT /review/items |
 | GET | `/review/items` | yes | yes | yes | no | no | yes | List review items (`status`, `acked=0`, `project`, `key`, `type`, `limit`; admin and chief: `bot`). Bot and bus agent: own only |
@@ -128,8 +135,28 @@ The table below is generated from the code (`python3 server/swarm_backend.py --p
 | POST | `/review/items/ID/decision` | yes | yes | no | no | no | no | Decide: `action` approve, changes or reject, with the `content_hash` read from the item (409 stale and nothing recorded on a mismatch), `note`, `edited_text`, `option`, `revision` |
 | POST | `/review/items/ID/ack` | yes | yes | yes | no | no | yes | Acknowledge a decision once consumed (`revision`). Bot and bus agent: own only |
 | POST | `/review/items/ID/close` | yes | yes | yes | no | no | yes | Withdraw an open item (`reason`). Bot and bus agent: own only |
+| POST | `/mcp` | no | no | no | no | no | yes | MCP (Model Context Protocol) JSON-RPC: file, follow and answer tasks, read review cards. Bus agent token only; every other token gets 403 |
+| GET | `/mcp` | public | public | public | public | public | public | Always 405: the MCP endpoint has no SSE stream; POST JSON-RPC instead |
+| POST | `/tasks/ID/outbound` | no | no | no | no | yes | no | The runner relays one `outbound check` (`kind`, `count`, `what`, `rid`) for its live claim: allowed, held (one review card for the human), denied or stopped |
+| GET | `/safety` | yes | yes | no | no | no | no | Safety overview: kill switch rows, held requests, each project's tier and caps |
+| PUT | `/safety/stop` | yes | yes | no | no | no | no | Kill switch: `scope` (`*` or a project), `stopped` true or false, `reason` |
+| GET | `/safety/ledger` | yes | yes | no | no | no | no | The append-only safety ledger, newest first (`project`, `task_id`, `kind`, `after`, `limit`) |
+| POST | `/safety/selftest` | yes | yes | no | no | no | no | Trip each safety guard against temporary rows (rolled back); returns `ok` and each check |
+| GET | `/autonomy/ID` | yes | yes | yes | no | no | no | Earned autonomy for a project: each decision kind's level and evidence, the note, the outcome goal. Bot: bound projects only |
+| POST | `/autonomy/ID/level` | yes | no | no | no | no | no | The human sets a kind's level (`kind`, `level` ask, tell or silent) |
+| GET | `/autonomy/ID/ledger` | yes | yes | no | no | no | no | The signals ledger, newest first (`limit`): kinds, outcomes, ids, no text |
+| POST | `/autonomy/ID/signals` | yes | yes | yes | no | no | no | A bot reports what the human said: `kind`, `said` (approve, changes, reject), `count`, `ref`. No text. 20 per project a day |
+| GET | `/autonomy/ID/nightly-input` | yes | yes | no | no | no | no | Input for the nightly pass: signals past the watermark (`through`), the note, levels, eligible kinds, rules |
+| POST | `/autonomy/ID/nightly` | yes | yes | no | no | no | no | Apply a nightly pass: `through`, `note_version`, `note`, `core`, `scoped`, `proposals`, `summary`. 409 stale when built from older inputs |
+| PUT | `/autonomy/ID/note` | yes | no | no | no | no | no | The human rewrites the note (`lines`, `version`; 409 stale_note on an older version) |
+| GET | `/autonomy/ID/rules` | yes | yes | yes | no | no | no | Layered rules: core and tag sets (`all=1` adds retired). Bot: bound projects only |
+| POST | `/autonomy/ID/rules` | yes | no | no | no | no | no | The human adds a rule (`scope` core or a tag, `type` rule or ban, `text`) |
+| POST | `/autonomy/ID/rules/ID` | yes | no | no | no | no | no | The human retires or restores a rule (`state` active or retired) |
+| GET | `/autonomy/ID/goal` | yes | yes | yes | no | no | no | The project's outcome goal. Bot: bound projects only |
+| PUT | `/autonomy/ID/goal` | yes | yes | yes | no | no | no | Draft or update the goal (`statement`, `metric`, `target`, `target_date`, `current`, `version`, `ask` files a sign-off card) |
+| POST | `/autonomy/ID/goal/confirm` | yes | yes | no | no | no | no | Confirm exactly one goal `version` (409 stale if it changed) |
 
-Body fields for `POST /tasks`: `prompt` (required), `project`, `repo`, `provider`, `model`, `owner`, `kind`, `title`, `report_only`, `push`, `push_main`, `open_pr`, `pr_number`, `branch`, `ask_human`, `untrusted_input`, `command`, `idempotency_key`, `allow_duplicate`, `follow_up`, `max_attempts`, `attachments` (`[{name, content_base64}]`, 20 files, 25 MB each).
+Body fields for `POST /tasks`: `prompt` (required), `project`, `repo`, `provider`, `model`, `owner`, `kind`, `title`, `report_only`, `push`, `push_main`, `open_pr`, `pr_number`, `branch`, `ask_human`, `untrusted_input`, `command`, `idempotency_key`, `allow_duplicate`, `follow_up`, `max_attempts`, `tags` (scope tags such as `channel:email` that pick the layered rules a worker gets, see [earned-autonomy.md](earned-autonomy.md)), `attachments` (`[{name, content_base64}]`, 20 files, 25 MB each).
 
 `POST /activity-log` takes `{project, kind, decider?, summary, link?, dedupe_key?, lasting?, overrules?}`.
 `project` is a registered project or `cross-project`. A `decision` needs a `decider` (`owner`, `delegated`

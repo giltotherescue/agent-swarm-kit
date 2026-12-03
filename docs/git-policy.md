@@ -75,7 +75,7 @@ setting; the stock export passes `False`.
 
 ## Test base variable
 
-For a project listed in `SWARM_TASK_BASE_ENV` (default `clozy=CLOZY_TEST_BASE`; format `project=NAME,project2=NAME2`; set it empty to turn this off), the runner puts `NAME=origin/<PR base>` in the task's environment, so test scripts can narrow to changed files. The branch is the task's `--base`, else its parent's base, else `origin/main`. A name that is not a plain branch name falls back to `origin/main`. A variable already set in `agent.env` is not replaced. A target PR's live base is only known at publish time, so it is not used.
+For a project listed in `SWARM_TASK_BASE_ENV` (default `shopbot=SHOPBOT_TEST_BASE`; format `project=NAME,project2=NAME2`; set it empty to turn this off), the runner puts `NAME=origin/<PR base>` in the task's environment, so test scripts can narrow to changed files. The branch is the task's `--base`, else its parent's base, else `origin/main`. A name that is not a plain branch name falls back to `origin/main`. A variable already set in `agent.env` is not replaced. A target PR's live base is only known at publish time, so it is not used.
 
 ## GitHub credentials in a task
 

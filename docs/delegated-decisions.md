@@ -21,7 +21,7 @@ A delegated call is not approval for an owner-only action. Do not use it to answ
 1. Reply in the project bot's chat so it can keep working.
 2. Add one decision with `--decider delegated` to the [activity feed](activity-and-decisions.md). Use the
    question ID as a stable key. Add `--lasting` only if the call changes how the project works.
-3. Put the call in the owner's next morning note once, with the ID and a short reason. Send one note
+3. Put the call in the owner's next review queue nudge once, with the ID and a short reason. Send one note
    for both sections, omitting empty sections and sending nothing when both are empty.
 
 ```text

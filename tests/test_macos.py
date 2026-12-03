@@ -157,7 +157,7 @@ class SessionRecheck(unittest.TestCase):
         with mock.patch.object(sw.os, "getuid", return_value=501), mock.patch.object(sw, "stop_leftovers"), \
                 mock.patch.object(sw, "write_state"), mock.patch.object(sw, "healthy", return_value=healthy), \
                 mock.patch.object(sw, "mac_isolation_ok", side_effect=isolation or results), \
-                mock.patch.object(sw, "api", api), mock.patch.object(sw, "PROJECTS", projects), \
+                mock.patch.object(sw, "api", api), mock.patch.object(sw, "PROJECTS", projects), mock.patch.object(sw, "WAKE", False), \
                 mock.patch.object(sw.time, "sleep", sleep), mock.patch.object(sw, "RUNNER_DIR", self.tmp), \
                 mock.patch.object(sw, "DRAIN_FILE", os.path.join(self.tmp, "drain")), mock.patch.object(sw, "log"):
             if drain:

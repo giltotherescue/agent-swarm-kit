@@ -38,3 +38,12 @@ prompt must keep exactly four objects with clear space in between.
 Text sizes are set for GitHub: the short version is shown in the README at 800 px wide, and the
 step-by-step version in docs/how-it-works.md at GitHub's full content width (about 840 px), so no text
 ends up under about 12 px.
+
+## Waiting for strips
+
+Prompts and `build.py` layouts are ready for seven more topics: `coordinator-before-after`, `task-lifecycle`,
+`review-loop`, `ship-path`, `trust-levels`, `learning-loop` and `guardrails` (CLI names `coordinator`, `lifecycle`,
+`review`, `ship`, `trust`, `learning`, `guardrails`). Their strips were not generated yet (codex-image reported its image
+tool unavailable on 2026-12-03). To finish one: generate `strips/<topic>.webp` from `prompts/<topic>.txt` plus
+`_style.txt` as above, run `build.py <name>`, add the name to the default list, and link the PNG from the README section
+of the same name and from docs/how-it-works.md.

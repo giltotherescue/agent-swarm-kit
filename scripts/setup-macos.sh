@@ -159,7 +159,7 @@ install_kit() {
   rel="$KIT_ROOT/releases/$ver-$(date -u +%Y%m%d%H%M%S)"
   install -d "$rel"
   (cd "$KIT_SRC" && tar --exclude=.git --exclude=.task-context --exclude=artifacts -cf - .) | (cd "$rel" && tar -xf -)
-  chmod 755 "$rel"/server/swarmctl "$rel"/server/run-agent "$rel"/server/agent-exec "$rel"/server/with-secrets "$rel"/server/task-update \
+  chmod 755 "$rel"/server/swarmctl "$rel"/server/run-agent "$rel"/server/agent-exec "$rel"/server/with-secrets "$rel"/server/task-update "$rel"/server/task-siblings "$rel"/server/outbound \
     "$rel"/server/*.py "$rel"/server/macos/swarm-launchd "$rel"/scripts/*.sh
   ln -sfn "$rel" "$KIT_ROOT/current"
   # Keep this release and the one before it.
@@ -171,6 +171,8 @@ install_kit() {
   ln -sfn "$KIT_ROOT/current/server/with-secrets" "$BIN/with-secrets"
   ln -sfn "$KIT_ROOT/current/server/with-secrets" "$BIN/swarm-sync-secrets"
   ln -sfn "$KIT_ROOT/current/server/task-update" "$BIN/task-update"
+  ln -sfn "$KIT_ROOT/current/server/task-siblings" "$BIN/task-siblings"
+  ln -sfn "$KIT_ROOT/current/server/outbound" "$BIN/outbound"
   VERSION_NEW="$ver"
 }
 

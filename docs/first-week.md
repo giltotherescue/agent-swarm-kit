@@ -125,6 +125,6 @@ The filing bot is told the answer. A dropped item must not be filed again.
 
 ## Day 7: routines and a usage check
 
-1. Add the morning decision batch and nightly memory cleanup routines ([routines.md](routines.md)).
+1. Add the review queue nudge and nightly memory cleanup routines ([routines.md](routines.md)).
 2. Look back at the week: `sudo swarmctl list --limit 100`, `sudo swarmctl status`, and your Claude and Codex usage pages. Were any bots chatty when nothing changed? Did tasks wait long for answers? Adjust briefs and the model routing table ([model-routing.md](model-routing.md)).
 3. Add a second project bot only when the first one runs smoothly.

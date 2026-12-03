@@ -58,9 +58,13 @@ from zoneinfo import ZoneInfo
 import swarm_bus
 import swarm_gitlink
 import swarm_health
+import swarm_mcp
 import swarm_review
+import swarm_siblings
+import swarm_safety
+import swarm_autonomy
 
-VERSION = "0.8.2"
+VERSION = "0.9.0"
 MAX_FILE = 25 * 1024 * 1024
 MAX_BUNDLE = int(os.environ.get("SWARM_MAX_BUNDLE_MB", "100")) * 1024 * 1024
 MAX_TASK_BODY = 48 * 1024 * 1024
@@ -191,6 +195,47 @@ CREATE TABLE IF NOT EXISTS review_items(
   revision INTEGER NOT NULL DEFAULT 1, previous_item_id TEXT, close_reason TEXT,
   decision TEXT, decided_at INTEGER, delivery TEXT, bus_message_id INTEGER, delivery_error TEXT, acked_at INTEGER,
   created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+-- Sibling coordination (docs/siblings.md): promises and notes a task's runner already delivered, by the task-siblings
+-- note id, so a resent note is not applied twice and a new claim resumes the spool after the last one.
+CREATE TABLE IF NOT EXISTS sibling_outbox(
+  task_id TEXT NOT NULL, note_id TEXT NOT NULL, at INTEGER, PRIMARY KEY(task_id, note_id));
+-- Safety limits (docs/safety.md, server/swarm_safety.py): one row per declared outbound action per task (rid = fingerprint of
+-- the declaration), the kill switch ('*' or a project) and the append-only ledger.
+CREATE TABLE IF NOT EXISTS safety_requests(
+  id TEXT PRIMARY KEY, task_id TEXT NOT NULL, rid TEXT NOT NULL, project TEXT, owner TEXT, kind TEXT NOT NULL,
+  count INTEGER NOT NULL, what TEXT NOT NULL, tier TEXT, cap INTEGER, used INTEGER,
+  state TEXT NOT NULL CHECK (state IN ('allowed','held','released','denied')),
+  card_id TEXT, card_hash TEXT, reason TEXT, told_at INTEGER, created_at INTEGER NOT NULL, decided_at INTEGER,
+  UNIQUE (task_id, rid));
+CREATE TABLE IF NOT EXISTS safety_stops(scope TEXT PRIMARY KEY, reason TEXT, set_by TEXT, set_at INTEGER);
+CREATE TABLE IF NOT EXISTS safety_events(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, project TEXT, task_id TEXT, kind TEXT NOT NULL, detail TEXT);
+CREATE TRIGGER IF NOT EXISTS safety_events_no_update BEFORE UPDATE ON safety_events
+  BEGIN SELECT RAISE(ABORT, 'safety_events is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS safety_events_no_delete BEFORE DELETE ON safety_events
+  BEGIN SELECT RAISE(ABORT, 'safety_events is append-only'); END;
+-- Earned autonomy (docs/earned-autonomy.md, server/swarm_autonomy.py). No level row means ask. The ledger keeps kinds, outcomes,
+-- counts and ids only (never the human's words); its id is the nightly pass's watermark.
+CREATE TABLE IF NOT EXISTS autonomy_levels(
+  project TEXT NOT NULL, kind TEXT NOT NULL, level TEXT NOT NULL CHECK (level IN ('ask','tell','silent')),
+  since INTEGER NOT NULL DEFAULT 0, gen INTEGER NOT NULL DEFAULT 0, set_by TEXT, reason TEXT, updated_at INTEGER,
+  PRIMARY KEY(project, kind));
+CREATE TABLE IF NOT EXISTS autonomy_ledger(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT NOT NULL, source TEXT NOT NULL, kind TEXT, outcome TEXT,
+  actor TEXT NOT NULL, level TEXT, item_id TEXT, task_id TEXT, work TEXT, count INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS autonomy_notes(
+  project TEXT PRIMARY KEY, lines TEXT NOT NULL DEFAULT '[]', version INTEGER NOT NULL DEFAULT 1, updated_by TEXT, updated_at INTEGER);
+CREATE TABLE IF NOT EXISTS autonomy_nightly(
+  project TEXT PRIMARY KEY, through INTEGER NOT NULL DEFAULT 0, applied_at INTEGER, summary TEXT);
+CREATE TABLE IF NOT EXISTS autonomy_rules(
+  id TEXT PRIMARY KEY, project TEXT NOT NULL, scope TEXT NOT NULL, type TEXT NOT NULL CHECK (type IN ('rule','ban')),
+  text TEXT NOT NULL, example TEXT, sources TEXT NOT NULL DEFAULT '[]', hits INTEGER NOT NULL DEFAULT 0,
+  state TEXT NOT NULL DEFAULT 'active' CHECK (state IN ('active','retired')), set_by TEXT NOT NULL CHECK (set_by IN ('human','nightly')),
+  created_at INTEGER, updated_at INTEGER);
+CREATE TABLE IF NOT EXISTS autonomy_goals(
+  project TEXT PRIMARY KEY, statement TEXT NOT NULL, metric TEXT NOT NULL, target REAL NOT NULL, target_date TEXT NOT NULL,
+  current REAL, current_at INTEGER, version INTEGER NOT NULL DEFAULT 1, confirmed INTEGER NOT NULL DEFAULT 0, confirmed_at INTEGER,
+  confirmed_by TEXT, updated_at INTEGER, updated_by TEXT);
 """
 
 # Columns added after 0.1.0. Added in place on an existing database.
@@ -207,11 +252,23 @@ MIGRATE_COLUMNS = {
               # 0.8.1 (agent-control PR 63): opt-in for pin bumps; submodule pins the auto-commit left uncommitted (JSON list)
               ("allow_gitlink", "INTEGER DEFAULT 0"), ("gitlink_skipped", "TEXT"), ("gitlink_skipped_count", "INTEGER"),
               # 0.9.0 (agent-control: every card says who asked, the original ask, and what it serves)
-              ("requester", "TEXT"), ("original_ask", "TEXT"), ("serves", "TEXT")],
+              ("requester", "TEXT"), ("original_ask", "TEXT"), ("serves", "TEXT"),
+              # 0.9.0 (agent-control 0073): task ids this task waits on (JSON list); a check-back reuses not_before
+              ("needs", "TEXT"),
+              # sibling coordination (docs/siblings.md): what this task promises other tasks on its project
+              ("promises", "TEXT"), ("promises_at", "INTEGER"),
+              # earned autonomy: scope tags (JSON list) for layered rules
+              ("tags", "TEXT")],
+    # sibling coordination: 'peer_note' marks a note from a sibling task; owner-message reads exclude it
+    "messages": [("kind", "TEXT")],
     "items": [("requester", "TEXT"), ("original_ask", "TEXT"), ("serves", "TEXT")],
-    "review_items": [("requester", "TEXT"), ("original_ask", "TEXT"), ("serves", "TEXT")],
+    "review_items": [("requester", "TEXT"), ("original_ask", "TEXT"), ("serves", "TEXT"),
+                     # earned autonomy: decision kind, a Tell filing and its undo, the server card's steps or goal version
+                     ("kind", "TEXT"), ("tell", "INTEGER DEFAULT 0"), ("undo", "TEXT"), ("autonomy", "TEXT")],
     "bots": [("notify_auth_fp", "TEXT"), ("notify_version", "INTEGER DEFAULT 0")],
-    "projects": [("bots", "TEXT"), ("repos", "TEXT"), ("allow_push_main", "INTEGER DEFAULT 0"), ("log_git", "INTEGER DEFAULT 0")],
+    "projects": [("bots", "TEXT"), ("repos", "TEXT"), ("allow_push_main", "INTEGER DEFAULT 0"), ("log_git", "INTEGER DEFAULT 0"),
+                 # safety limits (docs/safety.md): client or own (NULL = client), and per-kind cap overrides (JSON)
+                 ("tier", "TEXT"), ("safety_caps", "TEXT")],
     "log_entries": [("ref", "TEXT"), ("status", "TEXT"), ("version", "INTEGER"), ("author", "TEXT"), ("source", "TEXT"),
                     ("answer", "TEXT"), ("before_text", "TEXT"), ("after_text", "TEXT"), ("expires_at", "INTEGER"),
                     ("about", "INTEGER")],
@@ -261,14 +318,21 @@ CREATE INDEX IF NOT EXISTS bus_attempts_started ON bus_attempts(started_at);
 CREATE INDEX IF NOT EXISTS bus_messages_held ON bus_messages(recipient, held, state);
 CREATE UNIQUE INDEX IF NOT EXISTS review_items_live ON review_items(project, lower(bot), key) WHERE status IN ('open','changes_requested');
 CREATE INDEX IF NOT EXISTS review_items_bot ON review_items(lower(bot), updated_at);
+CREATE INDEX IF NOT EXISTS safety_requests_state ON safety_requests(state, created_at);
+CREATE INDEX IF NOT EXISTS safety_events_project ON safety_events(project, id);
+CREATE INDEX IF NOT EXISTS autonomy_ledger_project ON autonomy_ledger(project, id);
+CREATE INDEX IF NOT EXISTS autonomy_rules_project ON autonomy_rules(project, scope, state);
 """
 
 # Bumped when the schema changes. 3 = project log (0.3.0). 4 = typed log records, rules, chains (0.3.0).
-# 7 = orchestrators (0.7.0). 8 = agent bus and wake policy (0.8.0).
-SCHEMA_VERSION = 8
+# 7 = orchestrators (0.7.0). 8 = agent bus and wake policy (0.8.0). 9 = needs, siblings, safety, earned autonomy (0.9.0).
+SCHEMA_VERSION = 9
 ACTIVITY_KINDS = ("activity", "shipped", "blocked", "decision")
 # Reserved owner for scripts/smoke-test.sh. Finish notices for it are dropped unless a bot with this id is registered.
 HEALTHCHECK_OWNER = "healthcheck"
+NEEDS_MAX = 10  # docs/task-dependencies.md
+CHECK_BACK_RE = re.compile(r"^\s*check[- ]?back(?:\s+in)?\s*:?\s*(\d{1,5})\s*(m|min|mins|minutes?|h|hr|hrs|hours?)\b", re.I)
+CHECK_BACK_CLAIMS = 12  # a task that keeps checking back is stopped after this many claims (each resume costs a model turn)
 PROGRESS_CAP = 500  # task-update notes kept per task (docs/concepts.md, "The live work log")
 DECIDERS = ("owner", "delegated", "bot")
 CROSS_PROJECT = "cross-project"  # swarm-wide entries: any bot may write, only admin and chief read
@@ -336,6 +400,26 @@ class KeyStore:
             os.remove(self._path(bot_id))
         except OSError:
             pass
+
+
+class Wake:
+    """Event-driven wakes (docs/event-wakes.md): a counter bumped whenever work may have become claimable (a task queued or
+    requeued, a needed task finished). A worker long-polls GET /worker/wake and claims at once instead of waiting for its next
+    poll. In memory only: a restart changes the counter, which wakes every waiting worker once. Polls stay as the fallback."""
+
+    def __init__(self):
+        self.cond = threading.Condition()
+        self.n = secrets.randbelow(1 << 30)
+
+    def bump(self):
+        with self.cond:
+            self.n += 1
+            self.cond.notify_all()
+
+    def wait(self, after, timeout):
+        with self.cond:
+            self.cond.wait_for(lambda: self.n != after, timeout)
+            return self.n
 
 
 class Store:
@@ -640,6 +724,10 @@ class Backend:
         self.bus = swarm_bus.Bus(self, {"valid_notify_url": valid_notify_url, "post_json": post_json, "fingerprint": fingerprint,
                                         "VERSION": VERSION})
         self.review = swarm_review.Review(self)
+        self.wake = Wake()
+        self.siblings = swarm_siblings.Siblings(self)
+        self.safety = swarm_safety.Safety(self)
+        self.autonomy = swarm_autonomy.Autonomy(self)
 
     # ---------- auth ----------
     def who(self, header):
@@ -733,7 +821,8 @@ class Backend:
 
     def payload(self, task, event_id, reason):
         title = next((ln.strip() for ln in (task.get("title") or task["prompt"]).splitlines() if ln.strip()), "")
-        unread = self.s.one("SELECT COUNT(*) AS n FROM messages WHERE task_id = ? AND delivered = 0", task["id"])["n"]
+        unread = self.s.one("SELECT COUNT(*) AS n FROM messages WHERE task_id = ? AND delivered = 0"
+                            " AND coalesce(kind, '') != 'peer_note'", task["id"])["n"]
         p = {
             "event": "task", "event_id": event_id, "idempotency_key": event_id, "reason": reason,
             "task_id": task["id"], "owner": task.get("owner"), "project": task.get("project"),
@@ -900,6 +989,8 @@ class Backend:
         self.event(task["id"], "state", actor, state, {k: v for k, v in fields.items()
                                                         if k in ("outcome", "waiting_on", "question", "next_step", "error")} or None)
         fresh = self.s.one("SELECT * FROM tasks WHERE id = ?", task["id"])
+        if state != "running":
+            self.wake.bump()  # queued again, or finished (a task that needs it may start now)
         if notify:
             self.notify_task(fresh)
         return fresh
@@ -912,6 +1003,7 @@ class Backend:
         p = dict(p)
         p["bots"] = json.loads(p.get("bots") or "[]")
         p["repos"] = json.loads(p.get("repos") or "[]")
+        p["safety_caps"] = json.loads(p["safety_caps"]) if p.get("safety_caps") else None
         return p
 
     def project(self, name):
@@ -1016,6 +1108,16 @@ class Backend:
         pr_number = b.get("pr_number")
         if pr_number is not None and not str(pr_number).isdigit():
             raise ApiError(400, "pr_number must be a number")
+        needs = self.parse_needs(who, b.get("needs"), project)
+        not_before = 0
+        if b.get("run_after_minutes") not in (None, ""):
+            try:
+                minutes = int(b["run_after_minutes"])
+            except (TypeError, ValueError):
+                raise ApiError(400, "run_after_minutes must be a whole number")
+            if not 1 <= minutes <= 7 * 1440:
+                raise ApiError(400, "run_after_minutes must be between 1 and 10080 (7 days)")
+            not_before = now() + minutes * 60
         parent_id = clean_text(b.get("parent_id"), 80, "parent_id")
         if parent_id and not follow_up:
             self.get_task(who, parent_id)  # you may only point at a parent you can see
@@ -1051,6 +1153,10 @@ class Backend:
             canon["allow_gitlink"] = 1
         if base:
             canon["base"] = base
+        if needs:
+            canon["needs"] = sorted(needs)
+        if not_before:
+            canon["run_after_minutes"] = int(b["run_after_minutes"])
         canon.update({key: value for key, value in provenance.items() if value})
         phash = hashlib.sha256(json.dumps(canon, sort_keys=True, default=str).encode()).hexdigest()
         scope = (owner or "").lower()
@@ -1079,26 +1185,105 @@ class Backend:
                     "INSERT INTO tasks(id, created_at, updated_at, project, owner, kind, title, prompt, prompt_hash, repo,"
                     " branch, pr_number, provider, model, command, report_only, push, open_pr, ask_human, untrusted,"
                     " idempotency_key, state, max_attempts, parent_id, follow_up, held_behind, push_main, workspace_host,"
-                    " timeout, chain, chain_root, cycle, max_cycles, target_worker, allow_gitlink, base, requester, original_ask, serves)"
-                    " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    " timeout, chain, chain_root, cycle, max_cycles, target_worker, allow_gitlink, base, requester, original_ask, serves,"
+                    " needs, not_before)"
+                    " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     tid, t, t, project, owner, kind, clean_text(b.get("title"), 200, "title"), prompt, phash, repo,
                     branch, int(pr_number) if pr_number is not None else None,
                     provider, model, command, report_only, push, open_pr, 1 if b.get("ask_human") else 0, untrusted,
                     idem, "queued", min(int(b.get("max_attempts") or self.max_attempts), 50), parent_id,
                     1 if follow_up else 0, held_behind, push_main, b.get("_workspace_host"),
                     timeout, chain, (b.get("_chain_root") or tid) if chain else None, int(b.get("_cycle") or 1) if chain else 0,
-                    max_cycles, target_worker, allow_gitlink, base, provenance["requester"], provenance["original_ask"], provenance["serves"])
+                    max_cycles, target_worker, allow_gitlink, base, provenance["requester"], provenance["original_ask"], provenance["serves"],
+                    json.dumps(needs) if needs else None, not_before)
             except sqlite3.IntegrityError:
                 raise ApiError(409, "a task with that id or idempotency_key already exists")
             for name, data in decoded:
                 self.s.run("INSERT INTO files(task_id, kind, name, data, size, at) VALUES(?,?,?,?,?,?)",
                            tid, "attachment", name, data, len(data), t)
             self.event(tid, "brief", owner or who["role"], prompt[:4000])
-            self.event(tid, "state", "backend", "queued", {"held_behind": held_behind} if held_behind else None)
+            self.autonomy.record_start(tid, who, project, kind, b)   # tags; a task the human starts is a signal
+            # Only a count of prerequisites: the owner reads this event, and a prerequisite may be one it cannot see
+            # (blocked_on masks those the same way).
+            gates = {k: v for k, v in (("held_behind", held_behind), ("needs", len(needs or [])), ("run_after", not_before or None)) if v}
+            self.event(tid, "state", "backend", "queued", gates or None)
+        self.wake.bump()
         out = {"task": self.public_task(self.s.one("SELECT * FROM tasks WHERE id = ?", tid)), "duplicate": False}
         if held_behind:
             out["held_behind"] = held_behind
         return out
+
+    def parse_needs(self, who, raw, project):
+        """`needs`: up to NEEDS_MAX existing task ids in the same project that the caller can read. Needs never change after
+        enqueue, so no cycle can form. See docs/task-dependencies.md."""
+        if raw in (None, "", []):
+            return []
+        if not isinstance(raw, list) or len(raw) > NEEDS_MAX or not all(isinstance(i, str) and ID_RE.match(i) for i in raw):
+            raise ApiError(400, f"needs must be a list of up to {NEEDS_MAX} task ids")
+        out = []
+        for tid in raw:
+            if tid in out:
+                continue
+            try:
+                dep = self.get_task(who, tid)
+            except ApiError:
+                dep = None
+            if not dep or (dep["project"] or "") != (project or ""):
+                raise ApiError(404, f"needed task {tid} was not found in this project")
+            out.append(tid)
+        return out
+
+    def blocked_on(self, t):
+        """What a queued task still waits on, in plain fields. A prerequisite with another owner or project is hidden."""
+        try:
+            ids = json.loads(t.get("needs") or "[]")
+        except ValueError:
+            ids = []
+        out = []
+        for tid in ids:
+            d = self.s.one("SELECT id, title, state, project, owner FROM tasks WHERE id = ?", tid)
+            if d and d["state"] == "done":
+                continue
+            if d and (d["project"] or "") == (t.get("project") or "") and (d["owner"] or "").lower() == (t.get("owner") or "").lower():
+                out.append({"id": d["id"], "title": d["title"] or "Untitled task", "state": d["state"]})
+            else:
+                out.append({"hidden": True})
+        return out
+
+    def sweep_needs(self):
+        """A queued task whose needed task ended for good: failed means the waiter fails (its owner is told); cancelled or
+        missing means it is cancelled quietly. A waiting prerequisite keeps it waiting."""
+        for t in self.s.q("SELECT * FROM tasks WHERE state = 'queued' AND needs IS NOT NULL"):
+            try:
+                ids = json.loads(t["needs"] or "[]")
+            except ValueError:
+                ids = []
+            for tid in ids:
+                d = self.s.one("SELECT id, state, project, owner FROM tasks WHERE id = ?", tid)
+                visible = d and (d["project"] or "") == (t["project"] or "") and (d["owner"] or "").lower() == (t["owner"] or "").lower()
+                name = f"needed task {tid}" if visible else "a needed task"
+                with self.s.tx():
+                    cur = self.s.one("SELECT * FROM tasks WHERE id = ? AND state = 'queued'", t["id"])
+                    if not cur:
+                        break
+                    if d and d["state"] == "failed":
+                        self.set_state(cur, "failed", "backend", outcome="needs_failed", error=f"Did not start: {name} failed.",
+                                       finished_at=now())
+                    elif not d or d["state"] == "cancelled":
+                        self.set_state(cur, "cancelled", "backend", notify=False, outcome="needs_cancelled",
+                                       error=f"Did not start: {name} was cancelled or no longer exists.", finished_at=now())
+                    else:
+                        continue
+                break
+
+    @staticmethod
+    def check_back_delay(step):
+        """`check-back: 15m <what>` (also `check back in 2h`) on a `next` status: seconds to wait, 1 minute to 24 hours."""
+        m = CHECK_BACK_RE.match(step or "")
+        if not m:
+            return None
+        n = int(m.group(1)) * (3600 if m.group(2).lower().startswith("h") else 60)
+        return min(max(n, 60), 86400)
 
     @staticmethod
     def run_limits(b, kind, command=None):
@@ -1166,6 +1351,8 @@ class Backend:
         if st == "waiting":
             if b.get("target_worker") and b["target_worker"] != parent.get("target_worker"):
                 raise ApiError(400, "a follow-up to a waiting task answers it; it cannot change the worker pin")
+            if b.get("needs") or b.get("run_after_minutes") not in (None, ""):
+                raise ApiError(400, "a follow-up to a waiting task answers it in place; it cannot add needs or a later start")
             for flag in ("push", "open_pr", "push_main"):
                 if b.get(flag) and not parent.get(flag):
                     raise ApiError(400, f"task {parent_id} is waiting for an answer. A follow-up answers it and cannot add "
@@ -1195,7 +1382,13 @@ class Backend:
         return self._create(who, body, follow_up=True, held_behind=held["id"] if held else None, public=public)
 
     def public_task(self, t, events=False):
-        out = {k: v for k, v in t.items() if k not in ("prompt_hash", "session_id")}
+        out = {k: v for k, v in t.items() if k not in ("prompt_hash", "session_id", "needs")}
+        if t.get("state") == "queued":
+            # docs/task-dependencies.md: "Waiting on <title>" and "Checks back at ..." instead of the raw gates
+            if t.get("needs"):
+                out["blocked_on"] = self.blocked_on(t)
+            if (t.get("not_before") or 0) > now():
+                out["check_back_at"] = t["not_before"]
         out["gitlink_skipped"] = self.stored_gitlinks(t)
         out["has_report"] = bool(self.s.one("SELECT 1 FROM files WHERE task_id = ? AND kind = 'report'", t["id"]))
         out["artifacts"] = [r["name"] for r in self.s.q("SELECT name FROM files WHERE task_id = ? AND kind = 'artifact' ORDER BY name", t["id"])]
@@ -1367,6 +1560,9 @@ class Backend:
                    " AND (t.target_worker IS NULL OR t.target_worker = ?)"
                    " AND NOT EXISTS (SELECT 1 FROM tasks h WHERE h.id = t.held_behind"
                    " AND h.state NOT IN ('done','failed','cancelled'))"
+                   # needs (docs/task-dependencies.md): claimable only once every needed task is done
+                   " AND NOT EXISTS (SELECT 1 FROM json_each(coalesce(t.needs, '[]')) n"
+                   " LEFT JOIN tasks d ON d.id = n.value WHERE d.state IS NOT 'done')"
                    " AND (t.target_worker IS NOT NULL OR NOT EXISTS (SELECT 1 FROM workers w"
                    " WHERE w.name = t.workspace_host AND w.name != ? AND w.last_seen > ? AND w.draining = 0))")
             args = [now(), worker, worker, now() - 3600]
@@ -1380,6 +1576,7 @@ class Backend:
                         " OR max(CASE WHEN t.attempts = 0 THEN t.created_at ELSE t.updated_at END, t.not_before) <= ?"
                         " OR (? = 0 AND t.project NOT IN (SELECT value FROM json_each(?))))")
                 args.extend([worker, gate["queued_before"], gate["primary_all"], gate["primary_list"]])
+            sql += swarm_safety.CLAIM_FILTER  # the safety kill switch pauses new work in its scope
             if projects is not None:
                 sql += " AND t.project IN (" + ",".join("?" for project in projects) + ")"
                 args.extend(projects)
@@ -1403,6 +1600,10 @@ class Backend:
         out["attachments"] = [r["name"] for r in self.s.q("SELECT name FROM files WHERE task_id = ? AND kind = 'attachment'", t["id"])]
         out["answers"] = self.s.q("SELECT at, actor, text FROM events WHERE task_id = ? AND type = 'answer' ORDER BY id", t["id"])
         out["has_bundle"] = bool(self.s.one("SELECT 1 FROM files WHERE task_id = ? AND kind = 'bundle'", t["id"]))
+        try:
+            out.update(self.autonomy.claim_extra(t))   # earned autonomy: levels and note (brief block), rules.md text
+        except Exception as e:  # a read error must never fail the claim (the task already runs)
+            print("autonomy claim extras skipped:", repr(e), file=sys.stderr, flush=True)
         if t["parent_id"] and t["follow_up"]:
             p = self.s.one("SELECT * FROM tasks WHERE id = ?", t["parent_id"]) or {}
             rep = self.s.one("SELECT data FROM files WHERE task_id = ? AND kind = 'report' ORDER BY at DESC LIMIT 1", t["parent_id"])
@@ -1410,7 +1611,23 @@ class Backend:
                                                    "session_id", "pushed_branch", "branch", "unpushed", "repo", "pr_url", "base")}
             out["parent"]["has_bundle"] = bool(self.s.one("SELECT 1 FROM files WHERE task_id = ? AND kind = 'bundle'", t["parent_id"]))
             out["parent"]["report"] = bytes(rep["data"]).decode(errors="replace")[:300_000] if rep else None
+        self.siblings.attach_to_claim(t, out)  # docs/siblings.md; never fails the claim
         return out
+
+    def wait_wake(self, who, qs):
+        """GET /worker/wake?after=N&wait=S: returns as soon as the wake counter differs from `after`, when a queued task's
+        later start (check-back) comes due, or after `wait` seconds (at most 25). The worker then claims as usual."""
+        self.need(who, "worker")
+        try:
+            after = int(qs.get("after", -1))
+            wait = max(0.0, min(float(qs.get("wait", 20)), 25.0))
+        except ValueError:
+            raise ApiError(400, "after and wait must be numbers")
+        due = self.s.one("SELECT MIN(not_before) AS m FROM tasks WHERE state = 'queued' AND not_before > ?", now())["m"]
+        if due:
+            wait = max(0.0, min(wait, due - time.time() + 0.5))
+        n = self.wake.wait(after, wait)
+        return {"wake": n, "changed": n != after}
 
     def task_states(self, who, qs):
         self.need(who, "worker")
@@ -1426,8 +1643,11 @@ class Backend:
             if not isinstance(ack, list) or not all(isinstance(i, int) for i in ack):
                 raise ApiError(400, "ack must be a list of message ids")
             if ack:
-                self.s.run(f"UPDATE messages SET delivered = 1 WHERE task_id = ? AND id IN ({','.join('?' * len(ack))})", task_id, *ack)
-            msgs = self.s.q("SELECT id, at, sender, text FROM messages WHERE task_id = ? AND delivered = 0 ORDER BY id", task_id)
+                self.s.run(f"UPDATE messages SET delivered = 1 WHERE task_id = ? AND coalesce(kind, '') != 'peer_note'"
+                           f" AND id IN ({','.join('?' * len(ack))})", task_id, *ack)
+            # Peer notes from sibling tasks are never owner messages (docs/siblings.md): the runner reads /peer-notes.
+            msgs = self.s.q("SELECT id, at, sender, text FROM messages WHERE task_id = ? AND delivered = 0"
+                            " AND coalesce(kind, '') != 'peer_note' ORDER BY id", task_id)
             if b.get("note"):
                 self.event(task_id, "progress", t["lease_worker"] or "worker", clean_text(b["note"], 2000, "note"))
             # A note the backend already has (same id: a resumed claim, a repeated heartbeat) is dropped first, so repeats
@@ -1447,6 +1667,15 @@ class Backend:
                 self.seen(t["lease_worker"])
         return {"cancel": False, "messages": msgs, "claim_id": who["claim"],
                 **({"progress_ack": progress_ack} if progress_ack else {})}
+
+    def outbound(self, who, task_id, b):
+        """An `outbound check` the runner relays for its live claim. The claim check and the gate share one transaction."""
+        with self.s.tx():
+            t = self.own_task(who, task_id, b.get("claim_id"))
+            try:
+                return self.safety.gate(t, b)
+            except swarm_safety.SafetyError as e:
+                raise ApiError(e.status, e.message)
 
     def progress_last_id(self, task_id):
         """The id of the newest task-update note stored for this task, or None: a new claim resumes the spool after it."""
@@ -1470,7 +1699,10 @@ class Backend:
             raw_text = n.get("text")
             if isinstance(raw_text, str) and raw_text and not raw_text.isprintable():
                 continue
-            text = " ".join(str(clean_text(raw_text, 2000, "notes.text") or "").split())[:280]
+            try:
+                text = " ".join(str(clean_text(raw_text, 2000, "notes.text") or "").split())[:280]
+            except ApiError:
+                continue  # one bad optional note is dropped; it never costs the heartbeat its lease renewal
             if not text:
                 continue
             if self.secret_hit(text) or swarm_gitlink.redact(text, []) != text:
@@ -1497,7 +1729,13 @@ class Backend:
             allowed, reason = False, "push-main is no longer allowed for this project"
         elif t["push_main"] and not self.project_repo(proj, t["repo"]):
             allowed, reason = False, "this repo is no longer listed on the project"
-        return {"allowed": allowed, "reason": reason, "repo": t["repo"], "branch": t["branch"], "push": bool(t["push"]),
+        stopped = False
+        if allowed:
+            # The kill switch, read live right before each push (docs/safety.md). The worker holds the work and waits.
+            refusal = self.safety.publish_refusal(t)
+            if refusal:
+                allowed, reason, stopped = False, refusal, True
+        return {"allowed": allowed, "stopped": stopped, "reason": reason, "repo": t["repo"], "branch": t["branch"], "push": bool(t["push"]),
                 "open_pr": bool(t["open_pr"]), "push_main": bool(t["push_main"]), "pr_number": t["pr_number"]}
 
     @staticmethod
@@ -1612,6 +1850,11 @@ class Backend:
                 q = clean_text(b.get("question"), 8000, "question") or "The worker needs an answer (no question text was given)."
                 on = "human" if t["ask_human"] or b.get("waiting_on") == "human" else "owner"
                 t = self.set_state(t, "waiting", actor, outcome="waiting", question=q, waiting_on=on, **common)
+            elif status == "next" and self.check_back_delay(b.get("next_step")) and t["attempts"] < max(t["max_attempts"], CHECK_BACK_CLAIMS):
+                # A check-back re-queues the same task (same folder and session) after the delay; no slot is held meanwhile.
+                step = clean_text(b.get("next_step"), 4000, "next_step")
+                t = self.set_state(t, "queued", actor, outcome="check_back", next_step=step,
+                                   not_before=now() + self.check_back_delay(step), **common)
             elif status in ("next", "limit") and t["attempts"] < t["max_attempts"]:
                 delay = 0 if status == "next" else min(3600 * 2 ** max(t["attempts"] - 1, 0), 86400)
                 step = clean_text(b.get("next_step"), 4000, "next_step")
@@ -1678,7 +1921,9 @@ class Backend:
         """Requeue running tasks whose worker stopped heartbeating; release snoozed items."""
         with self.s.tx():
             for t in self.s.q("SELECT * FROM tasks WHERE state = 'running' AND lease_until < ?", now()):
-                if t["attempts"] < t["max_attempts"]:
+                # A task that has been checking back may use the check-back claim budget, here as in finish.
+                cap = max(t["max_attempts"], CHECK_BACK_CLAIMS) if t["outcome"] == "check_back" else t["max_attempts"]
+                if t["attempts"] < cap:
                     self.set_state(t, "queued", "reaper", outcome="lost", not_before=now() + 60)
                 else:
                     self.set_state(t, "failed", "reaper", outcome="lost", error="worker stopped responding too many times")
@@ -1869,9 +2114,14 @@ class Backend:
             allow = 1 if b.get("allow_push", cur.get("allow_push")) else 0
             allow_main = 1 if b.get("allow_push_main", cur.get("allow_push_main")) else 0
             log_git = 1 if b.get("log_git", cur.get("log_git")) else 0
+            try:
+                tier, caps = swarm_safety.clean_settings(b, cur)
+            except swarm_safety.SafetyError as e:
+                raise ApiError(e.status, e.message)
             self.s.run("INSERT OR REPLACE INTO projects(name, default_repo, default_provider, default_model, allow_push, updated_at,"
-                       " bots, repos, allow_push_main, log_git) VALUES(?,?,?,?,?,?,?,?,?,?)", name, vals["default_repo"],
-                       vals["default_provider"], vals["default_model"], allow, now(), json.dumps(bots), json.dumps(repos), allow_main, log_git)
+                       " bots, repos, allow_push_main, log_git, tier, safety_caps) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", name,
+                       vals["default_repo"], vals["default_provider"], vals["default_model"], allow, now(), json.dumps(bots),
+                       json.dumps(repos), allow_main, log_git, tier, caps)
         return {"project": self.project(name)}
 
     def list_projects(self, who):
@@ -3143,6 +3393,7 @@ def background(backend, stop):
         if stop.is_set():
             break
         for job in (backend.reap, lambda: deliver_once(backend), backend.bus.flush, backend.escalate, backend.watchdog, backend.retention,
+                    backend.sweep_needs,
                     backend.weekly_export, backend.orchestrator_watch):
             try:
                 job()
@@ -3155,18 +3406,19 @@ ROUTES = []
 EVERYONE = ("admin", "chief", "bot", "worker", "task", "agent")
 
 
-def route(method, pattern, roles, doc, max_body=MAX_SMALL_BODY):
-    """roles=None means public. Role and token are checked before any body is read."""
+def route(method, pattern, roles, doc, max_body=MAX_SMALL_BODY, auth=None, raw=False):
+    """roles=None means public. Role and token are checked before any body is read. `auth(api, headers)` replaces who()
+    for one route (the MCP front door); `raw` passes the body as bytes instead of a parsed JSON object."""
     def deco(fn):
         ROUTES.append({"method": method, "rx": re.compile("^" + pattern + "$"), "fn": fn, "roles": roles,
-                       "doc": doc, "max_body": max_body, "pattern": pattern})
+                       "doc": doc, "max_body": max_body, "pattern": pattern, "auth": auth, "raw": raw})
         return fn
     return deco
 
 
 @route("GET", r"/health", None, "Liveness check, returns the version")
 def r_health(api, who, m, qs, body, h):
-    return {"ok": True, "version": VERSION}
+    return {"ok": True, "version": VERSION, "features": ["wake", "needs", "check_back"]}
 
 
 @route("GET", r"/status", ("admin", "chief", "bot"), "Counts, running and waiting tasks, items due, warnings. A project bot sees only its own")
@@ -3256,6 +3508,11 @@ def r_task_states(api, who, m, qs, body, h):
     return api.task_states(who, qs)
 
 
+@route("GET", r"/worker/wake", ("worker",), "Long-poll (`after`, `wait` up to 25 s) until new work may be claimable; then claim")
+def r_wake(api, who, m, qs, body, h):
+    return api.wait_wake(who, qs)
+
+
 @route("POST", r"/tasks/([^/]+)/heartbeat", ("task",), "Extend the lease, get new messages, acknowledge delivered ones")
 def r_heartbeat(api, who, m, qs, body, h):
     return api.heartbeat(who, m[0], body)
@@ -3315,7 +3572,7 @@ def r_projects(api, who, m, qs, body, h):
     return api.list_projects(who)
 
 
-@route("PUT", r"/projects/([^/]+)", ("admin", "chief"), "Set repo, extra repos, bound bots, provider, model, `allow_push`, `allow_push_main`")
+@route("PUT", r"/projects/([^/]+)", ("admin", "chief"), "Set repo, extra repos, bound bots, provider, model, `allow_push`, `allow_push_main`, safety `tier` and `safety_caps`")
 def r_put_project(api, who, m, qs, body, h):
     return api.put_project(who, m[0], body)
 
@@ -3575,6 +3832,44 @@ def r_bus_page(api, who, m, qs, body, h):
     return ("text/html; charset=utf-8", api.bus.page().encode())
 
 
+# ---- Sibling coordination (docs/siblings.md) ----
+def sibling_call(fn, *args):
+    try:
+        return fn(*args)
+    except swarm_siblings.SiblingError as e:
+        raise ApiError(e.status, e.message)
+
+
+@route("GET", r"/tasks/([^/]+)/siblings", ("admin", "task"), "Other tasks on the same project with the same owner: "
+       "`{siblings, more, as_of}`. Task token: own task, live claim only")
+def r_siblings(api, who, m, qs, body, h):
+    return sibling_call(api.siblings.get, who, m[0])
+
+
+@route("POST", r"/tasks/([^/]+)/promises", ("admin", "task"), "Set what this task promises its siblings (`body`, up to 500 "
+       "characters, empty clears). Task token: own task, live claim only")
+def r_promises(api, who, m, qs, body, h):
+    return sibling_call(api.siblings.promise, who, m[0], body)
+
+
+@route("POST", r"/tasks/([^/]+)/sibling-message", ("admin", "task"), "Send a note (`to`, `text`) to a queued or running "
+       "sibling: same project and owner, both trusted, at most 20 unread. Task token: own task, live claim only")
+def r_sibling_message(api, who, m, qs, body, h):
+    return sibling_call(api.siblings.message, who, m[0], body)
+
+
+@route("GET", r"/tasks/([^/]+)/peer-notes", ("admin", "task"), "Notes from sibling tasks only (`pending=1`: unacknowledged). "
+       "Task token: own task, live claim only")
+def r_peer_notes(api, who, m, qs, body, h):
+    return sibling_call(api.siblings.notes, who, m[0], qs)
+
+
+@route("POST", r"/tasks/([^/]+)/peer-notes/ack", ("admin", "task"), "Acknowledge filed sibling notes (`ids`). Task token: "
+       "own task, live claim only")
+def r_peer_notes_ack(api, who, m, qs, body, h):
+    return sibling_call(api.siblings.ack, who, m[0], body)
+
+
 # ---- Review queue (docs/review-queue.md) ----
 REVIEW_FILERS = ("admin", "chief", "bot", "agent")
 
@@ -3622,6 +3917,140 @@ def r_review_ack(api, who, m, qs, body, h):
 @route("POST", r"/review/items/([^/]+)/close", REVIEW_FILERS, "Withdraw an open item (`reason`). Bot and bus agent: own only")
 def r_review_close(api, who, m, qs, body, h):
     return review_call(api.review.close, who, m[0], body)
+
+
+# ---- MCP front door (docs/mcp.md; logic in server/swarm_mcp.py) ----
+def mcp_auth(api, headers):
+    try:
+        return swarm_mcp.authenticate(api, headers)
+    except swarm_mcp.HttpError as e:
+        raise ApiError(e.status, e.message, {"hint": e.hint} if e.hint else None)
+
+
+@route("POST", r"/mcp", ("agent",), "MCP (Model Context Protocol) JSON-RPC: file, follow and answer tasks, read review cards. "
+       "Bus agent token only; every other token gets 403", auth=mcp_auth, raw=True)
+def r_mcp(api, who, m, qs, body, h):
+    return Reply(*swarm_mcp.handle(api, who, body, h))
+
+
+@route("GET", r"/mcp", None, "Always 405: the MCP endpoint has no SSE stream; POST JSON-RPC instead")
+def r_mcp_get(api, who, m, qs, body, h):
+    return Reply(405, {"error": "POST JSON-RPC messages to /mcp; this server has no SSE stream"})
+
+
+# ---- Safety limits (docs/safety.md) ----
+def safety_call(fn, *args):
+    try:
+        return fn(*args)
+    except swarm_safety.SafetyError as e:
+        raise ApiError(e.status, e.message)
+
+
+@route("POST", r"/tasks/([^/]+)/outbound", ("task",), "The runner relays one `outbound check` (`kind`, `count`, `what`, `rid`) for its live claim: "
+       "allowed, held (one review card for the human), denied or stopped")
+def r_outbound(api, who, m, qs, body, h):
+    return api.outbound(who, m[0], body)
+
+
+@route("GET", r"/safety", ("admin", "chief"), "Safety overview: kill switch rows, held requests, each project's tier and caps")
+def r_safety(api, who, m, qs, body, h):
+    return api.safety.overview(who)
+
+
+@route("PUT", r"/safety/stop", ("admin", "chief"), "Kill switch: `scope` (`*` or a project), `stopped` true or false, `reason`")
+def r_safety_stop(api, who, m, qs, body, h):
+    return safety_call(api.safety.set_stop, who, body)
+
+
+@route("GET", r"/safety/ledger", ("admin", "chief"), "The append-only safety ledger, newest first (`project`, `task_id`, `kind`, `after`, `limit`)")
+def r_safety_ledger(api, who, m, qs, body, h):
+    return api.safety.ledger(qs)
+
+
+@route("POST", r"/safety/selftest", ("admin", "chief"), "Trip each safety guard against temporary rows (rolled back); returns `ok` and each check")
+def r_safety_selftest(api, who, m, qs, body, h):
+    return api.safety.selftest()
+
+
+# ---- Earned autonomy (docs/earned-autonomy.md) ----
+AUTONOMY_READERS = ("admin", "chief", "bot")
+
+
+def autonomy_call(fn, *args):
+    try:
+        return fn(*args)
+    except swarm_autonomy.AutonomyError as e:
+        raise ApiError(e.status, e.message, e.extra)
+
+
+@route("GET", r"/autonomy/([^/]+)", AUTONOMY_READERS, "Earned autonomy for a project: each decision kind's level and evidence, "
+       "the note, the outcome goal. Bot: bound projects only")
+def r_autonomy(api, who, m, qs, body, h):
+    return autonomy_call(api.autonomy.view, who, m[0])
+
+
+@route("POST", r"/autonomy/([^/]+)/level", ("admin",), "The human sets a kind's level (`kind`, `level` ask, tell or silent)")
+def r_autonomy_level(api, who, m, qs, body, h):
+    return autonomy_call(api.autonomy.set_level, who, m[0], body)
+
+
+@route("GET", r"/autonomy/([^/]+)/ledger", ("admin", "chief"), "The signals ledger, newest first (`limit`): kinds, outcomes, ids, no text")
+def r_autonomy_ledger(api, who, m, qs, body, h):
+    return autonomy_call(api.autonomy.ledger, who, m[0], qs)
+
+
+@route("POST", r"/autonomy/([^/]+)/signals", AUTONOMY_READERS, "A bot reports what the human said: `kind`, `said` "
+       "(approve, changes, reject), `count`, `ref`. No text. 20 per project a day")
+def r_autonomy_signal(api, who, m, qs, body, h):
+    return Reply(201, autonomy_call(api.autonomy.post_signal, who, m[0], body))
+
+
+@route("GET", r"/autonomy/([^/]+)/nightly-input", ("admin", "chief"), "Input for the nightly pass: signals past the watermark "
+       "(`through`), the note, levels, eligible kinds, rules")
+def r_autonomy_input(api, who, m, qs, body, h):
+    return autonomy_call(api.autonomy.nightly_input, who, m[0])
+
+
+@route("POST", r"/autonomy/([^/]+)/nightly", ("admin", "chief"), "Apply a nightly pass: `through`, `note_version`, `note`, `core`, "
+       "`scoped`, `proposals`, `summary`. 409 stale when built from older inputs")
+def r_autonomy_nightly(api, who, m, qs, body, h):
+    return autonomy_call(api.autonomy.apply_nightly, who, m[0], body)
+
+
+@route("PUT", r"/autonomy/([^/]+)/note", ("admin",), "The human rewrites the note (`lines`, `version`; 409 stale_note on an older version)")
+def r_autonomy_note(api, who, m, qs, body, h):
+    return autonomy_call(api.autonomy.put_note, who, m[0], body)
+
+
+@route("GET", r"/autonomy/([^/]+)/rules", AUTONOMY_READERS, "Layered rules: core and tag sets (`all=1` adds retired). Bot: bound projects only")
+def r_autonomy_rules(api, who, m, qs, body, h):
+    return autonomy_call(api.autonomy.list_rules, who, m[0], qs)
+
+
+@route("POST", r"/autonomy/([^/]+)/rules", ("admin",), "The human adds a rule (`scope` core or a tag, `type` rule or ban, `text`)")
+def r_autonomy_add_rule(api, who, m, qs, body, h):
+    return Reply(201, autonomy_call(api.autonomy.add_rule, who, m[0], body))
+
+
+@route("POST", r"/autonomy/([^/]+)/rules/([^/]+)", ("admin",), "The human retires or restores a rule (`state` active or retired)")
+def r_autonomy_rule_state(api, who, m, qs, body, h):
+    return autonomy_call(api.autonomy.set_rule_state, who, m[0], m[1], body)
+
+
+@route("GET", r"/autonomy/([^/]+)/goal", AUTONOMY_READERS, "The project's outcome goal. Bot: bound projects only")
+def r_autonomy_goal(api, who, m, qs, body, h):
+    return autonomy_call(api.autonomy.get_goal, who, m[0])
+
+
+@route("PUT", r"/autonomy/([^/]+)/goal", AUTONOMY_READERS, "Draft or update the goal (`statement`, `metric`, `target`, `target_date`, "
+       "`current`, `version`, `ask` files a sign-off card)")
+def r_autonomy_put_goal(api, who, m, qs, body, h):
+    return autonomy_call(api.autonomy.put_goal, who, m[0], body)
+
+
+@route("POST", r"/autonomy/([^/]+)/goal/confirm", ("admin", "chief"), "Confirm exactly one goal `version` (409 stale if it changed)")
+def r_autonomy_confirm_goal(api, who, m, qs, body, h):
+    return autonomy_call(api.autonomy.confirm_goal, who, m[0], body)
 
 
 def permission_table():
@@ -3684,7 +4113,7 @@ class Handler(BaseHTTPRequestHandler):
                 if self.api.limiter.blocked(client):
                     raise ApiError(429, "too many failed logins from this address; wait a few minutes")
                 try:
-                    who = self.api.who(self.headers.get("Authorization"))
+                    who = r["auth"](self.api, self.headers) if r["auth"] else self.api.who(self.headers.get("Authorization"))
                 except ApiError as e:
                     if e.status == 401:
                         self.api.limiter.fail(client)
@@ -3703,7 +4132,7 @@ class Handler(BaseHTTPRequestHandler):
             if len(raw) != length:
                 raise ApiError(400, "body shorter than Content-Length")
             body_read = True
-            if r["fn"] is r_put_file:
+            if r["fn"] is r_put_file or r["raw"]:
                 body = raw
             else:
                 try:
