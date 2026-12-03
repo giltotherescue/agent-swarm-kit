@@ -63,6 +63,10 @@ def clean_body(s):
     return CTRL_RE.sub("", "" if s is None else str(s))
 
 
+class _Refused(Exception):
+    """put_agent: roll the transaction back and answer 409."""
+
+
 def norm_name(raw):
     n = str("" if raw is None else raw).strip().lower()
     return n[1:] if n.startswith("@") else n
@@ -192,6 +196,18 @@ class Bus:
             b = self.be.bot(n) if n else None
             if b and b["role"] == "chief":
                 return f"a manager (chief bot {b['id']})"
+        return None
+
+    def worker_backed(self, names):
+        """Of these agents, the ones whose messages go through a worker (wake tmux, not retired)."""
+        return [n for n in names if self.s.one("SELECT 1 FROM agents WHERE name = ? AND wake = 'tmux' AND retired_at IS NULL", n)]
+
+    def orchestrator_protected(self, orch):
+        """Why the orchestrator's queue must not reach the worker, or None: a live tmux agent on it is manager-level."""
+        for a in self.s.q("SELECT * FROM agents WHERE orchestrator = ? AND wake = 'tmux' AND retired_at IS NULL", orch):
+            why = self.manager_reason(a)
+            if why:
+                return f"agent {a['name']} is {why}"
         return None
 
     def revoke_new_managers(self, names):
@@ -488,7 +504,13 @@ class Bus:
 
     # ---------------- tmux ----------------
     def tmux_enqueue(self, m, a):
-        """Enqueue the tmux copy once: keyed by bus_message_id, so retries, the duplicate path and the flush repair never double up."""
+        """Enqueue the tmux copy once: keyed by bus_message_id, so retries, the duplicate path and the flush repair never double up.
+        Never for a manager-level agent (registered before the tmux refusal, or the alert agent renamed onto it): the copy would
+        be readable with the shared worker token. The message stays in the agent's own inbox."""
+        if self.manager_reason(a):
+            print(f"bus: no tmux copy of message {m['id']} for manager-level agent {a['name']}; it waits in its inbox",
+                  file=sys.stderr, flush=True)
+            return
         head = f'{"URGENT " if m["urgent"] else ""}bus #{m["id"]} thread {m["thread"]} | reply_expected={"true" if m["reply_expected"] else "false"} | reply: swarmctl bus send {m["sender"]} "..." | after acting: swarmctl bus ack {m["id"]}'
         if len(head) + 2 + len(m["body"]) > TMUX_TOTAL_MAX:
             raise ValueError("bus message too long for a tmux paste")  # unreachable: BODY_MAX leaves room
@@ -811,8 +833,12 @@ class Bus:
                 print("bus episode check failed", repr(e), file=sys.stderr, flush=True)
         # Repair: a stored tmux-wake message whose orchestrator message row is missing (dispatch failed after the row committed).
         for m in self.s.q("SELECT m.* FROM bus_messages m JOIN agents a ON a.name = m.recipient AND a.wake = 'tmux' AND a.orchestrator IS NOT NULL"
+                          " AND a.kind != 'human' AND a.name != ? AND NOT EXISTS (SELECT 1 FROM bots b WHERE b.role = 'chief' AND"
+                          " (lower(b.id) = a.name OR lower(b.id) = lower(a.bot_id) OR lower(b.id) IN"
+                          " (SELECT alias FROM agent_aliases WHERE name = a.name)))"
                           " WHERE m.state = 'queued' AND m.noop = 0 AND m.created_at <= ? AND NOT EXISTS"
-                          " (SELECT 1 FROM orchestrator_messages o WHERE o.bus_message_id = m.id) ORDER BY m.id LIMIT 50", n - 30):
+                          " (SELECT 1 FROM orchestrator_messages o WHERE o.bus_message_id = m.id) ORDER BY m.id LIMIT 50",
+                          self.alert_agent, n - 30):
             self.repair_tmux(m, self.s.one("SELECT * FROM agents WHERE name = ?", m["recipient"]))
             stats["tmux_repaired"] = stats.get("tmux_repaired", 0) + 1
         # Episode discovery: queued mail from a non-system sender and no open episode (the write at send time failed). Webhook agents are
@@ -910,7 +936,22 @@ class Bus:
         return {**self.shape_msg(msg), "attempt_rounds": msg["attempts"], "attempts": [dict(x, ok=bool(x["ok"])) for x in atts]}
 
     def put_agent(self, name, b):
-        """Register or change an agent (admin). Returns (status, data)."""
+        """Register or change an agent (admin). Returns (status, data). One write transaction: the existing row, the upsert and
+        the revocation decision all see the same state. A manager-level agent never gets wake tmux: its messages would be
+        copied to the orchestrator queue, which the shared worker token reads."""
+        try:
+            with self.s.tx():
+                st, out = self._put_agent(name, b)
+                row = self.s.one("SELECT * FROM agents WHERE name = ?", name) if st in (200, 201) else None
+                why = row and row["wake"] == "tmux" and self.manager_reason(row)
+                if why:
+                    raise _Refused(why)
+                return st, out
+        except _Refused as e:
+            return 409, {"error": f"{name} would be {e}: its messages may not go through a worker (wake tmux). "
+                                  "Use wake webhook or poll"}
+
+    def _put_agent(self, name, b):
         if not NAME_RE.match(name) or name == SYSTEM:
             return 400, {"error": "name must be lowercase letters, numbers and hyphens, 2-32 characters"}
         cur = self.s.one("SELECT * FROM agents WHERE name = ?", name)
@@ -967,7 +1008,7 @@ class Bus:
             return 409, {"error": f"{name} is already an alias of another agent"}
         t = self.now()
         desc = str(b["description"] if b.get("description") is not None else (cur or {}).get("description") or "")[:500] or None
-        with self.s.tx():
+        with self.s.tx():  # joins put_agent's transaction, so cur (read above) is the row being replaced
             was_manager = bool(cur and self.manager_reason(cur))
             self.s.run("INSERT INTO agents(name, kind, wake, bot_id, orchestrator, description, notices, digest_minutes, created_at, updated_at)"
                        " VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(name) DO UPDATE SET kind = excluded.kind, wake = excluded.wake,"

@@ -754,6 +754,17 @@ class Backend:
             return {"role": "chief" if bot["role"] == "chief" else "bot", "bot": bot["id"]}
         raise ApiError(401, "token not accepted")
 
+    def agent_snapshot(self, who, mcp=False):
+        """Freeze an agent token's identities in `who` (call inside a transaction, right after re-checking the token)."""
+        a = who["agent"]
+        ids = {a["name"]} | {r["alias"] for r in self.s.q("SELECT alias FROM agent_aliases WHERE name = ?", a["name"])}
+        if a.get("bot_id"):
+            ids.add(a["bot_id"].lower())
+        who["ids"] = frozenset(ids)
+        if mcp:
+            who["caller"] = swarm_mcp.Caller(self, who)
+        return who
+
     def claim_active(self, c, t=None):
         """A task token works only while its claim is the task's current, live claim."""
         if c["ended_at"] or (c["expires_at"] or 0) <= now():
@@ -773,7 +784,8 @@ class Backend:
             return task["id"] == who["task"]
         if who["role"] == "agent":  # a bus agent reads the tasks its own bot owns
             a = self.bus.owner_agent(task.get("owner"), bus_only=False)
-            return bool(a and a["name"] == who["agent"]["name"])
+            ids = who.get("ids")  # the request's frozen identities: never wider than what the token was checked with
+            return bool(a and a["name"] == who["agent"]["name"] and (ids is None or swarm_bus.norm_name(task.get("owner")) in ids))
         return who["role"] == "bot" and (task.get("owner") or "").lower() == who["bot"].lower()
 
     def get_task(self, who, task_id):
@@ -2051,6 +2063,10 @@ class Backend:
                 # A new chief: every agent tied to this id becomes a manager, so tokens handed out before (a worker may
                 # hold one for a pinned agent) stop working. The admin fetches fresh ones.
                 revoked = self.bus.agents_for_bot(bot_id)
+                tmux = self.bus.worker_backed(revoked)
+                if tmux:
+                    raise ApiError(409, f"agents {', '.join(tmux)} get their messages through a worker (wake tmux); a chief "
+                                        "bot's agent may not. Change their wake to webhook or poll first")
                 self.bus.revoke_new_managers(revoked)
             if not prior:
                 self.s.run("INSERT INTO bots(id, role, created_at, updated_at) VALUES(?,?,?,?)", bot_id, role or "project", t, t)
@@ -3157,7 +3173,9 @@ class Backend:
                                                       f"Last exit: {fresh['last_exit'] or 'unknown'}. Restart it with: "
                                                       f"swarmctl orchestrator restart {name}")
             ack = b.get("delivered_message_id")
-            if isinstance(ack, int) and not isinstance(ack, bool):
+            # A receipt counts only for this orchestrator's own queue, never another one's (a manager-level agent's included).
+            if isinstance(ack, int) and not isinstance(ack, bool) and \
+                    self.s.one("SELECT 1 FROM orchestrator_messages WHERE id = ? AND name = ?", ack, name):
                 try:
                     self.bus.on_orchestrator_delivered(ack)
                 except Exception as e:
@@ -3171,7 +3189,8 @@ class Backend:
                         self.orch_event(name, "message-delivered-busy", worker,
                                         f"message {ack} typed while the session was busy, after {waited}s (queued by Claude Code)")
             msg = None
-            if not r["deleted_at"] and r["desired"] == "running":
+            if not r["deleted_at"] and r["desired"] == "running" and not self.bus.orchestrator_protected(name):
+                # A manager-level agent's queue (older data, or a renamed alert agent) is never handed to the worker token.
                 msg = self.s.one("SELECT id, at, sender, text, release_count AS release FROM orchestrator_messages"
                                  " WHERE name = ? AND delivered_at IS NULL ORDER BY id LIMIT 1", name)
         return {"desired": "stopped" if r["deleted_at"] else r["desired"], "deleted": bool(r["deleted_at"]),
@@ -4152,6 +4171,15 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(body, dict):
                     raise ApiError(400, "body must be a JSON object")
             self.headers.peer = self.client_address[0]
+            if who and who["role"] == "agent":
+                # The token was checked before the body was read. Check it again and freeze the identities it acts as
+                # (name, aliases, bot id; the MCP caller's bot and role) in one write-locked snapshot, so a promotion or alias
+                # change that revoked the token in between can never lend it the new identity.
+                with self.api.s.tx():
+                    who = r["auth"](self.api, self.headers) if r["auth"] else self.api.who(self.headers.get("Authorization"))
+                    if who["role"] != "agent":
+                        raise ApiError(403, "this token cannot do that")
+                    self.api.agent_snapshot(who, mcp=r["fn"] is r_mcp)
             res = r["fn"](self.api, who, match.groups(), qs, body, self.headers)
             if isinstance(res, Reply):
                 return self._send(res.status, res.data)

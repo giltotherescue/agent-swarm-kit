@@ -254,6 +254,13 @@ Fix: the health check failed on a healthy 0.8.1 install.
   matrix now includes a worker-fetched agent token, and neither that token nor the worker token reaches any manager route
   or reads Chief-owned tasks over MCP. agent-control has per-worker tokens and a name-based manager list; the kit keeps
   its shared token, so it refuses more agents at retrieval and revokes on promotion instead.
+- **Manager-level agents never use worker delivery.** A Chief (by name, alias or `bot_id`), alert or human agent cannot be
+  registered with `wake tmux` (409, the whole change rolls back), and making a bot `chief` while one of its agents is on tmux
+  is refused. Older rows of that kind get no tmux copy of new messages and the worker heartbeat withholds their
+  orchestrator's queue. Agent registration now reads the existing row, upserts and decides revocation in one transaction.
+  Every agent-token request re-checks the token after reading the body and freezes its identities (name, aliases, bot id,
+  the MCP caller's bot and role) in one locked snapshot, so a token revoked mid-request never gains the new identity.
+  Upgrade: move Chief, alert and human agents off tmux and rotate their tokens (docs/mcp.md).
 - Public text: the per-project test-base note (0.8.x) no longer names a private project; history notes in tests name no
   reviewer or task ids.
 

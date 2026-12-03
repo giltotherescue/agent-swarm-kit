@@ -581,7 +581,7 @@ def handle(api, who, raw, headers):
         msg = json.loads(raw.decode("utf-8")) if raw else None
     except ValueError:   # UnicodeDecodeError is a ValueError too
         return 400, rpc_error(None, -32700, "parse error")
-    caller = Caller(api, who)
+    caller = who.get("caller") or Caller(api, who)  # built in the request's auth snapshot (Backend.agent_snapshot)
     if isinstance(msg, list):
         if not msg:
             return 400, rpc_error(None, -32600, "empty batch")
