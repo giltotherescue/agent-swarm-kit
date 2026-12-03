@@ -4,7 +4,11 @@ All notable changes to this kit. Versions follow semantic versioning (MAJOR.MINO
 MAJOR breaks something you set up, MINOR adds something, PATCH fixes something.
 See docs/updating-the-kit.md for how to update.
 
-## Unreleased: agent-control 2026-12-03 port (worker card, siblings, needs, wakes, MCP, guardrails, earned autonomy)
+## 0.9.0 (2026-12-03)
+
+Everything below shipped together. Upgrade the backend first (schema version 9), then re-run worker setup.
+
+### agent-control 2026-12-03 port (worker card, siblings, needs, wakes, MCP, guardrails, earned autonomy)
 
 Port of the generic engine work merged on agent-control `main` between 08e3d0e and b9aeae1 (2026-12-03), where the kit has
 a surface. New database tables and columns are added in place (schema version 9). **Upgrade the backend before the
@@ -87,7 +91,7 @@ Skipped, and why:
   dedupes by note id and has no recipient label.
 - **Dashboard, review app (PWA), push notifications, audits library, Now page**: the kit has no dashboard.
 
-## Unreleased: agent-control 2026-12-02 port (health guard, problem reasons, work log, review search, /huh)
+### agent-control 2026-12-02 port (health guard, problem reasons, work log, review search, /huh)
 
 Port of the agent-control changes merged on 2026-12-02 (main at 08e3d0e), where the kit has a matching surface.
 
@@ -134,13 +138,13 @@ Skipped (no kit surface; the kit has `swarmctl`, the review queue and the backen
 - Dashboard cleanup and instant wakes: not merged in agent-control at port time (branches still open on 2026-12-02); port
   them in a later pass once they land.
 
-## Unreleased: say who can use a with-secrets key
+### Say who can use a with-secrets key
 
 - The setup guide, which-tool-when and the Chief of Staff template now say, where they recommend `with-secrets`, that
   every task on a worker can use every key that worker can decrypt, and recommend only keys safe to share with every
   task there (read-only or spending-capped). Docs only; no access changes (docs/secrets.md already had the limit).
 
-## Unreleased: agent-control Review push naming reviewed, nothing to port
+### agent-control Review push naming reviewed, nothing to port
 
 No code changes. agent-control's push naming change (`src/push.js` `pushNames`/`knownProjectName`, `src/push-copy.js`
 "<Project> · <Tag>" titles, batch and digest naming, `display_title_auto` 0/2) changes Web Push lock-screen copy. The kit
@@ -148,13 +152,13 @@ has no Web Push: no subscriptions, VAPID keys, push sweep, batches, digests or l
 `display_title_auto` column. It tells bots about work through webhooks and the Agent Bus only, never a person's device.
 Building a push layer would be a new product, so this port is skipped.
 
-## Unreleased: drop Executor from the setup guides
+### Drop Executor from the setup guides
 
 - Executor is no longer suggested anywhere in the kit (README, setup guide, which-tool-when, optional services, the
   Chief of Staff template and the which-tool-when diagram). A worker task that needs one of your tools gets an API key
   through an encrypted bundle and `with-secrets` (docs/secrets.md).
 
-## Unreleased: keep publisher credentials out of the task environment
+### Keep publisher credentials out of the task environment
 
 - The kit's equivalent of `run-task` is `agent-exec run`. It now gives each launch a fresh, private `GH_CONFIG_DIR` outside
   the checkout, drops GitHub token variables (including from `agent.env`), and clears the github.com credential helper.
@@ -178,7 +182,7 @@ Building a push layer would be a new product, so this port is skipped.
   silently replaced the count with 1, so a leftover file used to keep working. Fix the count or remove the lines before
   restarting the worker.
 
-## Unreleased: reviewer treats the author's summary as a claim; path-based high-risk floor not ported
+### Reviewer treats the author's summary as a claim; path-based high-risk floor not ported
 
 Port of the agent-control change (path-based `pr_high_risk` plus claim-not-evidence reviewer wording).
 
@@ -189,7 +193,7 @@ Port of the agent-control change (path-based `pr_high_risk` plus claim-not-evide
   review tiering, so there is nothing to attach them to. Building one would add a second control plane.
 - Written against the brief, not the agent-control PR; compare names once that PR is open. Test: `tests/test_review_prompt.py`.
 
-## Unreleased: cards say who asked, why, and what they serve
+### Cards say who asked, why, and what they serve
 
 Port of the agent-control change (contract: `requester`, `original_ask`, `serves`). The kit has no Review dashboard, `gil-item`,
 `run-task` or `report_util.py`; its card-filing paths are `swarmctl waiting add` (`POST /waiting`) and the review queue
@@ -208,7 +212,7 @@ Port of the agent-control change (contract: `requester`, `original_ask`, `serves
   and `serves` on new standalone cards. Setup does not update saved routines. See [Pulling an update](docs/updating-the-kit.md#pulling-an-update).
 - Existing databases gain the columns in place. Tests: `tests/test_card_fields.py`.
 
-## Unreleased: agent-control PRs 248, 259 and 274 reviewed, nothing to port
+### agent-control PRs 248, 259 and 274 reviewed, nothing to port
 
 No code changes. The kit has no equivalent surface for any of the three:
 

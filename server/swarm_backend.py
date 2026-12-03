@@ -64,7 +64,7 @@ import swarm_siblings
 import swarm_safety
 import swarm_autonomy
 
-VERSION = "0.8.2"
+VERSION = "0.9.0"
 MAX_FILE = 25 * 1024 * 1024
 MAX_BUNDLE = int(os.environ.get("SWARM_MAX_BUNDLE_MB", "100")) * 1024 * 1024
 MAX_TASK_BODY = 48 * 1024 * 1024
