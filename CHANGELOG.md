@@ -4,6 +4,21 @@ All notable changes to this kit. Versions follow semantic versioning (MAJOR.MINO
 MAJOR breaks something you set up, MINOR adds something, PATCH fixes something.
 See docs/updating-the-kit.md for how to update.
 
+## Unreleased
+
+### Diagram accuracy fixes (PR 64 review follow-ups)
+
+- **Review loop**: the picture, both alt texts and the README no longer say a decision always arrives at once over the
+  bus and resumes the task. A webhook bot is woken at once, a poll-only bot reads it at its next check-in, and any bot can
+  read its answered list; deciding a card does not restart a task by itself, the bot answers the waiting task. The
+  "Where decisions land" pictures had the same claim and are corrected too.
+- **Trust levels**: spending, public sends and direction "move **up** only when you set them" (a reject or undo can still
+  lower a level you raised), in the picture, its alt texts and the README.
+- **Guardrails**: the picture no longer says one switch stops everything. The kill switch pauses new claims and refuses
+  pushes and `outbound check` (even under the cap); running tasks keep working, and a call that skips the check is not
+  stopped by it. README and alt texts say the same.
+- `tests/test_diagram_claims.py` checks the diagram source, alt texts and README for these claims.
+
 ## 0.9.0 (2026-12-03)
 
 Everything below shipped together. Upgrade the backend first (schema version 9), then re-run worker setup.
