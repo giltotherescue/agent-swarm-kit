@@ -59,6 +59,7 @@ import swarm_bus
 import swarm_gitlink
 import swarm_health
 import swarm_review
+import swarm_safety
 
 VERSION = "0.8.2"
 MAX_FILE = 25 * 1024 * 1024
@@ -191,6 +192,21 @@ CREATE TABLE IF NOT EXISTS review_items(
   revision INTEGER NOT NULL DEFAULT 1, previous_item_id TEXT, close_reason TEXT,
   decision TEXT, decided_at INTEGER, delivery TEXT, bus_message_id INTEGER, delivery_error TEXT, acked_at INTEGER,
   created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+-- Safety limits (docs/safety.md, server/swarm_safety.py): one row per declared outbound action per task (rid = fingerprint of
+-- the declaration), the kill switch ('*' or a project) and the append-only ledger.
+CREATE TABLE IF NOT EXISTS safety_requests(
+  id TEXT PRIMARY KEY, task_id TEXT NOT NULL, rid TEXT NOT NULL, project TEXT, owner TEXT, kind TEXT NOT NULL,
+  count INTEGER NOT NULL, what TEXT NOT NULL, tier TEXT, cap INTEGER, used INTEGER,
+  state TEXT NOT NULL CHECK (state IN ('allowed','held','released','denied')),
+  card_id TEXT, card_hash TEXT, reason TEXT, told_at INTEGER, created_at INTEGER NOT NULL, decided_at INTEGER,
+  UNIQUE (task_id, rid));
+CREATE TABLE IF NOT EXISTS safety_stops(scope TEXT PRIMARY KEY, reason TEXT, set_by TEXT, set_at INTEGER);
+CREATE TABLE IF NOT EXISTS safety_events(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, project TEXT, task_id TEXT, kind TEXT NOT NULL, detail TEXT);
+CREATE TRIGGER IF NOT EXISTS safety_events_no_update BEFORE UPDATE ON safety_events
+  BEGIN SELECT RAISE(ABORT, 'safety_events is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS safety_events_no_delete BEFORE DELETE ON safety_events
+  BEGIN SELECT RAISE(ABORT, 'safety_events is append-only'); END;
 """
 
 # Columns added after 0.1.0. Added in place on an existing database.
@@ -211,7 +227,9 @@ MIGRATE_COLUMNS = {
     "items": [("requester", "TEXT"), ("original_ask", "TEXT"), ("serves", "TEXT")],
     "review_items": [("requester", "TEXT"), ("original_ask", "TEXT"), ("serves", "TEXT")],
     "bots": [("notify_auth_fp", "TEXT"), ("notify_version", "INTEGER DEFAULT 0")],
-    "projects": [("bots", "TEXT"), ("repos", "TEXT"), ("allow_push_main", "INTEGER DEFAULT 0"), ("log_git", "INTEGER DEFAULT 0")],
+    "projects": [("bots", "TEXT"), ("repos", "TEXT"), ("allow_push_main", "INTEGER DEFAULT 0"), ("log_git", "INTEGER DEFAULT 0"),
+                 # safety limits (docs/safety.md): client or own (NULL = client), and per-kind cap overrides (JSON)
+                 ("tier", "TEXT"), ("safety_caps", "TEXT")],
     "log_entries": [("ref", "TEXT"), ("status", "TEXT"), ("version", "INTEGER"), ("author", "TEXT"), ("source", "TEXT"),
                     ("answer", "TEXT"), ("before_text", "TEXT"), ("after_text", "TEXT"), ("expires_at", "INTEGER"),
                     ("about", "INTEGER")],
@@ -261,6 +279,8 @@ CREATE INDEX IF NOT EXISTS bus_attempts_started ON bus_attempts(started_at);
 CREATE INDEX IF NOT EXISTS bus_messages_held ON bus_messages(recipient, held, state);
 CREATE UNIQUE INDEX IF NOT EXISTS review_items_live ON review_items(project, lower(bot), key) WHERE status IN ('open','changes_requested');
 CREATE INDEX IF NOT EXISTS review_items_bot ON review_items(lower(bot), updated_at);
+CREATE INDEX IF NOT EXISTS safety_requests_state ON safety_requests(state, created_at);
+CREATE INDEX IF NOT EXISTS safety_events_project ON safety_events(project, id);
 """
 
 # Bumped when the schema changes. 3 = project log (0.3.0). 4 = typed log records, rules, chains (0.3.0).
@@ -640,6 +660,7 @@ class Backend:
         self.bus = swarm_bus.Bus(self, {"valid_notify_url": valid_notify_url, "post_json": post_json, "fingerprint": fingerprint,
                                         "VERSION": VERSION})
         self.review = swarm_review.Review(self)
+        self.safety = swarm_safety.Safety(self)
 
     # ---------- auth ----------
     def who(self, header):
@@ -912,6 +933,7 @@ class Backend:
         p = dict(p)
         p["bots"] = json.loads(p.get("bots") or "[]")
         p["repos"] = json.loads(p.get("repos") or "[]")
+        p["safety_caps"] = json.loads(p["safety_caps"]) if p.get("safety_caps") else None
         return p
 
     def project(self, name):
@@ -1380,6 +1402,7 @@ class Backend:
                         " OR max(CASE WHEN t.attempts = 0 THEN t.created_at ELSE t.updated_at END, t.not_before) <= ?"
                         " OR (? = 0 AND t.project NOT IN (SELECT value FROM json_each(?))))")
                 args.extend([worker, gate["queued_before"], gate["primary_all"], gate["primary_list"]])
+            sql += swarm_safety.CLAIM_FILTER  # the safety kill switch pauses new work in its scope
             if projects is not None:
                 sql += " AND t.project IN (" + ",".join("?" for project in projects) + ")"
                 args.extend(projects)
@@ -1448,6 +1471,15 @@ class Backend:
         return {"cancel": False, "messages": msgs, "claim_id": who["claim"],
                 **({"progress_ack": progress_ack} if progress_ack else {})}
 
+    def outbound(self, who, task_id, b):
+        """An `outbound check` the runner relays for its live claim. The claim check and the gate share one transaction."""
+        with self.s.tx():
+            t = self.own_task(who, task_id, b.get("claim_id"))
+            try:
+                return self.safety.gate(t, b)
+            except swarm_safety.SafetyError as e:
+                raise ApiError(e.status, e.message)
+
     def progress_last_id(self, task_id):
         """The id of the newest task-update note stored for this task, or None: a new claim resumes the spool after it."""
         e = self.s.one("SELECT meta FROM events WHERE task_id = ? AND type = 'progress' AND actor = 'agent' ORDER BY id DESC LIMIT 1",
@@ -1497,7 +1529,13 @@ class Backend:
             allowed, reason = False, "push-main is no longer allowed for this project"
         elif t["push_main"] and not self.project_repo(proj, t["repo"]):
             allowed, reason = False, "this repo is no longer listed on the project"
-        return {"allowed": allowed, "reason": reason, "repo": t["repo"], "branch": t["branch"], "push": bool(t["push"]),
+        stopped = False
+        if allowed:
+            # The kill switch, read live right before each push (docs/safety.md). The worker holds the work and waits.
+            refusal = self.safety.publish_refusal(t)
+            if refusal:
+                allowed, reason, stopped = False, refusal, True
+        return {"allowed": allowed, "stopped": stopped, "reason": reason, "repo": t["repo"], "branch": t["branch"], "push": bool(t["push"]),
                 "open_pr": bool(t["open_pr"]), "push_main": bool(t["push_main"]), "pr_number": t["pr_number"]}
 
     @staticmethod
@@ -1869,9 +1907,14 @@ class Backend:
             allow = 1 if b.get("allow_push", cur.get("allow_push")) else 0
             allow_main = 1 if b.get("allow_push_main", cur.get("allow_push_main")) else 0
             log_git = 1 if b.get("log_git", cur.get("log_git")) else 0
+            try:
+                tier, caps = swarm_safety.clean_settings(b, cur)
+            except swarm_safety.SafetyError as e:
+                raise ApiError(e.status, e.message)
             self.s.run("INSERT OR REPLACE INTO projects(name, default_repo, default_provider, default_model, allow_push, updated_at,"
-                       " bots, repos, allow_push_main, log_git) VALUES(?,?,?,?,?,?,?,?,?,?)", name, vals["default_repo"],
-                       vals["default_provider"], vals["default_model"], allow, now(), json.dumps(bots), json.dumps(repos), allow_main, log_git)
+                       " bots, repos, allow_push_main, log_git, tier, safety_caps) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", name,
+                       vals["default_repo"], vals["default_provider"], vals["default_model"], allow, now(), json.dumps(bots),
+                       json.dumps(repos), allow_main, log_git, tier, caps)
         return {"project": self.project(name)}
 
     def list_projects(self, who):
@@ -3315,7 +3358,7 @@ def r_projects(api, who, m, qs, body, h):
     return api.list_projects(who)
 
 
-@route("PUT", r"/projects/([^/]+)", ("admin", "chief"), "Set repo, extra repos, bound bots, provider, model, `allow_push`, `allow_push_main`")
+@route("PUT", r"/projects/([^/]+)", ("admin", "chief"), "Set repo, extra repos, bound bots, provider, model, `allow_push`, `allow_push_main`, safety `tier` and `safety_caps`")
 def r_put_project(api, who, m, qs, body, h):
     return api.put_project(who, m[0], body)
 
@@ -3622,6 +3665,40 @@ def r_review_ack(api, who, m, qs, body, h):
 @route("POST", r"/review/items/([^/]+)/close", REVIEW_FILERS, "Withdraw an open item (`reason`). Bot and bus agent: own only")
 def r_review_close(api, who, m, qs, body, h):
     return review_call(api.review.close, who, m[0], body)
+
+
+# ---- Safety limits (docs/safety.md) ----
+def safety_call(fn, *args):
+    try:
+        return fn(*args)
+    except swarm_safety.SafetyError as e:
+        raise ApiError(e.status, e.message)
+
+
+@route("POST", r"/tasks/([^/]+)/outbound", ("task",), "The runner relays one `outbound check` (`kind`, `count`, `what`, `rid`) for its live claim: "
+       "allowed, held (one review card for the human), denied or stopped")
+def r_outbound(api, who, m, qs, body, h):
+    return api.outbound(who, m[0], body)
+
+
+@route("GET", r"/safety", ("admin", "chief"), "Safety overview: kill switch rows, held requests, each project's tier and caps")
+def r_safety(api, who, m, qs, body, h):
+    return api.safety.overview(who)
+
+
+@route("PUT", r"/safety/stop", ("admin", "chief"), "Kill switch: `scope` (`*` or a project), `stopped` true or false, `reason`")
+def r_safety_stop(api, who, m, qs, body, h):
+    return safety_call(api.safety.set_stop, who, body)
+
+
+@route("GET", r"/safety/ledger", ("admin", "chief"), "The append-only safety ledger, newest first (`project`, `task_id`, `kind`, `after`, `limit`)")
+def r_safety_ledger(api, who, m, qs, body, h):
+    return api.safety.ledger(qs)
+
+
+@route("POST", r"/safety/selftest", ("admin", "chief"), "Trip each safety guard against temporary rows (rolled back); returns `ok` and each check")
+def r_safety_selftest(api, who, m, qs, body, h):
+    return api.safety.selftest()
 
 
 def permission_table():

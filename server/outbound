@@ -1,0 +1,136 @@
+#!/usr/bin/env python3
+"""outbound: ask before any send, live publish or bulk production data change (docs/safety.md).
+
+Usage (inside a task folder):
+  outbound check --kind send --count 120 --what "June update to the trial list"
+  outbound check --kind publish --count 1 --what "Publish the new pricing page on the live site"
+  outbound check --kind data --count 4000 --what "Backfill plan ids on production accounts"
+
+--kind: send = people reached (emails, posts, messages, DMs); publish = a live-site or production publish; data =
+production records changed. --count: how many. --what: one plain line saying what it does. Reading production needs no
+check. Approvals of review cards do not replace this check. Run it before doing the thing, once per distinct batch, and do
+exactly what you declared. Running the same command again (after a resume) reads the same request's answer.
+
+Answers (exit code):
+  allowed (0)   Within this project's cap, or the human released it. Go ahead, exactly as declared. A repeat of an
+                allowed check says "replay": if you already did it, do not do it again.
+  held (3)      Over the cap. One review card asks the human. Do not do it yet: end blocked with the question it prints;
+                when you are resumed, run the same command again.
+  denied (4)    The human said no, or the check was refused. Do not do it; say in REPORT.md what was not done.
+  stopped (4)   The kill switch is on. Do not do it; finish without it and say so in REPORT.md.
+  no answer (5) The worker sends the check with its next heartbeat (about 30 seconds). Do not do it yet; run it again.
+
+The check goes to .task-context/outbound-<task id>.jsonl; the worker relays it and writes the answer to the task's inbox.
+No key is ever handed to the task.
+"""
+import argparse
+import hashlib
+import json
+import os
+import re
+import secrets
+import sys
+import time
+
+TASK_ID_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,80}$")
+WAIT_SECONDS = 90
+EXIT = {"allowed": 0, "held": 3, "denied": 4, "stopped": 4}
+
+
+def fingerprint(kind, count, what):
+    """The same declared action always maps to the same request (server/swarm_safety.py computes the same value)."""
+    raw = "\x1f".join((kind, str(count), " ".join(what.split()).lower()))
+    return hashlib.sha256(raw.encode()).hexdigest()[:32]
+
+
+def context_dir(start=None):
+    """The nearest .task-context/ folder at or above the current folder, or None."""
+    d = os.path.abspath(start or os.getcwd())
+    while True:
+        c = os.path.join(d, ".task-context")
+        if os.path.isdir(c) and not os.path.islink(c):
+            return c
+        parent = os.path.dirname(d)
+        if parent == d:
+            return None
+        d = parent
+
+
+def answers_dir(ctx):
+    """The worker's answers live in the task's inbox, next to messages.md (which .task-context links to)."""
+    return os.path.join(os.path.dirname(os.path.realpath(os.path.join(ctx, "messages.md"))), "outbound")
+
+
+def read_answer(path, n):
+    try:
+        with open(path) as fh:
+            a = json.load(fh)
+    except (OSError, ValueError):
+        return None
+    return a if isinstance(a, dict) and a.get("n") == n else None
+
+
+def wait_seconds():
+    raw = os.environ.get("OUTBOUND_WAIT_SECONDS", "")
+    return int(raw) if raw.isdigit() and len(raw) <= 5 else WAIT_SECONDS
+
+
+def main(argv):
+    if not argv or argv[0] in ("-h", "--help"):
+        print(__doc__.strip())
+        return 0 if argv else 2
+    if argv[0] != "check":
+        print(__doc__.strip(), file=sys.stderr)
+        return 2
+    p = argparse.ArgumentParser(prog="outbound check", add_help=False)
+    p.add_argument("--kind", required=True, choices=("send", "publish", "data"))
+    p.add_argument("--count", required=True, type=int)
+    p.add_argument("--what", required=True)
+    try:
+        a = p.parse_args(argv[1:])
+    except SystemExit:
+        print(__doc__.strip(), file=sys.stderr)
+        return 2
+    what = " ".join(a.what.split())
+    if a.count < 1 or not what or not a.what.isprintable() or len(what) > 300:
+        print("outbound: --count must be at least 1 and --what one plain line (up to 300 characters) on what this does.",
+              file=sys.stderr)
+        return 2
+    task = os.environ.get("SWARM_TASK_ID", "")
+    if not TASK_ID_RE.match(task):
+        print("outbound: run this inside a swarm task (SWARM_TASK_ID is not set). Do not do it.", file=sys.stderr)
+        return 2
+    ctx = context_dir()
+    if not ctx:
+        print("outbound: run this inside a task folder (no .task-context/ found). Do not do it.", file=sys.stderr)
+        return 2
+    rid = fingerprint(a.kind, a.count, what)
+    n = secrets.token_hex(8)
+    entry = {"n": n, "rid": rid, "kind": a.kind, "count": a.count, "what": what, "at": int(time.time())}
+    try:
+        fd = os.open(os.path.join(ctx, f"outbound-{task}.jsonl"),
+                     os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        with os.fdopen(fd, "a") as fh:
+            fh.write(json.dumps(entry) + "\n")
+    except OSError as e:
+        print(f"outbound: not saved ({e.strerror}). Do not do it until a check passes.", file=sys.stderr)
+        return 1
+    path = os.path.join(answers_dir(ctx), rid + ".json")
+    end = time.time() + wait_seconds()
+    got = read_answer(path, n)
+    while got is None and time.time() < end:
+        time.sleep(2)
+        got = read_answer(path, n)
+    if got is None:
+        print("outbound: no answer yet (the worker sends it with its next heartbeat). Do not do it yet; run the same command again.")
+        return 5
+    decision = str(got.get("decision") or "unknown")
+    print(json.dumps({k: got.get(k) for k in ("decision", "kind", "count", "cap", "used", "tier", "card", "reason", "replay")
+                      if got.get(k) is not None}))
+    msg = "".join(c if c.isprintable() else " " for c in str(got.get("message") or ""))[:1000]
+    print(msg or "Do not do it.")
+    return EXIT.get(decision, 4)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

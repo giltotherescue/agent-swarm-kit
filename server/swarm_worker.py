@@ -75,6 +75,7 @@ Rules for this run (from the swarm worker):
 - If a command needs a shared key, run it as: with-secrets NAME -- command. Never copy the key anywhere.
 - At each real milestone, post one plain line to the task's work log: task-update progress "Built the page; testing next."
   (add --percent N only when you know it). No links or secrets. If task-update is not installed, skip it.
+- Before any send to people, live publish or bulk production data change, run outbound check --kind send|publish|data --count N --what "..." and go ahead only on "allowed" (outbound --help explains each answer).
 - {publish}
 - When you finish, write REPORT.md in this folder with these headings in this order:
   ## Summary (start with "Status: done", "partial" or "blocked")
@@ -587,6 +588,8 @@ class Runner(threading.Thread):
         self.progress_more = False  # the last read left more notes in the spool
         self.progress_truncated = False
         self.progress_warned = False
+        self.outbound_seen = set()  # `outbound check` requests already answered in this run (docs/safety.md)
+        self.started_at = time.time()
 
     # ---------- backend calls with the task token ----------
     def tapi(self, method, path, body=None, raw=None, headers=None, timeout=60):
@@ -663,6 +666,7 @@ class Runner(threading.Thread):
             self.progress_more = more
         with self.ack_lock:
             self.pending_ack = [i for i in self.pending_ack if i not in ack]
+        self.relay_outbound()
         new = [m for m in r.get("messages") or [] if m["id"] not in self.seen_msgs]
         if new:
             with open(os.path.join(self.inbox, "messages.md"), "a") as fh:
@@ -672,6 +676,46 @@ class Runner(threading.Thread):
                 self.seen_msgs.add(m["id"])
         with self.ack_lock:
             self.pending_ack += [m["id"] for m in r.get("messages") or []]
+
+    def relay_outbound(self):
+        """Send each new `outbound check` the agent wrote (docs/safety.md) with this claim, and write the answer into the
+        task's inbox, where the waiting CLI reads it. Runs inside beat(), under beat_lock. A request the agent wrote before
+        this run started is never sent: its CLI is gone, and a re-run reads the stored verdict by fingerprint."""
+        if not self.launched or self.task.get("command") or self.lost:
+            return
+        try:
+            r = self.agent("outbound", self.task["id"], self.workname, check=False, timeout=30)
+            lines = (json.loads(r.stdout or "{}") if r.returncode == 0 else {}).get("lines") or []
+        except (OSError, subprocess.SubprocessError, ValueError, AttributeError) as e:
+            log("outbound read", self.task["id"], str(e)[:200])
+            return
+        for d in lines:
+            if not isinstance(d, dict) or d.get("n") in self.outbound_seen or not re.fullmatch(r"[0-9a-f]{32}", str(d.get("rid"))):
+                continue
+            if not isinstance(d.get("at"), int) or d["at"] < self.started_at - 5:
+                continue
+            body = {"claim_id": self.claim_id, **{k: d.get(k) for k in ("kind", "count", "what", "rid")}}
+            try:
+                ans = self.tapi("POST", "/outbound", body, timeout=30)
+            except ClaimLost:
+                self.lost = True
+                self.stop_agent()
+                return
+            except urllib.error.HTTPError as e:
+                if e.code >= 500:
+                    log("outbound", self.task["id"], e)
+                    return
+                ans = {"decision": "error", "message": f"The backend refused this check (HTTP {e.code}). Do not do it."}
+            except Exception as e:  # unreachable for now: try again on the next heartbeat
+                log("outbound", self.task["id"], e)
+                return
+            if not isinstance(ans, dict):
+                ans = {"decision": "error", "message": "The backend gave no answer. Do not do it."}
+            out = os.path.join(self.inbox, "outbound")
+            if not os.path.isdir(out):
+                make_handoff_dir(out)
+            self.write_inbox(os.path.join("outbound", d["rid"] + ".json"), json.dumps(dict(ans, n=d.get("n"))))
+            self.outbound_seen.add(d.get("n"))
 
     def hb_loop(self):
         while not self.hb_stop.wait(HEARTBEAT_SECONDS):
@@ -1081,6 +1125,10 @@ class Runner(threading.Thread):
             if g.get("uncommitted"):
                 self.warnings.append(f"{g['uncommitted']} uncommitted change(s) in the folder were not published")
             pub = self.publish(bundle)
+            if pub.get("publish_held"):
+                # The safety kill switch is on: keep the work and wait; an answer after `swarmctl safety resume` pushes it.
+                return "waiting", dict(extra, question=f"Not pushed yet: {pub['publish_held']}. The work is saved. "
+                                                       "Answer 'continue' once the switch is off to push it.")
             extra.update({k: v for k, v in pub.items() if k != "publish_error"})
             if pub.get("publish_note") and report is not None:
                 # The owner reads the report: the publish outcome (no PR, terminal target, replacement) goes at its end.
@@ -1123,6 +1171,8 @@ class Runner(threading.Thread):
         if not t.get("repo") or not t.get("push") or t.get("report_only") or t.get("untrusted"):
             return {}
         chk = self.tapi("POST", "/publish-check", {"claim_id": self.claim_id})
+        if chk.get("stopped"):
+            return {"publish_held": chk.get("reason") or "the safety kill switch is on"}
         if not chk.get("allowed"):
             self.warnings.append(f"not published: {chk.get('reason')}")
             return {}
@@ -1152,6 +1202,8 @@ class Runner(threading.Thread):
                     ". Remove it, rotate it if it was real, and queue a follow-up."}
         self.check_claim()
         chk = self.tapi("POST", "/publish-check", {"claim_id": self.claim_id})
+        if chk.get("stopped"):
+            return {"publish_held": chk.get("reason") or "the safety kill switch is on"}
         if not chk.get("allowed"):
             self.warnings.append(f"not published: {chk.get('reason')}")
             return {}
