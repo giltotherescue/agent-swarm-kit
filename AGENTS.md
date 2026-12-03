@@ -24,3 +24,4 @@
 - Anything a claim adds beyond the task row (siblings, trust levels, rules) is best effort: wrap it so a read error leaves the field out and never fails the claim, because the task is already marked running.
 - Test fixtures, examples and code defaults use neutral names (`acme`, `shopbot`, `owner1`, `primary-worker`), never a real project, client or person; a kit default must not route by a private project name.
 - After merging ports that add routes, regenerate the route table with `python3 server/swarm_backend.py --permissions` into docs/backend.md (test_authz checks it) and bump `SCHEMA_VERSION` once, updating test_bus_schema.
+- A release bump changes `VERSION` and the `VERSION` constants in server/swarm_backend.py, swarm_worker.py, swarmctl and agent-exec together, and folds the CHANGELOG "Unreleased" sections under one `## X.Y.Z (date)` heading.
