@@ -19,3 +19,5 @@
 - Data a heartbeat carries once (progress notes) must be read and sent under `Runner.beat_lock`: the heartbeat thread and `collect()` both beat, and without the lock they send the same notes twice.
 - Compare GitHub owner/repo names without case (`Backend.project_repo` in server/swarm_backend.py) and store the project's spelling, so later exact matches agree.
 - Anything a task writes into its folder for the worker to relay (progress notes) must be named by task id, because follow-ups reuse the parent's folder, and must carry an id the backend dedupes on with the cursor restored from the backend at claim, because resumed claims start a new Runner. Flush every pending batch at the end of a run, not one.
+- When adding data to an existing heartbeat, negotiate support and require a matching acknowledgment before moving the delivery cursor. Test spool bounds with the largest serialized Unicode records, not ASCII, and escape all untrusted text at terminal output even if new input is validated.
+- Reject bad optional progress notes individually so stricter ingestion does not stop older workers from renewing their leases during a backend-first rollout.

@@ -585,6 +585,7 @@ class Runner(threading.Thread):
         last = self.task.get("progress_last_id")
         self.progress_after = last if isinstance(last, str) and re.fullmatch(r"[0-9a-f]{16}", last) else None
         self.progress_more = False  # the last read left more notes in the spool
+        self.progress_truncated = False
         self.progress_warned = False
 
     # ---------- backend calls with the task token ----------
@@ -592,8 +593,8 @@ class Runner(threading.Thread):
         return http(method, f"/tasks/{self.task['id']}{path}", self.tok, body, raw, timeout, headers)
 
     def progress_notes(self):
-        """New task-update notes from the task's own spool: (notes, id of the last note read, more waiting). Never raises."""
-        none = ([], self.progress_after, False)
+        """Read the next progress batch and report whether more is waiting or the scan was truncated."""
+        none = ([], self.progress_after, False, False)
         if not self.launched or self.task.get("command"):
             return none
         try:
@@ -606,7 +607,7 @@ class Runner(threading.Thread):
             data = json.loads(r.stdout or "{}") if r.returncode == 0 else {}
             notes = [{k: n[k] for k in ("id", "text", "percent") if k in n} for n in data.get("lines") or [] if isinstance(n, dict)]
             last = data.get("last")
-            return notes, last if isinstance(last, str) else self.progress_after, bool(data.get("more"))
+            return notes, last if isinstance(last, str) else self.progress_after, bool(data.get("more")), bool(data.get("truncated"))
         except (OSError, subprocess.SubprocessError, ValueError, RuntimeError) as e:
             log("progress read", self.task["id"], str(e)[:200])
             return none
@@ -618,11 +619,16 @@ class Runner(threading.Thread):
             before = self.progress_after
             self.progress_more = True
             self.beat()
-            if self.lost or not self.progress_more:
+            if self.lost:
                 return
-            if self.progress_after == before:  # the heartbeat failed: the cursor did not move
+            if not self.progress_more:
                 break
-        self.warnings.append("some progress notes were not delivered before the run ended; they stay in the task folder")
+            if self.progress_after == before:
+                break
+        if self.progress_more:
+            self.warnings.append("some progress notes were not delivered before the run ended; they stay in the task folder")
+        if self.progress_truncated:
+            self.warnings.append("the progress spool read was truncated; some notes could not be read from the task folder")
 
     def beat(self):
         # One heartbeat at a time: the heartbeat thread and collect() both beat, and each sends the notes it read.
@@ -632,9 +638,9 @@ class Runner(threading.Thread):
     def _beat(self):
         with self.ack_lock:
             ack = list(self.pending_ack)
-        notes, last, more = self.progress_notes()
+        notes, last, more, self.progress_truncated = self.progress_notes()
         body = {"claim_id": self.claim_id, "ack": ack}
-        if notes:
+        if notes and self.task.get("progress_protocol") == 1:
             body["notes"] = notes
         try:
             r = self.tapi("POST", "/heartbeat", body)
@@ -647,7 +653,13 @@ class Runner(threading.Thread):
         except Exception as e:
             log("heartbeat", self.task["id"], e)
             return
-        self.progress_after, self.progress_more = last, more
+        if notes:
+            if "notes" in body and last and r.get("progress_ack") == last:
+                self.progress_after, self.progress_more = last, more
+            else:
+                self.progress_more = True
+        else:
+            self.progress_more = more
         with self.ack_lock:
             self.pending_ack = [i for i in self.pending_ack if i not in ack]
         new = [m for m in r.get("messages") or [] if m["id"] not in self.seen_msgs]

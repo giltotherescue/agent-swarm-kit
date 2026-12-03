@@ -1397,6 +1397,7 @@ class Backend:
             self.event(t["id"], "state", worker, "running", {"attempt": attempts, "claim_id": claim_id})
             t = self.s.one("SELECT * FROM tasks WHERE id = ?", t["id"])
         out = {k: v for k, v in t.items() if k != "prompt_hash"}
+        out["progress_protocol"] = 1
         out["progress_last_id"] = self.progress_last_id(t["id"])
         out["task_token"] = tok
         out["attachments"] = [r["name"] for r in self.s.q("SELECT name FROM files WHERE task_id = ? AND kind = 'attachment'", t["id"])]
@@ -1431,7 +1432,9 @@ class Backend:
                 self.event(task_id, "progress", t["lease_worker"] or "worker", clean_text(b["note"], 2000, "note"))
             # A note the backend already has (same id: a resumed claim, a repeated heartbeat) is dropped first, so repeats
             # never use up the cap. A work log, not a transcript: past PROGRESS_CAP notes per task the rest are dropped.
-            notes = [(text, meta) for text, meta in self.progress_notes(b.get("notes"))
+            batch = self.progress_notes(b.get("notes"))
+            progress_ack = batch[-1][1].get("id") if batch else None
+            notes = [(text, meta) for text, meta in batch
                      if not meta.get("id") or not self.s.one(
                          "SELECT 1 FROM events WHERE task_id = ? AND type = 'progress' AND actor = 'agent' AND meta LIKE ?",
                          task_id, f'%"id": "{meta["id"]}"%')]
@@ -1442,7 +1445,8 @@ class Backend:
                     self.event(task_id, "progress", "agent", text, meta)
             if t["lease_worker"]:
                 self.seen(t["lease_worker"])
-        return {"cancel": False, "messages": msgs, "claim_id": who["claim"]}
+        return {"cancel": False, "messages": msgs, "claim_id": who["claim"],
+                **({"progress_ack": progress_ack} if progress_ack else {})}
 
     def progress_last_id(self, task_id):
         """The id of the newest task-update note stored for this task, or None: a new claim resumes the spool after it."""
@@ -1463,7 +1467,10 @@ class Backend:
             raise ApiError(400, "notes must be a list of at most 10 {text, percent} objects")
         out = []
         for n in notes:
-            text = " ".join(str(clean_text(n.get("text"), 2000, "notes.text") or "").split())[:280]
+            raw_text = n.get("text")
+            if isinstance(raw_text, str) and raw_text and not raw_text.isprintable():
+                continue
+            text = " ".join(str(clean_text(raw_text, 2000, "notes.text") or "").split())[:280]
             if not text:
                 continue
             if self.secret_hit(text) or swarm_gitlink.redact(text, []) != text:

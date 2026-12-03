@@ -367,7 +367,8 @@ def read_tail(path, limit):
         os.close(fd)
 
 
-PROGRESS_MAX_BYTES = 1024 * 1024   # task-update notes are at most ~400 bytes each; the backend keeps 500 per task
+PROGRESS_MAX_RECORD = 4096
+PROGRESS_MAX_BYTES = 4 * 1024 * 1024
 PROGRESS_BATCH = 10                # the backend takes at most 10 notes per heartbeat
 NOTE_ID_RE = re.compile(r"^[0-9a-f]{16}$")
 
@@ -382,7 +383,7 @@ def cmd_progress(p, task, name, after_id):
     """Print the task's progress notes after the note `after_id` (at most 10) as JSON, for the runner's heartbeat:
     {"lines": [{"id": "...", "text": "...", "percent": 60}], "last": "<id of the last line read>", "more": false}.
     No after_id, or one that is not in the file (a fresh folder after a move), starts at the top; the backend drops notes
-    it already has. Lines without a note id and unreadable lines are skipped, never fatal."""
+    it already has. Invalid records are skipped. A scan limit, oversized record or incomplete tail sets `truncated`."""
     path = os.path.join(p.wd(name), progress_file(task))
     empty = {"lines": [], "last": after_id, "more": False}
     try:
@@ -390,34 +391,56 @@ def cmd_progress(p, task, name, after_id):
     except OSError:
         print(json.dumps(empty))
         return
-    try:
-        st = os.fstat(fd)
-        data = os.read(fd, PROGRESS_MAX_BYTES) if stat.S_ISREG(st.st_mode) else b""
-    finally:
+    st = os.fstat(fd)
+    if not stat.S_ISREG(st.st_mode):
         os.close(fd)
-    notes = []
-    for raw in data.split(b"\n"):
-        try:
-            e = json.loads(raw.decode("utf-8")) if raw.strip() else None
-        except ValueError:
-            continue
-        if not isinstance(e, dict) or not isinstance(e.get("id"), str) or not NOTE_ID_RE.match(e["id"]):
-            continue
-        notes.append(e)
-    ids = [e["id"] for e in notes]
-    if after_id in ids:
-        notes = notes[ids.index(after_id) + 1:]
-    out, last = [], after_id
-    for e in notes[:PROGRESS_BATCH]:
-        last = e["id"]
-        if not isinstance(e.get("text"), str) or not e["text"].strip():
-            continue
-        line = {"id": e["id"], "text": " ".join(e["text"].split())[:280]}
-        pct = e.get("percent")
-        if isinstance(pct, int) and not isinstance(pct, bool) and 0 <= pct <= 100:
-            line["percent"] = pct
-        out.append(line)
-    print(json.dumps({"lines": out, "last": last, "more": len(notes) > PROGRESS_BATCH}))
+        print(json.dumps(empty))
+        return
+    notes, found, truncated, discard = [], after_id is None, False, False
+    with os.fdopen(fd, "rb") as spool:
+        size = st.st_size
+        remaining = min(size, PROGRESS_MAX_BYTES)
+        while remaining:
+            raw = spool.readline(min(remaining, PROGRESS_MAX_RECORD))
+            if not raw:
+                truncated = True
+                break
+            remaining -= len(raw)
+            if not raw.endswith(b"\n"):
+                truncated = discard = True
+                continue
+            if discard:
+                discard = False
+                continue
+            try:
+                entry = json.loads(raw.decode("utf-8"))
+            except (ValueError, RecursionError):
+                continue
+            if not isinstance(entry, dict):
+                continue
+            note_id = entry.get("id")
+            if not isinstance(note_id, str) or not NOTE_ID_RE.fullmatch(note_id):
+                continue
+            if not found and note_id == after_id:
+                notes, found = [], True
+                continue
+            text = entry.get("text")
+            if len(notes) > PROGRESS_BATCH or not isinstance(text, str) or not text.isprintable() or not text.strip():
+                continue
+            line = {"id": note_id, "text": " ".join(text.split())[:280]}
+            pct = entry.get("percent")
+            if isinstance(pct, int) and not isinstance(pct, bool) and 0 <= pct <= 100:
+                line["percent"] = pct
+            notes.append(line)
+            if found and len(notes) > PROGRESS_BATCH:
+                break
+        else:
+            truncated = truncated or size > PROGRESS_MAX_BYTES
+    out = notes[:PROGRESS_BATCH]
+    result = {"lines": out, "last": out[-1]["id"] if out else after_id, "more": len(notes) > PROGRESS_BATCH}
+    if truncated:
+        result["truncated"] = True
+    print(json.dumps(result))
 
 
 def cmd_collect(p, task, name):

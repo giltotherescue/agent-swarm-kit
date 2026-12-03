@@ -338,17 +338,21 @@ def work_log_header(task, now_ts=None):
     return "  ".join(parts)
 
 
+def work_log_printable(text):
+    return "".join(char if char.isprintable() else repr(char)[1:-1] for char in text)
+
+
 def cmd_worklog(a):
     r = call("GET", f"/tasks/{urllib.parse.quote(a.id, safe='')}")
     t = r.get("task") or r
     lines = work_log_lines(t)
     if a.json:
         return show({"task_id": t["id"], "state": t.get("state"), "lines": [{"at": at, "text": x} for at, x in lines]})
-    print(work_log_header(t))
+    print(work_log_printable(work_log_header(t)))
     for at, x in lines[-a.limit:] if a.limit else lines:
-        print(f"  {time.strftime('%m-%d %H:%M', time.gmtime(at))}  {x}")
+        print(work_log_printable(f"  {time.strftime('%m-%d %H:%M', time.gmtime(at))}  {x}"))
     if t.get("state") == "waiting" and t.get("question"):
-        print("  Waiting for an answer: " + " ".join(t["question"].split())[:400])
+        print(work_log_printable("  Waiting for an answer: " + " ".join(t["question"].split())[:400]))
 
 
 def cmd_waiting(a):

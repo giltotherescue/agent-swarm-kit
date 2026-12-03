@@ -50,7 +50,11 @@ def main(argv):
             print("task-update: --percent takes a whole number from 0 to 100.", file=sys.stderr)
             return 2
         rest = rest[2:]
-    text = " ".join(" ".join(rest).split())
+    raw_text = " ".join(rest)
+    if raw_text and not raw_text.isprintable():
+        print("task-update: not sent. Use printable text on one line.", file=sys.stderr)
+        return 2
+    text = " ".join(raw_text.split())
     if not text:
         print(__doc__.strip(), file=sys.stderr)
         return 2

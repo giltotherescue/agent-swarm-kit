@@ -26,8 +26,9 @@ Port of the agent-control changes merged on 2026-12-02 (main at 08e3d0e), where 
   per task, one line of 280 characters, secrets replaced), flushes every waiting note when the run ends, and resumes after
   `progress_last_id` (new claim field) on a later claim; the backend drops note ids it already has, stored as `progress` events from `agent`.
   `swarmctl worklog TASK_ID` prints the plain story. The worker prompt mentions the helper. Not ported: the dashboard panel
-  and its polling. Re-run the worker setup to install `task-update` (`/usr/local/bin`, or `~/.local/bin` on a Mac); an older
-  backend ignores the new heartbeat field.
+  and its polling. **Upgrade the backend before rolling out workers** (see docs/updating-the-kit.md). Re-run worker setup to
+  install `task-update` (`/usr/local/bin`, or `~/.local/bin` on a Mac). Workers require an explicit batch acknowledgment;
+  spool truncation is reported, and work-log terminal output escapes controls even in old notes.
 - **Verdict recovery after an unclean exit** (agent-control `review_finished_done`): a review task that wrote `done` and a
   fresh REPORT.md is read as finished, with a warning, when the CLI then exits non-zero (a Codex stream without
   `turn.completed`); its path:line format check still runs. Code tasks still fail (`agent_error`). Not ported: verdict

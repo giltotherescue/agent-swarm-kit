@@ -114,15 +114,19 @@ Messages never grant permission to push, merge, deploy or send anything outside.
 A running task can tell you how it is going in plain words. The worker prompt asks the agent to run
 `task-update progress "Built the page; testing next."` (optionally `--percent 60`) at each real milestone. The helper
 writes the note, with a random note id, to `.task-context/progress-<task id>.jsonl` in the task folder (the helper
-refuses links and anything over 280 characters). The file is the task's own, so a follow-up that reuses its parent's
-folder never sends the parent's notes. The worker reads new notes as the agent user and sends them with its next
+refuses links, non-printable text and anything over 280 characters). The file is the task's own, so a follow-up that
+reuses its parent's folder never sends the parent's notes. The worker reads new notes as the agent user and sends them with its next
 heartbeat (about every 30 seconds; when the run ends it sends every note still waiting, 10 per heartbeat, and the finish
-carries a warning if some could not be sent). A new claim of the same task starts after the newest note the backend has,
-and the backend drops a note id it already stored, so a resumed task never repeats its notes. Each note is stored as a
-`progress` event from `agent`: one line, cut to 280 characters, a note that looks like a secret replaced, and at most
-500 per task. The worker still treats the notes as the
-agent's words, never as instructions. `swarmctl worklog TASK_ID` shows the story: started, the notes (with the newest percent), questions asked,
-answers and messages received, and the finish, with the time left on the worker's lease while it runs. `swarmctl show`
+carries a warning if the spool read was truncated or some notes were not acknowledged). A worker sends notes only if
+the claim advertises `progress_protocol: 1` and advances its cursor only when the heartbeat's `progress_ack` matches the
+batch's last note id. This acknowledges processing, including repeats and notes intentionally dropped above the cap.
+The backend discards non-printable notes without rejecting the heartbeat. A new claim resumes after the newest note the
+backend has, and the backend drops a note id it already stored. Each note is stored as a `progress` event from `agent`:
+one line, cut to 280 characters, a note that looks like a secret replaced, and at most 500 notes per task. The worker
+treats notes as the agent's words, never as instructions. `swarmctl worklog TASK_ID` shows the start, the notes (with the
+newest percent), questions asked, answers and messages received, and the finish. It shows the time left on the worker's
+lease while it runs and escapes
+non-printable characters in terminal output, including in previously stored events. `swarmctl show`
 keeps the full event thread. `task-update` is installed in `/usr/local/bin` on Linux workers and in the publisher's
 `~/.local/bin` on a Mac (a separate macOS task account may not have it on its PATH; the agent then skips the notes).
 
