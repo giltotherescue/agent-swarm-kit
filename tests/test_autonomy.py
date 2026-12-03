@@ -134,6 +134,39 @@ class AutonomyCase(unittest.TestCase):
         self.assertEqual((d["applied"], d["not_applied"]), ([], ["copy"]))
         self.assertEqual(self.kinds()["copy"]["level"], "ask")
 
+    def test_edited_freedom_approval_records_the_edit_without_raising_the_level(self):
+        self.approve_copy(6)
+        _, proposal = self.nightly(proposals=[{"kind": "copy"}])
+        card = self.b.req("GET", f"/review/items/{proposal['card']}")["item"]
+        edit = "Keep the copy level at Ask."
+        before = self.kinds()["copy"]
+        decision = self.decide(card, edited_text=edit)["item"]["decision"]
+        self.assertEqual((decision["edited_text"], decision["applied"], decision["not_applied"]), (edit, [], ["copy"]))
+        self.assertEqual(self.kinds()["copy"], before)
+        self.decide(card, expect=409)
+        _, revised = self.nightly(proposals=[{"kind": "copy", "evidence": "Revised proposal."}])
+        self.assertNotEqual(revised["card"], card["id"])
+        self.assertEqual(self.kinds()["copy"]["level"], "ask")
+
+    def test_fresh_evidence_can_replace_a_freedom_card_after_requested_changes(self):
+        self.approve_copy(6)
+        _, proposal = self.nightly(proposals=[{"kind": "copy"}])
+        card = self.b.req("GET", f"/review/items/{proposal['card']}")["item"]
+        self.decide(card, action="changes", note="Gather fresh evidence first.")
+        _, too_soon = self.nightly(proposals=[{"kind": "copy"}])
+        self.assertIsNone(too_soon["card"])
+
+        self.approve_copy(6)
+        _, replacement = self.nightly(proposals=[{"kind": "copy", "evidence": "Six more clean approvals."}])
+        self.assertNotEqual(replacement["card"], card["id"])
+        self.assertEqual(self.b.req("GET", f"/review/items/{card['id']}")["item"]["status"], "changes_requested")
+        _, repeat = self.nightly(proposals=[{"kind": "copy"}])
+        self.assertEqual(repeat["card"], replacement["card"])
+        revised = self.b.req("GET", f"/review/items/{replacement['card']}")["item"]
+        self.assertIn("Six more clean approvals.", revised["body"])
+        self.assertEqual(self.decide(revised)["item"]["decision"]["applied"], ["copy"])
+        self.assertEqual(self.kinds()["copy"]["level"], "tell")
+
     def test_nightly_watermark_stale_and_privacy(self):
         it = self.file(kind="copy")["item"]
         self.decide(it, action="changes", note="Please never call our customers users in any of the copy")

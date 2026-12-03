@@ -73,12 +73,13 @@ class SafetyBackendTest(unittest.TestCase):
         c = self.claim()
         a = self.check(c)
         self.assertEqual((a["decision"], a["tier"], a["cap"], a["used"]), ("allowed", "client", 1, 0))
-        self.assertEqual(a["rid"], swarm_safety.fingerprint("send", 1, "email the one   trial user"))
+        self.assertEqual(a["rid"], swarm_safety.fingerprint("send", 1, "Email the one   trial user"))
         again = self.check(c, what="  Email the one trial user ")
         self.assertEqual((again["decision"], again["request"], again.get("replay")), ("allowed", a["request"], True))
         self.check(c, kind="destroy", expect=400)
         self.check(c, count=0, expect=400)
         self.check(c, what="two\nlines", expect=400)
+        self.check(c, what="x" * 301, expect=400)
         self.check(c, rid="0" * 32, expect=400)
 
     def test_over_the_cap_holds_with_one_card_and_only_the_humans_approve_releases(self):
@@ -127,6 +128,33 @@ class SafetyBackendTest(unittest.TestCase):
                 self.decide(item, action, tok=tok, **extra)
                 ans = self.check(c, count=3, what=f"Post to three groups, batch {i}")
                 self.assertEqual(ans["decision"], "denied", ans)
+
+    def test_approval_cannot_be_replayed_for_a_differently_cased_target(self):
+        self.queue()
+        claim = self.claim()
+        for legacy, target in ((False, "Acme"), (True, "Example")):
+            with self.subTest(legacy=legacy):
+                what = f"Archive sample group {target}"
+                held = self.check(claim, kind="publish", what=what)
+                self.assertEqual(held["decision"], "held")
+                if legacy:
+                    self.b.api.s.run("UPDATE safety_requests SET rid = ? WHERE id = ?",
+                                     swarm_safety.legacy_fingerprint("publish", 1, what), held["request"])
+                self.decide(self.card(held))
+                exact = self.check(claim, kind="publish", what=what)
+                self.assertEqual((exact["decision"], exact["request"], exact["rid"]),
+                                 ("allowed", held["request"], held["rid"]))
+                different = self.check(claim, kind="publish", what=f"Archive sample group {target.lower()}")
+                self.assertEqual(different["decision"], "held")
+                self.assertNotEqual(different["request"], exact["request"])
+
+    def test_stored_verdict_must_match_the_declaration(self):
+        self.queue()
+        claim = self.claim()
+        allowed = self.check(claim)
+        self.assertEqual(allowed["decision"], "allowed")
+        self.b.api.s.run("UPDATE safety_requests SET what = ? WHERE id = ?", "A different declaration", allowed["request"])
+        self.check(claim, expect=409)
 
     def test_a_resumed_task_reads_its_earlier_verdict_and_an_ended_claim_cannot_ask(self):
         tid = self.queue()
@@ -199,7 +227,8 @@ class SafetyBackendTest(unittest.TestCase):
 class OutboundCliTest(unittest.TestCase):
     def test_fingerprint_matches_the_backend_and_help_explains_each_answer(self):
         cli = runpy.run_path(OUTBOUND)
-        self.assertEqual(cli["fingerprint"]("data", 40, " Fix  Rows "), swarm_safety.fingerprint("data", 40, "fix rows"))
+        self.assertEqual(cli["fingerprint"]("data", 40, " Fix  Rows "), swarm_safety.fingerprint("data", 40, "Fix Rows"))
+        self.assertNotEqual(cli["fingerprint"]("data", 40, "Fix Rows"), cli["fingerprint"]("data", 40, "fix rows"))
         r = subprocess.run([sys.executable, OUTBOUND, "--help"], capture_output=True, text=True)
         for word in ("allowed (0)", "held (3)", "denied (4)", "stopped (4)", "no answer (5)"):
             self.assertIn(word, r.stdout)

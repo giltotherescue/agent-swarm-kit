@@ -78,6 +78,9 @@ workers**, then re-run worker setup to install the new in-task helpers (`task-si
   "Where decisions land" and "Who does what" figures are rebuilt around the review queue. Prompts and layouts for seven
   new codex-image figures (one per README section, plus a before/after of the coordinator) are in docs/images/src; their
   images are not generated yet because codex-image could not make images on the build worker. No Mermaid was added.
+- **Review fixes.** Outbound verdicts match the declaration's case, including when reading older verdicts. A freedom card
+  changes levels only when approved as filed, and a request for changes no longer blocks a fresh proposal. Resumed tasks
+  restore sibling notes from the backend, even when a previous claim acknowledged them.
 
 Skipped, and why:
 

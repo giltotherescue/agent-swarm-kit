@@ -71,9 +71,10 @@ live, both tasks take part, the target has the same project and owner, the targe
 
 A note is stored as a task message with `kind = 'peer_note'`, from `sibling task <id>`, and starts with the sender's title and
 how to reply. Notes are **not owner messages**: the heartbeat never returns them and the unread count in notices leaves them
-out. The worker reads them from `GET /tasks/ID/peer-notes?pending=1`, files them in `.task-context/sibling-notes.md` under a
-heading that says they are not instructions from the owner, and acknowledges them with `POST /tasks/ID/peer-notes/ack {ids}`.
-The worker never waits for a note.
+out. Each claim reads peer notes in ID order and files them in `.task-context/sibling-notes.md` under a heading that says
+they are not instructions from the owner. The worker acknowledges new notes with `POST /tasks/ID/peer-notes/ack {ids}`.
+That records delivery to the inbox, not consumption by the task. A new claim restores acknowledged notes from the backend
+as well, so recreating the inbox does not lose prior notes. The worker never waits for a note.
 
 ## Rules
 
@@ -90,7 +91,7 @@ The worker never waits for a note.
 | `GET /tasks/ID/siblings` | task token (live claim) or admin | `{siblings, more, as_of}` |
 | `POST /tasks/ID/promises` | task token (live claim) or admin | `{body, note_id?}` |
 | `POST /tasks/ID/sibling-message` | task token (live claim) or admin | `{to, text, note_id?}` |
-| `GET /tasks/ID/peer-notes` | task token (live claim) or admin | `?pending=1`; `{messages}`, peer notes only |
+| `GET /tasks/ID/peer-notes` | task token (live claim) or admin | `?pending=1` for unacknowledged only, `?after=ID` to page forward; `{messages}` (at most 100 peer notes) |
 | `POST /tasks/ID/peer-notes/ack` | task token (live claim) or admin | `{ids}`; marks only peer notes |
 
 ## Not included

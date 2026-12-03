@@ -7,7 +7,7 @@ Backend half (class Siblings, attached as `Backend.siblings`):
   refresh   GET  /tasks/ID/siblings                   {siblings, more, as_of}
   promise   POST /tasks/ID/promises {body}            500 characters, whitespace folded, "" clears
   message   POST /tasks/ID/sibling-message {to, text} a peer note to a queued or running sibling
-  notes     GET  /tasks/ID/peer-notes?pending=1       and POST /tasks/ID/peer-notes/ack {ids}
+  notes     GET  /tasks/ID/peer-notes[?after=ID]      and POST /tasks/ID/peer-notes/ack {ids}
 
 Worker half (siblings_block for the prompt, class Relay for the runner): renders the "Others working on this project"
 section, keeps .task-context/siblings.json fresh, relays what `task-siblings` queued, and files peer notes in
@@ -213,11 +213,15 @@ class Siblings:
         return {"ok": True, "message_id": cur.lastrowid}
 
     def notes(self, who, task_id, qs):
+        raw_after = qs.get("after", "0")
+        if not re.fullmatch(r"[0-9]{1,19}", raw_after) or int(raw_after) > 2**63 - 1:
+            raise SiblingError(400, "after must be a valid note id")
         with self.s.tx():
             self.task_for(who, task_id)
             pending = " AND delivered = 0" if qs.get("pending") in ("1", "true") else ""
-            rows = self.s.q(f"SELECT id, at, sender, text, kind FROM messages WHERE task_id = ? AND kind = ?{pending}"
-                            " ORDER BY id LIMIT 100", task_id, PEER_NOTE)
+            rows = self.s.q(f"SELECT id, at, sender, text, kind, delivered FROM messages"
+                            f" WHERE task_id = ? AND kind = ? AND id > ?{pending} ORDER BY id LIMIT 100",
+                            task_id, PEER_NOTE, int(raw_after))
         return {"messages": rows}
 
     def ack(self, who, task_id, b):
@@ -286,7 +290,7 @@ class Relay:
         self.list = {"siblings": t.get("siblings") or [], "more": bool(t.get("siblings_more")), "as_of": now()}
         self.refreshed = time.time()
         self.refused = []
-        self.filed = set()
+        self.notes_after = self.notes_written_through = 0
         self.more = False
 
     def save(self):
@@ -319,11 +323,18 @@ class Relay:
             self.save()
 
     def file_notes(self):
-        got = self.r.tapi("GET", "/peer-notes?pending=1")
+        for _ in range(10):
+            if not os.path.isdir(self.r.inbox) or not self.file_notes_page():
+                break
+
+    def file_notes_page(self):
+        got = self.r.tapi("GET", f"/peer-notes?after={self.notes_after}")
         notes = [m for m in (got or {}).get("messages") or [] if isinstance(m, dict) and m.get("kind") == PEER_NOTE
-                 and isinstance(m.get("id"), int)]
-        new = [m for m in notes if m["id"] not in self.filed]
-        if new and os.path.isdir(self.r.inbox):
+                 and isinstance(m.get("id"), int) and m["id"] > self.notes_after]
+        if not notes:
+            return False
+        new = [m for m in notes if m["id"] > self.notes_written_through]
+        if new:
             path = os.path.join(self.r.inbox, NOTES_FILE)
             text = "" if os.path.exists(path) else NOTES_HEAD
             for m in new:
@@ -333,10 +344,12 @@ class Relay:
             with os.fdopen(fd, "a") as fh:
                 fh.write(text)
             os.chmod(path, 0o640)
-            self.filed.update(m["id"] for m in new)
-        filed = [m["id"] for m in notes if m["id"] in self.filed]
-        if filed:
-            self.r.tapi("POST", "/peer-notes/ack", {"ids": filed})
+            self.notes_written_through = new[-1]["id"]
+        pending = [m["id"] for m in notes if not m.get("delivered")]
+        if pending:
+            self.r.tapi("POST", "/peer-notes/ack", {"ids": pending})
+        self.notes_after = notes[-1]["id"]
+        return len(notes) == 100
 
     def read_outbox(self):
         if not self.r.launched:

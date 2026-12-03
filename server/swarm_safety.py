@@ -63,7 +63,12 @@ def one_line(s, n):
 def fingerprint(kind, count, what):
     """The request id: the same declared action always maps to the same request, so a resumed task reads its verdict.
     server/outbound computes the same value (tests check they agree)."""
-    raw = "\x1f".join((kind, str(count), " ".join(what.split()).lower()))
+    raw = "\x1f".join(("v2", kind, str(count), " ".join(what.split())))
+    return hashlib.sha256(raw.encode()).hexdigest()[:32]
+
+
+def legacy_fingerprint(kind, count, what):
+    raw = "\x1f".join((kind, str(count), what.lower()))
     return hashlib.sha256(raw.encode()).hexdigest()[:32]
 
 
@@ -205,15 +210,17 @@ class Safety:
         raw = b.get("what")
         if not isinstance(raw, str) or not raw.isprintable():
             raise SafetyError(400, "what must be one plain line")
-        what = one_line(raw, 300)
+        what = " ".join(raw.split())
         if not what:
             raise SafetyError(400, "what is required: one plain line on what this does")
+        if len(what) > 300:
+            raise SafetyError(400, "what must be at most 300 characters")
         if self.be.secret_hit(what):
             raise SafetyError(400, "what looks like it contains a secret value; not stored")
-        rid = b.get("rid")
-        if rid is not None and rid != fingerprint(kind, count, what):
+        rid = fingerprint(kind, count, what)
+        if b.get("rid") is not None and b["rid"] != rid:
             raise SafetyError(400, "rid does not match the declaration (kind, count, what)")
-        return kind, count, what, fingerprint(kind, count, what)
+        return kind, count, what, rid
 
     def gate(self, task, b):
         """One declaration from the task's live claim (the route checked it). Returns the answer for the CLI."""
@@ -229,6 +236,14 @@ class Safety:
                                                   "sends and publishes are switched off for this project") +
                                    ". Do not do it. Finish without it and say so in REPORT.md."}
             prior = self.s.one("SELECT * FROM safety_requests WHERE task_id = ? AND rid = ?", t["id"], rid)
+            declaration = (kind, count, what)
+            if prior and (prior["kind"], prior["count"], prior["what"]) != declaration:
+                raise SafetyError(409, "stored request does not match the declaration")
+            if not prior:
+                legacy = self.s.one("SELECT * FROM safety_requests WHERE task_id = ? AND rid = ?",
+                                    t["id"], legacy_fingerprint(*declaration))
+                if legacy and (legacy["kind"], legacy["count"], legacy["what"]) == declaration:
+                    prior = legacy
             if not prior:
                 proj = self.be.project(t["project"]) if t["project"] else None
                 tier, cap = tier_of(proj), caps_for(proj)[kind]
@@ -252,7 +267,7 @@ class Safety:
         replay = bool(prior and prior["told_at"] and r["state"] in ("allowed", "released"))
         if r["state"] in ("allowed", "released"):
             self.s.run("UPDATE safety_requests SET told_at = ? WHERE id = ? AND told_at IS NULL", now(), r["id"])
-        return self.answer(r, replay)
+        return dict(self.answer(r, replay), rid=rid)
 
     def row(self, rid):
         return self.s.one("SELECT * FROM safety_requests WHERE id = ?", rid)

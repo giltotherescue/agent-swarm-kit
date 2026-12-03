@@ -39,7 +39,7 @@ EXIT = {"allowed": 0, "held": 3, "denied": 4, "stopped": 4}
 
 def fingerprint(kind, count, what):
     """The same declared action always maps to the same request (server/swarm_safety.py computes the same value)."""
-    raw = "\x1f".join((kind, str(count), " ".join(what.split()).lower()))
+    raw = "\x1f".join(("v2", kind, str(count), " ".join(what.split())))
     return hashlib.sha256(raw.encode()).hexdigest()[:32]
 
 

@@ -49,9 +49,13 @@ waits for it (up to 90 seconds). No key is handed to the task. `outbound --help`
 | `stopped` | 4 | The kill switch is on. Same as denied |
 | no answer | 5 | The worker has not sent it yet. Do not do it; run it again |
 
-The request id is a fingerprint of the kind, the count and the text of `--what` (spaces and case ignored). Running the same
-command again, also after a resume on a new claim, reads the same request's answer. A second check after an allowed answer
-says `replay`: if you already did it, do not do it again. Each new batch needs its own check.
+The request id is a fingerprint of the kind, the count and the text of `--what`. Extra spaces are collapsed, but case
+matters, and declarations over 300 characters are refused rather than truncated. Running the same command again, also
+after a resume on a new claim, reads the same request's answer. A second
+check after an allowed answer says `replay`: if you already did it, do not do it again. Each new batch needs its own check.
+
+When upgrading from the case-insensitive version, upgrade the backend and reinstall the worker's `outbound` helper before
+re-running checks. Old helper requests fail closed; the new helper can still read old verdicts for exactly matching declarations.
 
 ## The card for you
 

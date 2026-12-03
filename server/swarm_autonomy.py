@@ -597,7 +597,7 @@ class Autonomy:
 
     # ---------------- server cards ----------------
     def file_card(self, project, key, title, ask, body, data, t):
-        """A server card (bot `autonomy`, reserved key). Returns the open card for the same key prefix if there is one."""
+        """File a server card (bot `autonomy`, reserved key)."""
         iid = "r" + secrets.token_hex(8)
         self.s.run("INSERT INTO review_items(id, project, bot, key, type, title, ask, body, recommendation, options, links,"
                    " requester, original_ask, serves, status, revision, created_at, updated_at, kind, autonomy)"
@@ -610,13 +610,14 @@ class Autonomy:
     def file_promotion(self, project, steps, t):
         prefix = f"{PROMOTE_PREFIX}{project}:"
         open_card = self.s.one("SELECT id FROM review_items WHERE project = ? AND bot = ? AND substr(key, 1, ?) = ?"
-                               " AND status IN ('open','changes_requested') LIMIT 1", project, SERVER_BOT, len(prefix), prefix)
+                               " AND status = 'open' LIMIT 1", project, SERVER_BOT, len(prefix), prefix)
         if open_card:
             return open_card["id"]
         kinds = ", ".join(s["kind"] for s in steps)
         body = "\n".join(f"- {s['kind']}: {LEVEL_LABEL[s['from']]} -> {LEVEL_LABEL[s['to']]}. {s['evidence']}" for s in steps)
-        return self.file_card(project, prefix + time.strftime("%Y%m%d", time.gmtime(t)), f"More freedom on {project}: {kinds}",
-                              f"Let agents on {project} handle {kinds} with more freedom? Approve to move each one level up; "
+        key = prefix + time.strftime("%Y%m%d", time.gmtime(t)) + ":" + secrets.token_hex(8)
+        return self.file_card(project, key, f"More freedom on {project}: {kinds}",
+                              f"Let agents on {project} handle {kinds} with more freedom? Approve as filed to move each one level up; "
                               "reject or request changes to keep them where they are (the evidence starts over).",
                               body + "\n\n" + YES_FREEDOM, {"steps": [{k: s[k] for k in ("kind", "from", "to", "since", "gen")} for s in steps]}, t)
 
@@ -633,6 +634,9 @@ class Autonomy:
             k = record[s["kind"]]
             if decision["action"] != "approve":
                 self.put_level(project, s["kind"], k["level"], "human", "The human said not yet to more freedom.", t)
+                continue
+            if decision.get("edited_text"):
+                skipped.append(s["kind"])
                 continue
             # Only from the level and evidence epoch the card named, and only while the step is still earned.
             # `gen` counts every level write, so any change in between (even there and back) makes the card stale.

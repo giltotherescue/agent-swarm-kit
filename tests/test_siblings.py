@@ -3,6 +3,7 @@ agent-exec spool reader and the worker's relay, end to end."""
 import json
 import os
 import runpy
+import shutil
 import stat
 import subprocess
 import sys
@@ -281,6 +282,41 @@ class WorkerEndToEnd(unittest.TestCase):
         with urllib.request.urlopen(r) as resp:
             out = resp.read()
             return json.loads(out) if resp.headers.get_content_type() == "application/json" else out
+
+    def test_new_claim_restores_acknowledged_peer_notes_past_the_first_page(self):
+        recipient = self.admin("POST", "/tasks", {"prompt": "receiving work", "project": "notes", "owner": "alice"})["task"]
+        sender = self.admin("POST", "/tasks", {"prompt": "sending work", "project": "notes", "owner": "alice"})["task"]
+        claim = self.w.api("POST", "/worker/claim", {"worker": "test"})["task"]
+        self.assertEqual(claim["id"], recipient["id"])
+        runner = self.w.Runner(claim, threading.BoundedSemaphore(1))
+        runner.fill_inbox()
+        for number in range(100):
+            self.api.s.run("INSERT INTO messages(task_id, at, sender, text, kind, delivered) VALUES(?,?,?,?,?,1)",
+                           recipient["id"], int(time.time()), "sibling task", f"Prior note {number}.", ss.PEER_NOTE)
+        late_note = "Keep the page link unchanged."
+        self.admin("POST", f"/tasks/{sender['id']}/sibling-message", {"to": recipient["id"], "text": late_note})
+        runner.siblings.file_notes()
+        self.assertEqual(runner.tapi("GET", "/peer-notes?pending=1")["messages"], [])
+        runner.tapi("POST", "/finish", {"status": "waiting", "claim_id": claim["claim_id"], "question": "Continue?"})
+        shutil.rmtree(runner.inbox)
+        self.admin("POST", f"/tasks/{recipient['id']}/answer", {"answer": "Continue."})
+        resumed = self.w.api("POST", "/worker/claim", {"worker": "test"})["task"]
+        self.assertEqual(resumed["id"], recipient["id"])
+        self.assertNotEqual(resumed["claim_id"], claim["claim_id"])
+        next_runner = self.w.Runner(resumed, threading.BoundedSemaphore(1))
+        next_runner.fill_inbox()
+        next_runner.check_claim()
+        next_runner.check_claim()
+        with open(os.path.join(next_runner.inbox, ss.NOTES_FILE)) as fh:
+            notes = fh.read()
+        self.assertIn("Prior note 0.", notes)
+        self.assertIn("Prior note 99.", notes)
+        self.assertEqual(notes.count(late_note), 1)
+        next_runner.tapi("POST", "/finish", {"status": "done", "claim_id": resumed["claim_id"]})
+        sender_claim = self.w.api("POST", "/worker/claim", {"worker": "test"})["task"]
+        self.assertEqual(sender_claim["id"], sender["id"])
+        self.w.Runner(sender_claim, threading.BoundedSemaphore(1)).tapi(
+            "POST", "/finish", {"status": "done", "claim_id": sender_claim["claim_id"]})
 
     def test_promise_note_and_list_flow_through_the_runner(self):
         self.admin("PUT", "/projects/shop", {})
