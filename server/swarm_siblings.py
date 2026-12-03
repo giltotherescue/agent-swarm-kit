@@ -49,10 +49,14 @@ def fold(text, limit):
     return " ".join(str(text or "").split())[:limit]
 
 
+def allows_project_context(t):
+    return bool(t and t.get("project") and not t.get("untrusted") and not t.get("command")
+                and t.get("kind") not in NO_SIBLING_KINDS)
+
+
 def eligible(t):
     """A task that may have siblings and be listed as one."""
-    return bool(t and not t.get("untrusted") and not t.get("command") and (t.get("kind") or "") not in NO_SIBLING_KINDS
-                and t.get("project") and t.get("owner"))
+    return allows_project_context(t) and bool(t.get("owner"))
 
 
 def same_scope(a, b):

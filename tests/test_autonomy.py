@@ -89,6 +89,24 @@ class AutonomyCase(unittest.TestCase):
             self.decide(self.file(kind="direction")["item"])
         self.assertFalse(self.kinds()["direction"]["due"])
 
+    def test_tell_acknowledgments_do_not_count_as_clean_approvals(self):
+        self.approve_copy(5)
+        for level, expected_clean in (("ask", 5), ("tell", 0)):
+            with self.subTest(level=level):
+                if level == "tell":
+                    self.b.req("POST", "/autonomy/acme/level", {"kind": "copy", "level": level})
+                card = self.file(kind="copy", tell=True, undo="Restore the previous headline")["item"]
+                self.decide(card)
+                signal = self.b.req("GET", "/autonomy/acme/ledger")["signals"][0]
+                self.assertEqual((signal["outcome"], signal["item_id"]), ("acknowledged", card["id"]))
+                kind = self.kinds()["copy"]
+                self.assertEqual(kind["clean"], expected_clean)
+                self.assertFalse(kind["due"])
+                self.api.s.run("UPDATE autonomy_ledger SET outcome = 'approved' WHERE item_id = ?", card["id"])
+                kind = self.kinds()["copy"]
+                self.assertEqual(kind["clean"], expected_clean)
+                self.assertFalse(kind["due"])
+
     def test_bot_notes_carry_no_text_and_human_starts_are_signals(self):
         self.b.req("POST", "/autonomy/acme/signals", {"kind": "copy", "said": "approve", "text": "they said yes"}, tok=self.bot, expect=400)
         self.b.req("POST", "/autonomy/acme/signals", {"kind": "copy", "said": "approve", "count": 2}, tok=self.bot, expect=201)
@@ -243,6 +261,20 @@ class AutonomyCase(unittest.TestCase):
         self.assertIn(block, swarm_worker.build_prompt(t))
         self.assertEqual(swarm_worker.autonomy_block({"prompt": "x"}), "")
 
+    def test_claim_omits_guidance_for_restricted_tasks(self):
+        self.b.req("POST", "/autonomy/acme/rules", {"text": "Plain words.", "scope": "core"}, expect=201)
+        self.b.req("PUT", "/autonomy/acme/note", {"lines": ["Aim for paying customers."], "version": 0})
+        for fields in ({"untrusted_input": True}, {"command": "true", "kind": "research"},
+                       {"kind": "review_pr"}, {"kind": "review"}, {"kind": "script", "command": "true"}):
+            with self.subTest(fields=fields):
+                queued = self.b.req("POST", "/tasks", dict(fields, project="acme", report_only=True, allow_duplicate=True,
+                                                            prompt="Check the public draft"))["task"]
+                claim = self.b.claim()
+                self.assertEqual(claim["id"], queued["id"])
+                self.assertIsNone(claim["autonomy"])
+                self.assertIsNone(claim["rules"])
+                self.assertEqual(self.b.finish(claim)[0], 200)
+
     # ---------------- outcome goal ----------------
     def test_goal_drafted_by_bot_confirmed_by_human_for_exact_version(self):
         g = {"statement": "Grow paying customers", "metric": "paying customers", "target": 100, "target_date": "2027-03-31"}
@@ -259,6 +291,20 @@ class AutonomyCase(unittest.TestCase):
         out = self.b.req("PUT", "/autonomy/acme/goal", dict(g, target=120, current=30), tok=self.bot)
         self.assertEqual((out["goal"]["confirmed"], out["goal"]["percent"]), (True, 25))
         self.b.req("PUT", "/autonomy/acme/goal", dict(g, target=200), tok=self.bot, expect=403)
+
+    def test_goal_card_with_edited_approval_does_not_confirm_current_version(self):
+        goal = {"statement": "Grow paying customers", "metric": "paying customers", "target": 100, "target_date": "2027-03-31"}
+        draft = self.b.req("PUT", "/autonomy/acme/goal", dict(goal, ask=True), tok=self.bot)
+        card = self.b.req("GET", f"/review/items/{draft['card']}")["item"]
+        result = self.decide(card, edited_text="Aim for 150 paying customers.")["item"]["decision"]
+        self.assertEqual((result["applied"], result["edited_text"]), (False, "Aim for 150 paying customers."))
+        current = self.b.req("GET", "/autonomy/acme/goal")["goal"]
+        self.assertEqual((current["version"], current["target"], current["confirmed"]), (1, 100, False))
+        revised = self.b.req("PUT", "/autonomy/acme/goal", dict(goal, target=150, ask=True), tok=self.bot)
+        card = self.b.req("GET", f"/review/items/{revised['card']}")["item"]
+        self.assertTrue(self.decide(card)["item"]["decision"]["applied"])
+        current = self.b.req("GET", "/autonomy/acme/goal")["goal"]
+        self.assertEqual((current["version"], current["target"], current["confirmed"]), (2, 150, True))
 
 
 if __name__ == "__main__":

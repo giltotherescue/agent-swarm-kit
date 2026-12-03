@@ -23,6 +23,10 @@ its aliases. Tasks are filed as that bot, so the kit's usual rules apply: a proj
 only on that project's repos. An agent whose bot is the Chief of Staff (`role: chief`) is a manager: it reads every task and card
 and may file in any project. An agent with no bot can read its own tasks and cards but cannot file or answer.
 
+Do not pin a Chief agent to a worker. The shared worker token cannot retrieve a Chief agent's bus token, even when the
+Chief role comes from its name or alias. Use an admin-provisioned token on a trusted client. On upgrade, unpin any Chief
+agents and rotate tokens previously issued to workers; the retrieval restriction does not revoke existing tokens.
+
 ## Tools
 
 | Tool | What it does |
@@ -41,7 +45,8 @@ that your token may read".
 
 ### `file_task` safe defaults
 
-- The owner is your bot. `owner` cannot be passed.
+- New tasks are owned by your bot. Follow-ups inherit the parent task's owner, including when filed by a Chief agent.
+  `owner` cannot be passed.
 - With no `open_pr`, `push` or `follow_up` the task is **report-only**.
 - Never available: `merge`, `auto_merge`, `deploy`, `push_main`, `branch`, `push_pr`, `pr_number`, `worker`, `target_worker`,
   `admin_lane`, `command` (script tasks), `owner`, `assignee`, `notify_url`, `meta`, `parent_id`, `priority`, `catalog`,

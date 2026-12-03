@@ -52,6 +52,22 @@ class SafetyBackendTest(unittest.TestCase):
         return self.b.req("POST", f"/review/items/{item['id']}/decision", body, **({"tok": tok} if tok else {}))
 
     # ---------------- tiers and caps ----------------
+    def test_mixed_case_task_project_uses_registered_tier_and_cap(self):
+        self.b.req("PUT", "/projects/acme", {"tier": "own", "safety_caps": {"send": 7}})
+        self.queue(project="Acme")
+        claim = self.claim()
+        self.assertEqual(claim["project"], "Acme")
+        gate = self.check(claim, count=7, what="Email seven trial users")
+        self.assertEqual((gate["decision"], gate["tier"], gate["cap"]), ("allowed", "own", 7))
+        self.assertEqual(self.check(claim, what="Email another trial user")["decision"], "held")
+        self.b.req("PUT", "/safety/stop", {"scope": "acme", "stopped": True})
+        self.assertEqual(self.check(claim)["decision"], "stopped")
+
+    def test_mixed_case_task_project_does_not_pick_between_registrations(self):
+        self.b.req("PUT", "/projects/Acme", {"tier": "own"})
+        self.queue(project="ACME")
+        self.check(self.claim(), expect=409)
+
     def test_tier_defaults_to_client_and_settings_survive_other_project_changes(self):
         self.assertEqual(swarm_safety.tier_of(None), "client")
         self.assertEqual(swarm_safety.caps_for({"name": "x"}), {"send": 1, "publish": 0, "data": 25})

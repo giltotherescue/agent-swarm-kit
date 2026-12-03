@@ -19,6 +19,8 @@ import re
 import secrets
 import time
 
+from swarm_siblings import allows_project_context
+
 KINDS = ("copy", "design", "merge", "spend", "public_send", "direction")
 LEVELS = ("ask", "tell", "silent")
 LEVEL_LABEL = {"ask": "Ask", "tell": "Tell", "silent": "Silent"}
@@ -28,7 +30,7 @@ CLEAN_RATE = 0.8
 EVIDENCE_DAYS = 60
 REVERT_DAYS = 30
 DAY = 86400
-OUTCOMES = ("approved", "edited", "changes", "rejected", "undone")
+OUTCOMES = ("approved", "edited", "changes", "rejected", "undone", "acknowledged")
 CLEAN = ("approved",)
 CHANGED = ("edited", "changes", "rejected", "undone")
 SAID = {"approve": "approved", "changes": "changes", "reject": "rejected"}
@@ -141,8 +143,11 @@ class Autonomy:
         """Per kind: level, evidence and whether a step up is due (the server decides; the nightly pass only proposes)."""
         t = t or now()
         rows = self.level_rows(project)
-        answers = self.s.q("SELECT id, kind, outcome, created_at FROM autonomy_ledger WHERE project = ? AND source = 'verdict'"
-                           " AND actor = 'human' AND created_at > ? ORDER BY id DESC LIMIT 2000", project, t - EVIDENCE_DAYS * DAY)
+        answers = self.s.q("SELECT l.id, l.kind, l.outcome, l.created_at FROM autonomy_ledger l WHERE l.project = ? AND l.source = 'verdict'"
+                           " AND l.actor = 'human' AND l.created_at > ? AND l.outcome != 'acknowledged'"
+                           " AND (l.outcome != 'approved' OR NOT EXISTS (SELECT 1 FROM review_items r WHERE r.id = l.item_id AND r.tell = 1))"
+                           " ORDER BY l.id DESC LIMIT 2000",
+                           project, t - EVIDENCE_DAYS * DAY)
         out = []
         for kind in KINDS:
             row = rows.get(kind) or {}
@@ -224,7 +229,10 @@ class Autonomy:
             opts = json.loads(item["options"] or "[]")
             suggested = next((o["label"] for o in opts if o.get("suggested")), None)
             edited = decision.get("edited_text") is not None and str(decision["edited_text"]).strip() != str(item["body"] or "").strip()
-            outcome = "edited" if edited or (decision.get("option") and suggested and decision["option"] != suggested) else "approved"
+            if edited or (decision.get("option") and suggested and decision["option"] != suggested):
+                outcome = "edited"
+            else:
+                outcome = "acknowledged" if item.get("tell") else "approved"
         human = who["role"] == "admin"
         # Only kind, outcome and ids: the human's note and edited text stay on the card, never in the ledger.
         self.ledger_add(item["project"], "verdict", "human" if human else "delegated", t, kind=kind, outcome=outcome, item_id=item["id"])
@@ -478,9 +486,9 @@ class Autonomy:
     # ---------------- claim ----------------
     def claim_extra(self, task):
         """What a worker gets on claim: `autonomy` (levels, note and the brief block, at most 15 lines) and `rules` (the text
-        of .task-context/rules.md, or None). Script and review tasks get neither."""
+        of .task-context/rules.md, or None). Restricted tasks get neither."""
         project = task.get("project")
-        if not project or task.get("kind") in ("script", "review") or not PROJECT_RE.match(project):
+        if not allows_project_context(task) or not PROJECT_RE.match(project):
             return {"autonomy": None, "rules": None}
         try:
             tags = json.loads(task.get("tags") or "[]")
@@ -731,9 +739,10 @@ class Autonomy:
     def decide_goal(self, item, decision, t):
         version = (json.loads(item.get("autonomy") or "{}") or {}).get("goal_version")
         if decision["action"] == "approve" and isinstance(version, int):
-            by = decision.get("by")
-            ok = self.s.run("UPDATE autonomy_goals SET confirmed = 1, confirmed_at = ?, confirmed_by = ? WHERE project = ? AND version = ?",
-                            t, by, item["project"], version).rowcount
+            ok = False
+            if not decision.get("edited_text"):
+                ok = self.s.run("UPDATE autonomy_goals SET confirmed = 1, confirmed_at = ?, confirmed_by = ? WHERE project = ? AND version = ?",
+                                t, decision.get("by"), item["project"], version).rowcount
             decision = dict(decision, applied=bool(ok))
             self.s.run("UPDATE review_items SET decision = ? WHERE id = ?", json.dumps(decision), item["id"])
         return decision
