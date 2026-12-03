@@ -128,8 +128,21 @@ The table below is generated from the code (`python3 server/swarm_backend.py --p
 | POST | `/review/items/ID/decision` | yes | yes | no | no | no | no | Decide: `action` approve, changes or reject, with the `content_hash` read from the item (409 stale and nothing recorded on a mismatch), `note`, `edited_text`, `option`, `revision` |
 | POST | `/review/items/ID/ack` | yes | yes | yes | no | no | yes | Acknowledge a decision once consumed (`revision`). Bot and bus agent: own only |
 | POST | `/review/items/ID/close` | yes | yes | yes | no | no | yes | Withdraw an open item (`reason`). Bot and bus agent: own only |
+| GET | `/autonomy/ID` | yes | yes | yes | no | no | no | Earned autonomy for a project: each decision kind's level and evidence, the note, the outcome goal. Bot: bound projects only |
+| POST | `/autonomy/ID/level` | yes | no | no | no | no | no | The human sets a kind's level (`kind`, `level` ask, tell or silent) |
+| GET | `/autonomy/ID/ledger` | yes | yes | no | no | no | no | The signals ledger, newest first (`limit`): kinds, outcomes, ids, no text |
+| POST | `/autonomy/ID/signals` | yes | yes | yes | no | no | no | A bot reports what the human said: `kind`, `said` (approve, changes, reject), `count`, `ref`. No text. 20 per project a day |
+| GET | `/autonomy/ID/nightly-input` | yes | yes | no | no | no | no | Input for the nightly pass: signals past the watermark (`through`), the note, levels, eligible kinds, rules |
+| POST | `/autonomy/ID/nightly` | yes | yes | no | no | no | no | Apply a nightly pass: `through`, `note_version`, `note`, `core`, `scoped`, `proposals`, `summary`. 409 stale when built from older inputs |
+| PUT | `/autonomy/ID/note` | yes | no | no | no | no | no | The human rewrites the note (`lines`, `version`; 409 stale_note on an older version) |
+| GET | `/autonomy/ID/rules` | yes | yes | yes | no | no | no | Layered rules: core and tag sets (`all=1` adds retired). Bot: bound projects only |
+| POST | `/autonomy/ID/rules` | yes | no | no | no | no | no | The human adds a rule (`scope` core or a tag, `type` rule or ban, `text`) |
+| POST | `/autonomy/ID/rules/ID` | yes | no | no | no | no | no | The human retires or restores a rule (`state` active or retired) |
+| GET | `/autonomy/ID/goal` | yes | yes | yes | no | no | no | The project's outcome goal. Bot: bound projects only |
+| PUT | `/autonomy/ID/goal` | yes | yes | yes | no | no | no | Draft or update the goal (`statement`, `metric`, `target`, `target_date`, `current`, `version`, `ask` files a sign-off card) |
+| POST | `/autonomy/ID/goal/confirm` | yes | yes | no | no | no | no | Confirm exactly one goal `version` (409 stale if it changed) |
 
-Body fields for `POST /tasks`: `prompt` (required), `project`, `repo`, `provider`, `model`, `owner`, `kind`, `title`, `report_only`, `push`, `push_main`, `open_pr`, `pr_number`, `branch`, `ask_human`, `untrusted_input`, `command`, `idempotency_key`, `allow_duplicate`, `follow_up`, `max_attempts`, `attachments` (`[{name, content_base64}]`, 20 files, 25 MB each).
+Body fields for `POST /tasks`: `prompt` (required), `project`, `repo`, `provider`, `model`, `owner`, `kind`, `title`, `report_only`, `push`, `push_main`, `open_pr`, `pr_number`, `branch`, `ask_human`, `untrusted_input`, `command`, `idempotency_key`, `allow_duplicate`, `follow_up`, `max_attempts`, `tags` (scope tags such as `channel:email` that pick the layered rules a worker gets, see [earned-autonomy.md](earned-autonomy.md)), `attachments` (`[{name, content_base64}]`, 20 files, 25 MB each).
 
 `POST /activity-log` takes `{project, kind, decider?, summary, link?, dedupe_key?, lasting?, overrules?}`.
 `project` is a registered project or `cross-project`. A `decision` needs a `decider` (`owner`, `delegated`

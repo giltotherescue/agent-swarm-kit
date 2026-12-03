@@ -249,6 +249,11 @@ def cmd_prepare(p, task, name, branch, origin, drop_checkpoint=False):
             if NAME_RE.fullmatch(f):
                 copy_in(os.path.join(att, f), os.path.join(ctx, "attachments", f))
     copy_in(os.path.join(inbox, "README"), os.path.join(ctx, "README"))
+    # Earned autonomy: this job's project rules. A reused folder never keeps an older job's rules.
+    rules = os.path.join(ctx, "rules.md")
+    if os.path.lexists(rules):
+        os.remove(rules)
+    copy_in(os.path.join(inbox, "rules.md"), rules)
     par = os.path.join(inbox, "parent")
     if os.path.isdir(par):
         os.makedirs(os.path.join(ctx, "parent"), exist_ok=True)

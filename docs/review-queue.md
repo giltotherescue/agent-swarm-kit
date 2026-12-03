@@ -29,7 +29,7 @@ A bot's items are the ones filed as its bot id or as a bus agent tied to it (the
 |---|---|
 | `project` (required) | project name |
 | `key` (required) | the bot's stable id for the thing, 1-200 characters `A-Za-z0-9._:+-` (alias `dedupe_key`) |
-| `type` | `decision` (default), `copy`, `creative`, `social_post`, `deliverable`, `pr` |
+| `type` | `decision` (default), `copy`, `creative`, `social_post`, `deliverable`, `pr`, `fyi` |
 | `title` | one line, up to 200 |
 | `ask` | the question, up to 4,000 (defaults to the title). `title` or `ask` is required |
 | `body` | the text to review (markdown or post copy), up to 100,000 |
@@ -39,6 +39,10 @@ A bot's items are the ones filed as its bot id or as a bus agent tied to it (the
 | `requester` (required on a new item) | who asked for this, up to 200 |
 | `original_ask` (required on a new item) | a quote or short summary of the originating request, up to 2,000 |
 | `serves` (required on a new item) | which client, goal or channel it serves, up to 200 |
+| `kind` | the decision kind for [earned autonomy](earned-autonomy.md): `copy`, `design`, `merge`, `spend`, `public_send`, `direction`. Without it, `pr` counts as merge, `copy` as copy, `creative` and `social_post` as public_send, anything else as direction |
+| `tell`, `undo` | a Tell filing: `tell: true` says the work is already done; `undo` (required with it, with `kind`, up to 1,000) says how to undo it. Rejecting a Tell filing is your undo |
+
+Keys starting with `autonomy:` belong to the server (freedom and goal cards); a filing under one is refused with 403.
 
 A new item missing any of `requester`, `original_ask` or `serves` is refused with a 400 that names every gap; nothing is stored.
 The backend logs these rejections without logging request contents. An update that omits those fields or sends them as `null`, empty

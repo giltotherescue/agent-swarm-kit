@@ -59,6 +59,7 @@ import swarm_bus
 import swarm_gitlink
 import swarm_health
 import swarm_review
+import swarm_autonomy
 
 VERSION = "0.8.2"
 MAX_FILE = 25 * 1024 * 1024
@@ -191,6 +192,28 @@ CREATE TABLE IF NOT EXISTS review_items(
   revision INTEGER NOT NULL DEFAULT 1, previous_item_id TEXT, close_reason TEXT,
   decision TEXT, decided_at INTEGER, delivery TEXT, bus_message_id INTEGER, delivery_error TEXT, acked_at INTEGER,
   created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+-- Earned autonomy (docs/earned-autonomy.md, server/swarm_autonomy.py). No level row means ask. The ledger keeps kinds, outcomes,
+-- counts and ids only (never the human's words); its id is the nightly pass's watermark.
+CREATE TABLE IF NOT EXISTS autonomy_levels(
+  project TEXT NOT NULL, kind TEXT NOT NULL, level TEXT NOT NULL CHECK (level IN ('ask','tell','silent')),
+  since INTEGER NOT NULL DEFAULT 0, gen INTEGER NOT NULL DEFAULT 0, set_by TEXT, reason TEXT, updated_at INTEGER,
+  PRIMARY KEY(project, kind));
+CREATE TABLE IF NOT EXISTS autonomy_ledger(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT NOT NULL, source TEXT NOT NULL, kind TEXT, outcome TEXT,
+  actor TEXT NOT NULL, level TEXT, item_id TEXT, task_id TEXT, work TEXT, count INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS autonomy_notes(
+  project TEXT PRIMARY KEY, lines TEXT NOT NULL DEFAULT '[]', version INTEGER NOT NULL DEFAULT 1, updated_by TEXT, updated_at INTEGER);
+CREATE TABLE IF NOT EXISTS autonomy_nightly(
+  project TEXT PRIMARY KEY, through INTEGER NOT NULL DEFAULT 0, applied_at INTEGER, summary TEXT);
+CREATE TABLE IF NOT EXISTS autonomy_rules(
+  id TEXT PRIMARY KEY, project TEXT NOT NULL, scope TEXT NOT NULL, type TEXT NOT NULL CHECK (type IN ('rule','ban')),
+  text TEXT NOT NULL, example TEXT, sources TEXT NOT NULL DEFAULT '[]', hits INTEGER NOT NULL DEFAULT 0,
+  state TEXT NOT NULL DEFAULT 'active' CHECK (state IN ('active','retired')), set_by TEXT NOT NULL CHECK (set_by IN ('human','nightly')),
+  created_at INTEGER, updated_at INTEGER);
+CREATE TABLE IF NOT EXISTS autonomy_goals(
+  project TEXT PRIMARY KEY, statement TEXT NOT NULL, metric TEXT NOT NULL, target REAL NOT NULL, target_date TEXT NOT NULL,
+  current REAL, current_at INTEGER, version INTEGER NOT NULL DEFAULT 1, confirmed INTEGER NOT NULL DEFAULT 0, confirmed_at INTEGER,
+  confirmed_by TEXT, updated_at INTEGER, updated_by TEXT);
 """
 
 # Columns added after 0.1.0. Added in place on an existing database.
@@ -207,9 +230,13 @@ MIGRATE_COLUMNS = {
               # 0.8.1 (agent-control PR 63): opt-in for pin bumps; submodule pins the auto-commit left uncommitted (JSON list)
               ("allow_gitlink", "INTEGER DEFAULT 0"), ("gitlink_skipped", "TEXT"), ("gitlink_skipped_count", "INTEGER"),
               # 0.9.0 (agent-control: every card says who asked, the original ask, and what it serves)
-              ("requester", "TEXT"), ("original_ask", "TEXT"), ("serves", "TEXT")],
+              ("requester", "TEXT"), ("original_ask", "TEXT"), ("serves", "TEXT"),
+              # earned autonomy: scope tags (JSON list) for layered rules
+              ("tags", "TEXT")],
     "items": [("requester", "TEXT"), ("original_ask", "TEXT"), ("serves", "TEXT")],
-    "review_items": [("requester", "TEXT"), ("original_ask", "TEXT"), ("serves", "TEXT")],
+    "review_items": [("requester", "TEXT"), ("original_ask", "TEXT"), ("serves", "TEXT"),
+                     # earned autonomy: decision kind, a Tell filing and its undo, the server card's steps or goal version
+                     ("kind", "TEXT"), ("tell", "INTEGER DEFAULT 0"), ("undo", "TEXT"), ("autonomy", "TEXT")],
     "bots": [("notify_auth_fp", "TEXT"), ("notify_version", "INTEGER DEFAULT 0")],
     "projects": [("bots", "TEXT"), ("repos", "TEXT"), ("allow_push_main", "INTEGER DEFAULT 0"), ("log_git", "INTEGER DEFAULT 0")],
     "log_entries": [("ref", "TEXT"), ("status", "TEXT"), ("version", "INTEGER"), ("author", "TEXT"), ("source", "TEXT"),
@@ -261,6 +288,8 @@ CREATE INDEX IF NOT EXISTS bus_attempts_started ON bus_attempts(started_at);
 CREATE INDEX IF NOT EXISTS bus_messages_held ON bus_messages(recipient, held, state);
 CREATE UNIQUE INDEX IF NOT EXISTS review_items_live ON review_items(project, lower(bot), key) WHERE status IN ('open','changes_requested');
 CREATE INDEX IF NOT EXISTS review_items_bot ON review_items(lower(bot), updated_at);
+CREATE INDEX IF NOT EXISTS autonomy_ledger_project ON autonomy_ledger(project, id);
+CREATE INDEX IF NOT EXISTS autonomy_rules_project ON autonomy_rules(project, scope, state);
 """
 
 # Bumped when the schema changes. 3 = project log (0.3.0). 4 = typed log records, rules, chains (0.3.0).
@@ -640,6 +669,7 @@ class Backend:
         self.bus = swarm_bus.Bus(self, {"valid_notify_url": valid_notify_url, "post_json": post_json, "fingerprint": fingerprint,
                                         "VERSION": VERSION})
         self.review = swarm_review.Review(self)
+        self.autonomy = swarm_autonomy.Autonomy(self)
 
     # ---------- auth ----------
     def who(self, header):
@@ -1094,6 +1124,7 @@ class Backend:
                 self.s.run("INSERT INTO files(task_id, kind, name, data, size, at) VALUES(?,?,?,?,?,?)",
                            tid, "attachment", name, data, len(data), t)
             self.event(tid, "brief", owner or who["role"], prompt[:4000])
+            self.autonomy.record_start(tid, who, project, kind, b)   # tags; a task the human starts is a signal
             self.event(tid, "state", "backend", "queued", {"held_behind": held_behind} if held_behind else None)
         out = {"task": self.public_task(self.s.one("SELECT * FROM tasks WHERE id = ?", tid)), "duplicate": False}
         if held_behind:
@@ -1403,6 +1434,7 @@ class Backend:
         out["attachments"] = [r["name"] for r in self.s.q("SELECT name FROM files WHERE task_id = ? AND kind = 'attachment'", t["id"])]
         out["answers"] = self.s.q("SELECT at, actor, text FROM events WHERE task_id = ? AND type = 'answer' ORDER BY id", t["id"])
         out["has_bundle"] = bool(self.s.one("SELECT 1 FROM files WHERE task_id = ? AND kind = 'bundle'", t["id"]))
+        out.update(self.autonomy.claim_extra(t))   # earned autonomy: levels and note (brief block), rules.md text
         if t["parent_id"] and t["follow_up"]:
             p = self.s.one("SELECT * FROM tasks WHERE id = ?", t["parent_id"]) or {}
             rep = self.s.one("SELECT data FROM files WHERE task_id = ? AND kind = 'report' ORDER BY at DESC LIMIT 1", t["parent_id"])
@@ -3622,6 +3654,87 @@ def r_review_ack(api, who, m, qs, body, h):
 @route("POST", r"/review/items/([^/]+)/close", REVIEW_FILERS, "Withdraw an open item (`reason`). Bot and bus agent: own only")
 def r_review_close(api, who, m, qs, body, h):
     return review_call(api.review.close, who, m[0], body)
+
+
+# ---- Earned autonomy (docs/earned-autonomy.md) ----
+AUTONOMY_READERS = ("admin", "chief", "bot")
+
+
+def autonomy_call(fn, *args):
+    try:
+        return fn(*args)
+    except swarm_autonomy.AutonomyError as e:
+        raise ApiError(e.status, e.message, e.extra)
+
+
+@route("GET", r"/autonomy/([^/]+)", AUTONOMY_READERS, "Earned autonomy for a project: each decision kind's level and evidence, "
+       "the note, the outcome goal. Bot: bound projects only")
+def r_autonomy(api, who, m, qs, body, h):
+    return autonomy_call(api.autonomy.view, who, m[0])
+
+
+@route("POST", r"/autonomy/([^/]+)/level", ("admin",), "The human sets a kind's level (`kind`, `level` ask, tell or silent)")
+def r_autonomy_level(api, who, m, qs, body, h):
+    return autonomy_call(api.autonomy.set_level, who, m[0], body)
+
+
+@route("GET", r"/autonomy/([^/]+)/ledger", ("admin", "chief"), "The signals ledger, newest first (`limit`): kinds, outcomes, ids, no text")
+def r_autonomy_ledger(api, who, m, qs, body, h):
+    return autonomy_call(api.autonomy.ledger, who, m[0], qs)
+
+
+@route("POST", r"/autonomy/([^/]+)/signals", AUTONOMY_READERS, "A bot reports what the human said: `kind`, `said` "
+       "(approve, changes, reject), `count`, `ref`. No text. 20 per project a day")
+def r_autonomy_signal(api, who, m, qs, body, h):
+    return Reply(201, autonomy_call(api.autonomy.post_signal, who, m[0], body))
+
+
+@route("GET", r"/autonomy/([^/]+)/nightly-input", ("admin", "chief"), "Input for the nightly pass: signals past the watermark "
+       "(`through`), the note, levels, eligible kinds, rules")
+def r_autonomy_input(api, who, m, qs, body, h):
+    return autonomy_call(api.autonomy.nightly_input, who, m[0])
+
+
+@route("POST", r"/autonomy/([^/]+)/nightly", ("admin", "chief"), "Apply a nightly pass: `through`, `note_version`, `note`, `core`, "
+       "`scoped`, `proposals`, `summary`. 409 stale when built from older inputs")
+def r_autonomy_nightly(api, who, m, qs, body, h):
+    return autonomy_call(api.autonomy.apply_nightly, who, m[0], body)
+
+
+@route("PUT", r"/autonomy/([^/]+)/note", ("admin",), "The human rewrites the note (`lines`, `version`; 409 stale_note on an older version)")
+def r_autonomy_note(api, who, m, qs, body, h):
+    return autonomy_call(api.autonomy.put_note, who, m[0], body)
+
+
+@route("GET", r"/autonomy/([^/]+)/rules", AUTONOMY_READERS, "Layered rules: core and tag sets (`all=1` adds retired). Bot: bound projects only")
+def r_autonomy_rules(api, who, m, qs, body, h):
+    return autonomy_call(api.autonomy.list_rules, who, m[0], qs)
+
+
+@route("POST", r"/autonomy/([^/]+)/rules", ("admin",), "The human adds a rule (`scope` core or a tag, `type` rule or ban, `text`)")
+def r_autonomy_add_rule(api, who, m, qs, body, h):
+    return Reply(201, autonomy_call(api.autonomy.add_rule, who, m[0], body))
+
+
+@route("POST", r"/autonomy/([^/]+)/rules/([^/]+)", ("admin",), "The human retires or restores a rule (`state` active or retired)")
+def r_autonomy_rule_state(api, who, m, qs, body, h):
+    return autonomy_call(api.autonomy.set_rule_state, who, m[0], m[1], body)
+
+
+@route("GET", r"/autonomy/([^/]+)/goal", AUTONOMY_READERS, "The project's outcome goal. Bot: bound projects only")
+def r_autonomy_goal(api, who, m, qs, body, h):
+    return autonomy_call(api.autonomy.get_goal, who, m[0])
+
+
+@route("PUT", r"/autonomy/([^/]+)/goal", AUTONOMY_READERS, "Draft or update the goal (`statement`, `metric`, `target`, `target_date`, "
+       "`current`, `version`, `ask` files a sign-off card)")
+def r_autonomy_put_goal(api, who, m, qs, body, h):
+    return autonomy_call(api.autonomy.put_goal, who, m[0], body)
+
+
+@route("POST", r"/autonomy/([^/]+)/goal/confirm", ("admin", "chief"), "Confirm exactly one goal `version` (409 stale if it changed)")
+def r_autonomy_confirm_goal(api, who, m, qs, body, h):
+    return autonomy_call(api.autonomy.confirm_goal, who, m[0], body)
 
 
 def permission_table():

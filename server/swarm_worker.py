@@ -530,7 +530,14 @@ def build_prompt(task, mode="start", note=None):
         text = task["prompt"] + ("\n\n" + history if history else "") + "\n\n" + text
     if note:
         text = note + "\n\n" + text
-    return text + long_job_note(task) + RULES.format(publish=publish)
+    return text + long_job_note(task) + autonomy_block(task) + RULES.format(publish=publish)
+
+
+def autonomy_block(task):
+    """Earned autonomy (docs/earned-autonomy.md): the project's levels and note, at most 15 lines from the backend, with one
+    pointer line to .task-context/rules.md when the job has rules. Empty when the claim carried none."""
+    brief = (task.get("autonomy") or {}).get("brief") if isinstance(task.get("autonomy"), dict) else None
+    return "\n\n---\n" + brief.strip() + "\n" if isinstance(brief, str) and brief.strip() else ""
 
 
 def long_job_note(task):
@@ -830,6 +837,8 @@ class Runner(threading.Thread):
         make_handoff_dir(self.inbox)
         self.write_inbox("brief.md", t["prompt"])
         self.write_inbox("messages.md", "")
+        if isinstance(t.get("rules"), str) and t["rules"].strip():
+            self.write_inbox("rules.md", t["rules"])   # agent-exec prepare copies it to .task-context/rules.md
         make_handoff_dir(os.path.join(self.inbox, "attachments"))
         for name in t.get("attachments") or []:
             data = self.tapi("GET", f"/attachments/{urllib.parse.quote(name)}")
