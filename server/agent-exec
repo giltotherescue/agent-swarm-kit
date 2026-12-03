@@ -16,6 +16,7 @@ Usage (all paths are passed by the runner; sudo removes the caller's environment
   agent-exec --work DIR --handoff DIR stop-all
   agent-exec --work DIR --handoff DIR collect TASK WORKNAME
   agent-exec --work DIR --handoff DIR progress TASK WORKNAME [--after-id ID]   (JSON: the task's task-update notes after note ID)
+  agent-exec --work DIR --handoff DIR sibling-outbox TASK WORKNAME [--after-id ID]   (JSON: task-siblings promises and notes)
   agent-exec --work DIR --handoff DIR cleanup TASK
   agent-exec --work DIR --handoff DIR exists WORKNAME
   agent-exec --work DIR --handoff DIR exec WORKNAME [--agent-env FILE] -- COMMAND ARGS...
@@ -255,10 +256,13 @@ def cmd_prepare(p, task, name, branch, origin, drop_checkpoint=False):
         for f in os.listdir(par):
             if NAME_RE.fullmatch(f) and ".." not in f:
                 copy_in(os.path.join(par, f), os.path.join(ctx, "parent", f))
-    msg = os.path.join(ctx, "messages.md")
-    if os.path.lexists(msg):
-        os.remove(msg)
-    os.symlink(os.path.join(inbox, "messages.md"), msg)
+    # messages.md, and the sibling list and notes (docs/siblings.md), are the runner's files in this task's inbox. A new task
+    # in a reused folder links to its own, so it never sees the previous task's sibling list or notes.
+    for f in ("messages.md", "siblings.json", "sibling-notes.md"):
+        link = os.path.join(ctx, f)
+        if os.path.lexists(link):
+            os.remove(link)
+        os.symlink(os.path.join(inbox, f), link)
     # A chain cycle gets the last checkpoint as an attachment, so an old CHECKPOINT.md in a reused folder is dropped.
     for stale in ("AGENT_STATUS",) + (("CHECKPOINT.md",) if drop_checkpoint else ()):
         if os.path.lexists(os.path.join(wd, stale)):
@@ -379,29 +383,26 @@ def progress_file(task):
     return os.path.join(".task-context", f"progress-{check_name(task, 'task id')}.jsonl")
 
 
-def cmd_progress(p, task, name, after_id):
-    """Print the task's progress notes after the note `after_id` (at most 10) as JSON, for the runner's heartbeat:
-    {"lines": [{"id": "...", "text": "...", "percent": 60}], "last": "<id of the last line read>", "more": false}.
-    No after_id, or one that is not in the file (a fresh folder after a move), starts at the top; the backend drops notes
-    it already has. Invalid records are skipped. A scan limit, oversized record or incomplete tail sets `truncated`."""
-    path = os.path.join(p.wd(name), progress_file(task))
+def read_spool(path, after_id, parse, max_record=PROGRESS_MAX_RECORD):
+    """Read a JSON-lines spool after the record `after_id`, at most PROGRESS_BATCH records, as
+    {"lines": [...], "last": "<id of the last line read>", "more": false}. `parse(entry)` returns the record's fields
+    or None to skip it. No after_id, or one that is not in the file (a fresh folder after a move), starts at the top; the
+    backend drops records it already has. A scan limit, oversized record or incomplete tail sets `truncated`."""
     empty = {"lines": [], "last": after_id, "more": False}
     try:
         fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
     except OSError:
-        print(json.dumps(empty))
-        return
+        return empty
     st = os.fstat(fd)
     if not stat.S_ISREG(st.st_mode):
         os.close(fd)
-        print(json.dumps(empty))
-        return
+        return empty
     notes, found, truncated, discard = [], after_id is None, False, False
     with os.fdopen(fd, "rb") as spool:
         size = st.st_size
         remaining = min(size, PROGRESS_MAX_BYTES)
         while remaining:
-            raw = spool.readline(min(remaining, PROGRESS_MAX_RECORD))
+            raw = spool.readline(min(remaining, max_record))
             if not raw:
                 truncated = True
                 break
@@ -424,14 +425,10 @@ def cmd_progress(p, task, name, after_id):
             if not found and note_id == after_id:
                 notes, found = [], True
                 continue
-            text = entry.get("text")
-            if len(notes) > PROGRESS_BATCH or not isinstance(text, str) or not text.isprintable() or not text.strip():
+            line = parse(entry) if len(notes) <= PROGRESS_BATCH else None
+            if line is None:
                 continue
-            line = {"id": note_id, "text": " ".join(text.split())[:280]}
-            pct = entry.get("percent")
-            if isinstance(pct, int) and not isinstance(pct, bool) and 0 <= pct <= 100:
-                line["percent"] = pct
-            notes.append(line)
+            notes.append(dict({"id": note_id}, **line))
             if found and len(notes) > PROGRESS_BATCH:
                 break
         else:
@@ -440,7 +437,51 @@ def cmd_progress(p, task, name, after_id):
     result = {"lines": out, "last": out[-1]["id"] if out else after_id, "more": len(notes) > PROGRESS_BATCH}
     if truncated:
         result["truncated"] = True
-    print(json.dumps(result))
+    return result
+
+
+def progress_line(entry):
+    text = entry.get("text")
+    if not isinstance(text, str) or not text.isprintable() or not text.strip():
+        return None
+    line = {"text": " ".join(text.split())[:280]}
+    pct = entry.get("percent")
+    if isinstance(pct, int) and not isinstance(pct, bool) and 0 <= pct <= 100:
+        line["percent"] = pct
+    return line
+
+
+def cmd_progress(p, task, name, after_id):
+    """Print the task's progress notes after the note `after_id` (at most 10) as JSON, for the runner's heartbeat:
+    {"lines": [{"id": "...", "text": "...", "percent": 60}], "last": "<id of the last line read>", "more": false}.
+    Invalid records are skipped (see read_spool)."""
+    print(json.dumps(read_spool(os.path.join(p.wd(name), progress_file(task)), after_id, progress_line)))
+
+
+SIBLING_MAX_RECORD = 16384   # a 1000-character note of non-BMP characters is 12000 bytes once JSON-escaped
+SIBLING_PROMISE_MAX = 500
+SIBLING_MESSAGE_MAX = 1000
+
+
+def sibling_line(entry):
+    kind, text = entry.get("kind"), entry.get("text")
+    if not isinstance(text, str):
+        return None
+    if kind == "promises":
+        text = " ".join(text.split())
+        return {"kind": kind, "text": text} if len(text) <= SIBLING_PROMISE_MAX and (not text or text.isprintable()) else None
+    to = entry.get("to")
+    if kind == "message" and isinstance(to, str) and NAME_RE.fullmatch(to) and text.strip() and len(text) <= SIBLING_MESSAGE_MAX:
+        return {"kind": kind, "to": to, "text": text.strip()}
+    return None
+
+
+def cmd_sibling_outbox(p, task, name, after_id):
+    """Print the promises and notes `task-siblings` queued after record `after_id` (at most 10) as JSON, for the runner:
+    {"lines": [{"id", "kind": "promises"|"message", "text", "to"}], "last", "more"}. The spool
+    .task-context/siblings-TASK.jsonl is named by task id, so a follow-up in its parent's folder never resends the parent's."""
+    path = os.path.join(p.wd(name), ".task-context", f"siblings-{check_name(task, 'task id')}.jsonl")
+    print(json.dumps(read_spool(path, after_id, sibling_line, SIBLING_MAX_RECORD)))
 
 
 def cmd_collect(p, task, name):
@@ -1154,6 +1195,9 @@ def main(argv):
     elif cmd == "progress" and len(positional) == 2 and not command:
         after = opts.get("--after-id") or ""
         cmd_progress(p, positional[0], positional[1], after if NOTE_ID_RE.match(after) else None)
+    elif cmd == "sibling-outbox" and len(positional) == 2 and not command:
+        after = opts.get("--after-id") or ""
+        cmd_sibling_outbox(p, positional[0], positional[1], after if NOTE_ID_RE.match(after) else None)
     elif cmd == "collect" and len(positional) == 2:
         cmd_collect(p, positional[0], positional[1])
     elif cmd == "cleanup" and len(positional) == 1 and not opts and not command:

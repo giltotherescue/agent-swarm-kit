@@ -42,6 +42,7 @@ URL = os.environ.get("SWARM_URL", "http://127.0.0.1:8750").rstrip("/")
 sys.path.insert(0, HERE)
 import swarm_gitlink  # noqa: E402
 import swarm_health  # noqa: E402
+import swarm_siblings  # noqa: E402
 NAME = os.environ.get("SWARM_WORKER_NAME") or os.uname().nodename
 PROJECTS = os.environ.get("SWARM_WORKER_PROJECTS")
 WORK = os.path.expanduser(os.environ.get("SWARM_WORK_DIR", "~/work"))
@@ -568,7 +569,7 @@ def build_prompt(task, mode="start", note=None):
         text = task["prompt"] + ("\n\n" + history if history else "") + "\n\n" + text
     if note:
         text = note + "\n\n" + text
-    return text + long_job_note(task) + render_rules(task, publish)
+    return text + long_job_note(task) + swarm_siblings.siblings_block(task) + render_rules(task, publish)
 
 
 def long_job_note(task):
@@ -625,6 +626,7 @@ class Runner(threading.Thread):
         self.progress_more = False  # the last read left more notes in the spool
         self.progress_truncated = False
         self.progress_warned = False
+        self.siblings = swarm_siblings.Relay(self, log)
 
     # ---------- backend calls with the task token ----------
     def tapi(self, method, path, body=None, raw=None, headers=None, timeout=60):
@@ -710,6 +712,7 @@ class Runner(threading.Thread):
                 self.seen_msgs.add(m["id"])
         with self.ack_lock:
             self.pending_ack += [m["id"] for m in r.get("messages") or []]
+        self.siblings.tick()  # sibling promises, notes and list refresh (docs/siblings.md), under beat_lock
 
     def hb_loop(self):
         while not self.hb_stop.wait(HEARTBEAT_SECONDS):
@@ -868,6 +871,7 @@ class Runner(threading.Thread):
         make_handoff_dir(self.inbox)
         self.write_inbox("brief.md", t["prompt"])
         self.write_inbox("messages.md", "")
+        self.siblings.start()  # .task-context/siblings.json (docs/siblings.md)
         make_handoff_dir(os.path.join(self.inbox, "attachments"))
         for name in t.get("attachments") or []:
             data = self.tapi("GET", f"/attachments/{urllib.parse.quote(name)}")
@@ -1040,6 +1044,7 @@ class Runner(threading.Thread):
     def collect(self):
         if getattr(self, "launched", False):  # only a run that started can have written progress notes
             self.flush_progress()
+            self.siblings.flush()
             if self.lost:
                 raise ClaimLost("claim ended")
         self.collected = True
@@ -1304,6 +1309,7 @@ class Runner(threading.Thread):
         return "failed", dict(extra, outcome="script_failed", error=f"exit code {code}")
 
     def finish(self, status, extra):
+        self.warnings += [w for w in self.siblings.warnings() if w not in self.warnings]  # never holds or fails the finish
         if self.warnings:
             extra = dict(extra, warnings=self.warnings)
         # pr_url None is kept: it tells the backend to clear a PR URL an earlier claim stored (absent keeps it).
