@@ -562,14 +562,15 @@ def decisions_and_goals():
          ("You decide there", "one card at a time", None,
           ["Approve, request changes, reject, snooze or drop.",
            "Dropping is fine: the bot stops and does not ask again."], True),
-         ("Work resumes", "at once", None,
-          ["The bot that asked gets your answer right away and carries on."], False),
+         ("The bot gets it", "then acts on it", None,
+          ["The bot that asked gets your answer at once or at its next check-in.",
+           "It carries on, or answers the task waiting on you."], False),
          ("Weekly goals", "plus a daily heartbeat", None,
           ["A weekly check sets 1 to 3 goals per project.",
            "The heartbeat nudges only when something is stuck."], False)]), "decisions-and-goals")
 
     L = Lanes(KICK_C, "Where decisions land, step by step",
-              "Everything that needs you goes on one review queue. The answer goes straight back "
+              "Everything that needs you goes on one review queue. The answer goes back "
               "to the bot that asked.",
               [("You", "the only one who can say yes", None),
                ("Chief of Staff", "a Grok Bot", ["grok"]),
@@ -582,9 +583,9 @@ def decisions_and_goals():
     L.card("q", 0, 4, "Has a question", "only you can answer; the task waits", 1)
     L.card("filed", 1, 3, "Card filed", "who asked, why, and a recommendation; never filed twice", 2)
     L.card("decide", 2, 0, "Decide", "approve, request changes, reject, snooze or drop", 3, "you")
-    L.card("closed", 3, 3, "Answer sent", "straight to the bot that filed it, at once", 4)
+    L.card("closed", 3, 3, "Answer sent", "to the bot that filed it: bus, or its answered list", 4)
     L.card("carry", 4, 2, "Carry on", "acts on it; logs a decision in the project log", 5)
-    L.card("resume", 4, 4, "Resume", "the answer puts it back in the queue; same session", 5)
+    L.card("resume", 4, 4, "Resume", "once the task is answered, back in the queue; same session", 5)
     L.card("beat", 0, 1, "Daily heartbeat", "quiet unless something is stuck; then one nudge", None, "plain")
     L.card("meet", 6, 1, "Goals check", "reads 7 days of the log, scores each goal, proposes 1 to 3 goals", 6)
     L.card("confirm", 7, 0, "Confirm", "say yes, or change a goal in plain words", 7, "you")
@@ -686,16 +687,18 @@ def task_lifecycle():
 def review_loop():
     render(short(
         "review-loop", KICK_D, "The review loop",
-        "When a bot needs you, the answer goes straight back to it.",
+        "When a bot needs you, your answer goes back to the bot that asked.",
         [("A bot asks", "on your review list", None,
           ["A card: the ask and its recommendation.",
            "Who asked, and why."], False),
          ("You decide", "one card at a time", None,
           ["Approve, request changes, or reject."], True),
-         ("Delivered", "over the Agent Bus", None,
-          ["Straight to the bot that asked, right away."], False),
-         ("Work resumes", "no waiting for a poll", None,
-          ["A task that was waiting on you picks up again."], False)]), "review-loop")
+         ("The bot gets it", "bus or its own list", None,
+          ["A webhook bot is woken at once.",
+           "A poll bot reads it at its next check-in; any bot can read its answered list."], False),
+         ("The bot answers", "the waiting task", None,
+          ["Your decision alone does not restart a task.",
+           "The bot answers the task that waits on you, and it picks up again."], False)]), "review-loop")
 
 
 def ship_path():
@@ -724,7 +727,7 @@ def trust_levels():
           ["No card. It shows up in the log."], False),
          ("You stay in charge", "every step up is yours", None,
           ["You approve each step up. An undo or reject drops a level.",
-           "Spending, public sends and direction move only when you set them."], True)], arrows=False), "trust-levels")
+           "Spending, public sends and direction move up only when you set them."], True)], arrows=False), "trust-levels")
 
 
 def learning_loop():
@@ -746,15 +749,17 @@ def learning_loop():
 def guardrails():
     render(short(
         "guardrails", KICK_D, "Guardrails",
-        "Risky actions are declared, capped and held for you. One switch stops everything.",
+        "Risky actions are declared, capped and held for you. A kill switch pauses new claims and pushes.",
         [("Declare first", "`outbound check`", None,
           ["Runs before any send, publish or bulk data change."], False),
          ("Caps by tier", "under the cap, it goes", None,
-          ["Strict for client projects, looser for your own."], False),
+          ["Strict for client projects, looser for your own.",
+           "A stop wins over the cap."], False),
          ("Over the cap, it holds", "only your yes releases it", None,
           ["One card for you. The action waits."], True),
          ("Kill switch", "all or one project", None,
-          ["Pushes and gated actions refuse until you resume."], True)]), "guardrails")
+          ["No new claims; pushes and checks refuse until you resume.",
+           "Running tasks keep working, and a direct API call skips the check."], True)]), "guardrails")
 
 
 if __name__ == "__main__":

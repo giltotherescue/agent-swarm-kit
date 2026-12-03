@@ -29,7 +29,7 @@ decisions in one place, the review queue, instead of in chat.
   people, limits and follow-through. It hands focused jobs to specialists on the worker and gets the
   results back.
 - **One review queue for everything that needs you.** Bots file cards (who asked, why, a recommendation).
-  You approve, request changes, reject, snooze or drop, and the bot that asked gets the answer at once.
+  You approve, request changes, reject, snooze or drop, and the bot that asked gets the answer.
 - **A worker that does the heavy lifting (optional).** A server you rent or own runs code changes,
   research and long jobs with Claude Code or Codex, and opens draft pull requests you merge.
 - **Trust that grows.** Each kind of decision starts at *Ask*. As you approve work, the swarm proposes
@@ -104,15 +104,17 @@ the [Agent Bus](docs/agent-bus.md).
 
 ### The review loop
 
-<img src="docs/images/review-loop.png" width="800" alt="A bot files a card, you approve, request changes or reject, the answer goes straight to that bot over the Agent Bus, and the waiting work resumes.">
+<img src="docs/images/review-loop.png" width="800" alt="A bot files a card and you approve, request changes or reject. The bot that asked gets the decision (a webhook bot at once, a poll bot at its next check-in, any bot from its answered list) and answers the task waiting on you, which then picks up again.">
 
 Anything that needs you becomes a card on the [review queue](docs/review-queue.md): a decision, copy,
 creative, a pull request, or a question a task is waiting on. Every card says who asked, the original ask,
 what it serves and what the bot recommends. You decide with `swarmctl rq` (or a bot does it for you when
-you tell it in chat). The decision goes to the bot that filed the card at once, and a waiting task resumes.
+you tell it in chat). The decision goes to the bot that filed the card: a webhook bot is woken at once, a
+poll-only bot reads it at its next check-in, and any bot can read it from its answered list. Deciding a card
+does not restart a task by itself; the bot answers the task that was waiting on you and it picks up again.
 Bots can also file *FYI* cards for things they did at Tell level, with an undo.
 
-<img src="docs/images/decisions-and-goals.png" width="800" alt="Bots file cards on one review queue; you approve, change, reject, snooze or drop; the bot gets the answer at once; a weekly check sets 1 to 3 goals.">
+<img src="docs/images/decisions-and-goals.png" width="800" alt="Bots file cards on one review queue; you approve, change, reject, snooze or drop; the answer goes back to the bot that filed the card; a weekly check sets 1 to 3 goals.">
 
 ### How work ships
 
@@ -125,13 +127,13 @@ is not in the kit yet: it needs a CI poller and deploy credentials the kit keeps
 
 ### Trust levels
 
-<img src="docs/images/trust-levels.png" width="800" alt="Three levels per kind of decision: Ask, Tell and Silent. Every step up needs your yes; an undo or reject drops a level.">
+<img src="docs/images/trust-levels.png" width="800" alt="Three levels per kind of decision: Ask, Tell and Silent. Every step up needs your yes; an undo or reject drops a level. Spending, public sends and direction move up only when you set them.">
 
 Each project has a level per kind of decision (copy, design, merge, spend, public sends, direction):
 **Ask** (file a card and wait), **Tell** (do it, then an FYI card with an undo) or **Silent** (do it and log
 it). Everything starts at Ask. When your approvals add up, the server offers one step up on a card; your
 approve applies exactly that step. A reject or an undo drops a level. Spending, public sends and direction
-move only when you set them. [Earned autonomy](docs/earned-autonomy.md).
+move up only when you set them. [Earned autonomy](docs/earned-autonomy.md).
 
 ### How the swarm learns
 
@@ -145,14 +147,15 @@ An outcome goal per project (statement, metric, target, date) is confirmed only 
 
 ### Guardrails
 
-<img src="docs/images/guardrails.png" width="800" alt="Declare first with outbound check, caps by project tier, over the cap the action holds for your yes, and a kill switch for all or one project.">
+<img src="docs/images/guardrails.png" width="800" alt="Declare first with outbound check, caps by project tier, over the cap the action holds for your yes, and a kill switch for all or one project that pauses new claims, pushes and checks (even under the cap) while running tasks keep working.">
 
 - **Tiers and caps.** A project is `client` (strict, the default) or `own` (looser), with per-task caps on
   people reached, live publishes and production records changed.
 - **Declare first.** A task runs `outbound check` before acting. Under the cap it goes ahead; over it, it
   holds and you get one card. Only your approve on that card releases it.
-- **Kill switch.** `swarmctl safety stop [--project P]` refuses every check, holds pushes and pauses new
-  claims until you resume. Every declaration, verdict and switch lands in an append-only ledger.
+- **Kill switch.** `swarmctl safety stop [--project P]` refuses every check, even one under the cap or
+  released earlier, holds pushes and pauses new claims until you resume. Running tasks keep working; only
+  their checked sends and pushes wait, so a call that skips `outbound check` is not stopped by it. Every declaration, verdict and switch lands in an append-only ledger.
 - **Always on.** Secret scans before every push, no merges or deploys from workers, report-only tasks for
   untrusted input, and a health guard that stops a worker claiming when its disk is full or its AI tool
   will not start. [Safety](docs/safety.md), [secrets](docs/secrets.md).
