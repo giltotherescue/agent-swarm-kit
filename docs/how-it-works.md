@@ -28,7 +28,7 @@ or asks you if only you can decide. More in [results-routing.md](results-routing
 
 ## Where decisions land
 
-![Bots file cards on one review queue, you decide there, the bot that asked gets the answer at once, and a weekly goals check sets 1 to 3 goals per project.](images/decisions-and-goals.png)
+![Bots file cards on one review queue, you decide there, the answer goes back to the bot that asked, and a weekly goals check sets 1 to 3 goals per project.](images/decisions-and-goals.png)
 
 ![Where decisions land in swimlanes: cards are filed during the day, you decide on the review queue, and the answer goes back to the bot or task that asked; the weekly goals check runs once a week.](images/decisions-and-goals-steps.png)
 
@@ -73,7 +73,7 @@ tasks](siblings.md). It ends with a report, a draft pull request, a question, or
 
 ## The review loop
 
-![A bot files a card, you approve, request changes or reject, the answer goes straight to that bot over the Agent Bus, and the waiting work resumes.](images/review-loop.png)
+![A bot files a card and you approve, request changes or reject. The bot that asked gets the decision (a webhook bot at once, a poll bot at its next check-in, any bot from its answered list) and answers the task waiting on you, which then picks up again.](images/review-loop.png)
 
 See [review-queue.md](review-queue.md).
 
@@ -86,7 +86,7 @@ Workers never merge or deploy. A second opinion from the other model family is a
 
 ## Trust levels
 
-![Three levels per kind of decision: Ask, Tell and Silent. Every step up needs your yes; an undo or reject drops a level.](images/trust-levels.png)
+![Three levels per kind of decision: Ask, Tell and Silent. Every step up needs your yes; an undo or reject drops a level. Spending, public sends and direction move up only when you set them.](images/trust-levels.png)
 
 See [earned-autonomy.md](earned-autonomy.md).
 
@@ -98,6 +98,6 @@ See [earned-autonomy.md](earned-autonomy.md#the-nightly-pass).
 
 ## Guardrails
 
-![Declare first with outbound check, caps by project tier, over the cap the action holds for your yes, and a kill switch for all or one project.](images/guardrails.png)
+![Declare first with outbound check, caps by project tier, over the cap the action holds for your yes, and a kill switch for all or one project that pauses new claims, pushes and checks (even under the cap) while running tasks keep working.](images/guardrails.png)
 
 See [safety.md](safety.md).
