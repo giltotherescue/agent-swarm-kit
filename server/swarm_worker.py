@@ -968,9 +968,10 @@ class Runner(threading.Thread):
         return None
 
     def collect(self):
-        self.beat()  # send progress notes the agent wrote just before it stopped
-        if self.lost:
-            raise ClaimLost("claim ended")
+        if getattr(self, "launched", False):  # only a run that started can have written progress notes
+            self.beat()  # send the notes the agent wrote just before it stopped
+            if self.lost:
+                raise ClaimLost("claim ended")
         self.collected = True
         self.uploaded = False
         r = self.agent("collect", self.task["id"], self.workname)
