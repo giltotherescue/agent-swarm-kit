@@ -1697,7 +1697,10 @@ class Backend:
             raw_text = n.get("text")
             if isinstance(raw_text, str) and raw_text and not raw_text.isprintable():
                 continue
-            text = " ".join(str(clean_text(raw_text, 2000, "notes.text") or "").split())[:280]
+            try:
+                text = " ".join(str(clean_text(raw_text, 2000, "notes.text") or "").split())[:280]
+            except ApiError:
+                continue  # one bad optional note is dropped; it never costs the heartbeat its lease renewal
             if not text:
                 continue
             if self.secret_hit(text) or swarm_gitlink.redact(text, []) != text:
