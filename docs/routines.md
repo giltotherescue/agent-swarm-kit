@@ -34,7 +34,7 @@ If you make a folder by hand on the worker, put it in `/home/agent/work/scratch/
 | Routine | Who runs it | Trigger | Why |
 | --- | --- | --- | --- |
 | Task result handler | Every bot | Its own webhook | Acts on its own task results and questions. See [results-routing.md](results-routing.md) |
-| Morning decision batch | Chief of Staff | Daily, early morning | All decisions for the human in one message, each with a recommendation |
+| Daily decision digest | Chief of Staff | Daily, a time the human picks | One short message, only when something new waits on the human |
 | Nightly memory cleanup | Every bot | Daily, night | Keeps memory short, which keeps every run cheaper |
 | Fallback and alerts handler | Chief of Staff | Its own webhook | Ownerless results, failed deliveries, waiting-on-human questions, escalated waits, watchdog and disk alerts |
 | Weekly kit improvement note | Chief of Staff, optional | Weekly | Turns patterns in failures into concrete suggestions |
@@ -43,13 +43,13 @@ If you make a folder by hand on the worker, put it in `/home/agent/work/scratch/
 | Missed-question sweep | Chief of Staff | Each work heartbeat | Checks open asks and recent questions; delegates or files new asks once |
 | Memory export | Chief of Staff | Nightly | Queues one docs-only task only when the [activity feed changed](activity-and-decisions.md#nightly-export-to-the-memory-repo) |
 
-### Morning decision batch
+### Daily decision digest
 
-The Chief of Staff checks `GET /waiting?status=due` and the new delegated calls. It sends one message
-for items newly due and calls not yet reported. If neither changed, it sends nothing. Reply in one
-line, for example "1 yes, 2 drop, 3 snooze" or "overrule #ENTRY-ID: use the full checklist". Dropping
-stops work on that ask and the bot must not file it again. See the [morning review call](how-it-works.md#the-morning-review-call)
-and [delegation note format](delegated-decisions.md#answer-log-tell-the-owner).
+Once a day, at a time the human picks, the Chief of Staff checks `GET /waiting?status=due`, the
+[review queue](review-queue.md) and the new delegated calls. It sends one short message for items newly
+due and calls not yet reported, pointing to the list where the human decides (answer, approve, request
+changes, reject, snooze or drop). If nothing changed, it sends nothing. Dropping stops work on that ask
+and the bot must not file it again. See the [delegation note format](delegated-decisions.md#answer-log-tell-the-owner).
 
 ### Weekly goals meeting and daily work heartbeat
 
