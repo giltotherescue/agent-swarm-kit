@@ -281,7 +281,7 @@ class WorkerSafetyTest(unittest.TestCase):
             return json.loads(resp.read())
 
     def test_rules_carry_the_one_outbound_line(self):
-        lines = [x for x in self.w.RULES.splitlines() if "outbound check" in x]
+        lines = [x for x in self.w.render_rules({}, "x").splitlines() if "outbound check" in x]
         self.assertEqual(len(lines), 1)
         self.assertTrue(lines[0].startswith("- "))
 

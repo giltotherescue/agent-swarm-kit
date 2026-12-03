@@ -121,9 +121,9 @@ class MigrateFrom071Test(SchemaBase):
                          [("steward", 5, "admin", "hello", 6, None), ("steward", 7, "admin", "not delivered yet", None, None)])
         self.assertEqual(self.conn.execute("SELECT value FROM meta WHERE key = 'created_at'").fetchone()[0], "1700000000")
 
-    def test_schema_version_is_8(self):
-        self.assertEqual(sb.SCHEMA_VERSION, 8)
-        self.assertEqual(self.conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()[0], "8")
+    def test_schema_version_is_9(self):
+        self.assertEqual(sb.SCHEMA_VERSION, 9)
+        self.assertEqual(self.conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()[0], "9")
 
     def test_indexes_exist(self):
         idx = {r[0] for r in self.conn.execute("SELECT name FROM sqlite_master WHERE type = 'index'").fetchall()}
@@ -224,7 +224,7 @@ class IdempotentMigrationTest(SchemaBase):
     def test_opening_a_fresh_file_twice_changes_nothing(self):
         self.open_store()
         first = self.snapshot()
-        self.assertEqual(first[2]["schema_version"], "8")
+        self.assertEqual(first[2]["schema_version"], "9")
         self.open_store()
         self.assertEqual(self.snapshot(), first)
 
@@ -301,7 +301,7 @@ class MigrateFromBusWithout0027Test(SchemaBase):
                          [("polisher", "clozy", "k1", "old message", '{"a": 1}', 1, "delivered", 100, 101, 1, 150, None),
                           ("polisher", "clozy", None, "failed one", None, 0, "failed", 200, None, 0, None, "HTTP 503")])
         self.assertEqual(self.conn.execute("SELECT message_id, transport, ok, http_status FROM bus_attempts").fetchall(), [(1, "webhook", 1, 200)])
-        self.assertEqual(self.conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()[0], "8")
+        self.assertEqual(self.conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()[0], "9")
 
     def test_old_rows_work_with_the_bus(self):
         """An old delivered message is not held and not noop, so the new queries ignore it; an old queued one stays deliverable."""

@@ -403,7 +403,9 @@ def cmd_review_queue(a):
     if a.action == "file":
         body = {"project": a.project, "key": a.key, "type": a.type, "title": a.title, "ask": a.ask, "recommendation": a.rec,
                 "options": a.option or [], "links": a.link or [], "requester": a.requester, "original_ask": a.original_ask,
-                "serves": a.serves}
+                "serves": a.serves, "kind": a.kind, "undo": a.undo}
+        if a.tell:
+            body["tell"] = True
         if a.bot:
             body["bot"] = a.bot
         if a.body_file:
@@ -441,6 +443,78 @@ def cmd_review_queue(a):
     if a.action == "ack":
         return show(call("POST", path + "/ack", {"revision": a.revision} if a.revision else {}))
     show(call("POST", path + "/close", {"reason": a.note} if a.note else {}))
+
+
+def cmd_autonomy(a):
+    """Earned autonomy (docs/earned-autonomy.md): levels, the ledger, a Tell undo and the nightly pass."""
+    base = "/autonomy/" + urllib.parse.quote(a.project, safe="")
+    if a.action == "show":
+        r = call("GET", base)
+        if a.json:
+            return show(r)
+        for k in r["kinds"]:
+            print(f"{k['kind']:12} {k['level']:7} {'locked' if k['locked'] else ('DUE' if k['due'] else ''):7} {k['why']}")
+        print("note (v%d):" % r["note"]["version"],
+              *(["  - " + work_log_printable(x) for x in r["note"]["lines"]] or ["  (empty)"]), sep="\n")
+        return
+    if a.action == "set":
+        if not a.kind or not a.level:
+            sys.exit("swarmctl: autonomy set PROJECT KIND LEVEL")
+        return show(call("POST", base + "/level", {"kind": a.kind, "level": a.level}))
+    if a.action == "undo":
+        if not a.kind:
+            sys.exit("swarmctl: autonomy undo PROJECT ITEM_ID (the Tell card to undo)")
+        path = "/review/items/" + urllib.parse.quote(a.kind, safe="")
+        it = call("GET", path)["item"]
+        if it["project"] != a.project or not it.get("tell"):
+            sys.exit("swarmctl: that item is not a Tell filing on this project")
+        return show(call("POST", path + "/decision", {"action": "reject", "content_hash": it["content_hash"], "note": "undo"}))
+    if a.action == "ledger":
+        return show(call("GET", base + "/ledger?limit=%d" % (a.limit or 100)))
+    if a.action == "input":
+        return show(call("GET", base + "/nightly-input"))
+    if a.action == "apply":
+        if not a.kind:
+            sys.exit("swarmctl: autonomy apply PROJECT FILE (the nightly pass's JSON, - for stdin)")
+        return show(call("POST", base + "/nightly", json.loads(read_prompt(a.kind))))
+    if a.action == "note":
+        if not a.kind:
+            sys.exit("swarmctl: autonomy note PROJECT FILE --version N (one line per rule, - for stdin)")
+        return show(call("PUT", base + "/note", {"lines": read_prompt(a.kind).splitlines(), "version": a.version or 0}))
+
+
+def cmd_rules(a):
+    base = "/autonomy/" + urllib.parse.quote(a.project, safe="") + "/rules"
+    if a.action == "list":
+        r = call("GET", base + ("?all=1" if a.all else ""))
+        if a.json:
+            return show(r)
+        for x in r["rules"]:
+            print(f"{x['id']:18} {x['scope'][:20]:20} {x['type']:4} {x['state']:7} {x['set_by']:7} {x['hits']:>3}  "
+                  + work_log_printable(x["text"][:80]))
+        return
+    if a.action == "add":
+        if not a.arg:
+            sys.exit('swarmctl: rules add PROJECT "TEXT" [--scope core|tag:name] [--ban]')
+        return show(call("POST", base, {"scope": a.scope or "core", "type": "ban" if a.ban else "rule", "text": a.arg}))
+    if not a.arg:
+        sys.exit(f"swarmctl: rules {a.action} PROJECT RULE_ID")
+    show(call("POST", base + "/" + urllib.parse.quote(a.arg, safe=""), {"state": "retired" if a.action == "retire" else "active"}))
+
+
+def cmd_goal(a):
+    base = "/autonomy/" + urllib.parse.quote(a.project, safe="") + "/goal"
+    if a.action == "show":
+        return show(call("GET", base))
+    if a.action == "confirm":
+        if a.version is None:
+            sys.exit("swarmctl: goal confirm PROJECT --version N")
+        return show(call("POST", base + "/confirm", {"version": a.version}))
+    body = {"statement": a.statement, "metric": a.metric, "target": a.target, "target_date": a.date, "current": a.current,
+            "version": a.version}
+    if a.ask:
+        body["ask"] = True
+    show(call("PUT", base, {k: v for k, v in body.items() if v is not None}))
 
 
 def log_query(a):
@@ -1283,7 +1357,44 @@ def main():
     rq.add_argument("--requester", help="who asked (required for a new item)")
     rq.add_argument("--original-ask", dest="original_ask", help="quote or short summary of the originating request (required for a new item)")
     rq.add_argument("--serves", help="client, goal or channel it serves (required for a new item)")
+    rq.add_argument("--kind", choices=["copy", "design", "merge", "spend", "public_send", "direction"],
+                    help="the decision kind (earned autonomy; unclear cards count as direction)")
+    rq.add_argument("--tell", action="store_true", help="a Tell filing: done already, with --undo and --kind")
+    rq.add_argument("--undo", help="how to undo what a Tell filing did")
     rq.set_defaults(fn=cmd_review_queue)
+
+    au = sub.add_parser("autonomy", help="earned autonomy: levels per decision kind, the ledger, Tell undo, the nightly pass",
+                        epilog="""  swarmctl autonomy show PROJECT [--json]         levels, evidence and the note
+  swarmctl autonomy set PROJECT KIND LEVEL         ask | tell | silent (only you set spend, public_send, direction)
+  swarmctl autonomy undo PROJECT ITEM_ID           undo a Tell filing: the kind drops one level
+  swarmctl autonomy ledger PROJECT [--limit N]     signals: kinds, outcomes, ids (no text)
+  swarmctl autonomy input PROJECT                  the nightly pass's input
+  swarmctl autonomy apply PROJECT FILE             send the nightly pass's JSON
+  swarmctl autonomy note PROJECT FILE --version N  rewrite the note yourself""", formatter_class=argparse.RawDescriptionHelpFormatter)
+    au.add_argument("action", choices=["show", "set", "undo", "ledger", "input", "apply", "note"]); au.add_argument("project")
+    au.add_argument("kind", nargs="?"); au.add_argument("level", nargs="?", choices=["ask", "tell", "silent"])
+    au.add_argument("--limit", type=int); au.add_argument("--version", type=int); au.add_argument("--json", action="store_true")
+    au.set_defaults(fn=cmd_autonomy)
+
+    ru = sub.add_parser("rules", help="layered rules: core and tag sets for a project",
+                        epilog="""  swarmctl rules list PROJECT [--all] [--json]
+  swarmctl rules add PROJECT "TEXT" [--scope core|channel:email] [--ban]
+  swarmctl rules retire|restore PROJECT RULE_ID     your choice sticks; the nightly pass never overrides it""",
+                        formatter_class=argparse.RawDescriptionHelpFormatter)
+    ru.add_argument("action", choices=["list", "add", "retire", "restore"]); ru.add_argument("project"); ru.add_argument("arg", nargs="?")
+    ru.add_argument("--scope"); ru.add_argument("--ban", action="store_true"); ru.add_argument("--all", action="store_true")
+    ru.add_argument("--json", action="store_true")
+    ru.set_defaults(fn=cmd_rules)
+
+    go = sub.add_parser("goal", help="the project's outcome goal: a bot drafts it, you confirm the exact version",
+                        epilog="""  swarmctl goal show PROJECT
+  swarmctl goal set PROJECT --statement S --metric M --target N --date YYYY-MM-DD [--current N] [--version N] [--ask]
+  swarmctl goal confirm PROJECT --version N""", formatter_class=argparse.RawDescriptionHelpFormatter)
+    go.add_argument("action", choices=["show", "set", "confirm"]); go.add_argument("project")
+    go.add_argument("--statement"); go.add_argument("--metric"); go.add_argument("--target", type=float)
+    go.add_argument("--date"); go.add_argument("--current", type=float); go.add_argument("--version", type=int)
+    go.add_argument("--ask", action="store_true", help="file the sign-off card")
+    go.set_defaults(fn=cmd_goal)
 
     b = sub.add_parser("bot", help="bot settings")
     b.add_argument("action", choices=["list", "show", "set", "token", "test"]); b.add_argument("id", nargs="?")
