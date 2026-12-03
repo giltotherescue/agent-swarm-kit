@@ -65,7 +65,7 @@ class McpCase(unittest.TestCase):
         self.assertEqual(claim["id"], tid)
         st, _ = self.b.call("POST", "/mcp", {"jsonrpc": "2.0", "id": 1, "method": "ping"}, tok=claim["task_token"])
         self.assertEqual(st, 403)
-        for tok in (None, "nope", "ab_acme.1.deadbeef", self.tok["acme"][:-1] + "0"):
+        for tok in (None, "nope", "ab_acme.1.deadbeef", self.tok["acme"][:-1] + ("1" if self.tok["acme"][-1] == "0" else "0")):
             st, _ = self.b.call("POST", "/mcp", {"jsonrpc": "2.0", "id": 1, "method": "ping"}, tok=tok)
             self.assertEqual(st, 401, tok)
         self.b.req("POST", "/bus/agents/acme/token/rotate", {})
