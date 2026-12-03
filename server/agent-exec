@@ -17,6 +17,7 @@ Usage (all paths are passed by the runner; sudo removes the caller's environment
   agent-exec --work DIR --handoff DIR collect TASK WORKNAME
   agent-exec --work DIR --handoff DIR progress TASK WORKNAME [--after-id ID]   (JSON: the task's task-update notes after note ID)
   agent-exec --work DIR --handoff DIR sibling-outbox TASK WORKNAME [--after-id ID]   (JSON: task-siblings promises and notes)
+  agent-exec --work DIR --handoff DIR outbound TASK WORKNAME   (JSON: the task's newest `outbound check` requests)
   agent-exec --work DIR --handoff DIR cleanup TASK
   agent-exec --work DIR --handoff DIR exists WORKNAME
   agent-exec --work DIR --handoff DIR exec WORKNAME [--agent-env FILE] -- COMMAND ARGS...
@@ -482,6 +483,34 @@ def cmd_sibling_outbox(p, task, name, after_id):
     .task-context/siblings-TASK.jsonl is named by task id, so a follow-up in its parent's folder never resends the parent's."""
     path = os.path.join(p.wd(name), ".task-context", f"siblings-{check_name(task, 'task id')}.jsonl")
     print(json.dumps(read_spool(path, after_id, sibling_line, SIBLING_MAX_RECORD)))
+
+
+OUTBOUND_TAIL = 64 * 1024
+OUTBOUND_BATCH = 10
+OUTBOUND_KINDS = ("send", "publish", "data")
+RID_RE = re.compile(r"^[0-9a-f]{32}$")
+
+
+def cmd_outbound(p, task, name):
+    """Print the task's newest `outbound check` requests (at most 10) as JSON for the runner, which relays each new one with
+    the task's claim (docs/safety.md): {"lines": [{"n", "rid", "kind", "count", "what", "at"}]}. Reads only the last 64 KB of
+    .task-context/outbound-TASK.jsonl (a regular file, never a link); invalid records are skipped."""
+    path = os.path.join(p.wd(name), ".task-context", f"outbound-{check_name(task, 'task id')}.jsonl")
+    out = []
+    for line in read_tail(path, OUTBOUND_TAIL).split("\n"):  # a line cut by the tail is not valid JSON and is skipped
+        try:
+            e = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if not isinstance(e, dict) or not NOTE_ID_RE.fullmatch(str(e.get("n"))) or not RID_RE.fullmatch(str(e.get("rid"))):
+            continue
+        what, count, at = e.get("what"), e.get("count"), e.get("at")
+        if e.get("kind") not in OUTBOUND_KINDS or not isinstance(what, str) or not what.isprintable() or not what.strip():
+            continue
+        if not isinstance(count, int) or isinstance(count, bool) or count < 1 or not isinstance(at, int) or isinstance(at, bool):
+            continue
+        out.append({"n": e["n"], "rid": e["rid"], "kind": e["kind"], "count": count, "what": " ".join(what.split())[:300], "at": at})
+    print(json.dumps({"lines": out[-OUTBOUND_BATCH:]}))
 
 
 def cmd_collect(p, task, name):
@@ -1198,6 +1227,8 @@ def main(argv):
     elif cmd == "sibling-outbox" and len(positional) == 2 and not command:
         after = opts.get("--after-id") or ""
         cmd_sibling_outbox(p, positional[0], positional[1], after if NOTE_ID_RE.match(after) else None)
+    elif cmd == "outbound" and len(positional) == 2 and not opts and not command:
+        cmd_outbound(p, positional[0], positional[1])
     elif cmd == "collect" and len(positional) == 2:
         cmd_collect(p, positional[0], positional[1])
     elif cmd == "cleanup" and len(positional) == 1 and not opts and not command:

@@ -25,7 +25,8 @@ A background loop runs every few seconds. It:
 | `messages` | Notes sent to a running task, kept until the runner confirms it passed them on |
 | `files` | Attachments, `REPORT.md`, artifacts and saved work bundles |
 | `bots` | Bot id, role (`chief` or `project`), notify URL, a short fingerprint of its trigger key, a hashed token. Never the key itself |
-| `projects` | Default repo, extra repos, bound bots, provider and model, and the push rules |
+| `projects` | Default repo, extra repos, bound bots, provider and model, the push rules, and the safety `tier` and `safety_caps` |
+| `safety_requests`, `safety_stops`, `safety_events` | Safety limits: each `outbound check` a task made and its verdict, the kill switch rows, and the append-only safety ledger. See [safety.md](safety.md) |
 | `items` | The Waiting on you list |
 | `review_items` | The review queue: items bots file for a human decision, upserted by project, bot and key, with the latest decision, its bus delivery and ack. See [review-queue.md](review-queue.md) |
 | `notices` | The delivery outbox. One row per event per bot, with a unique key so nothing is queued twice |
@@ -75,6 +76,7 @@ The table below is generated from the code (`python3 server/swarm_backend.py --p
 | PUT | `/tasks/ID/files/KIND/ID` | no | no | no | no | yes | no | Upload a report, artifact or work bundle (raw body, `X-Claim-Id` header) |
 | POST | `/worker/claim` | no | no | no | yes | no | no | Take the oldest due queued task. Returns a task token for it |
 | GET | `/worker/task-states` | no | no | no | yes | no | no | States only (no content) for `ids=a,b,c`, used by cleanup |
+| GET | `/worker/wake` | no | no | no | yes | no | no | Long-poll (`after`, `wait` up to 25 s) until new work may be claimable; then claim |
 | POST | `/tasks/ID/heartbeat` | no | no | no | no | yes | no | Extend the lease, get new messages, acknowledge delivered ones |
 | POST | `/tasks/ID/publish-check` | no | no | no | no | yes | no | Right before a push: is the claim live and is publishing still allowed |
 | POST | `/tasks/ID/finish` | no | no | no | no | yes | no | End the run: `done`, `waiting`, `next`, `limit` or `failed`. Idempotent per claim |
@@ -84,7 +86,7 @@ The table below is generated from the code (`python3 server/swarm_backend.py --p
 | POST | `/bots/ID/token` | yes | no | no | no | no | no | Make a new token for the bot. Shown once |
 | POST | `/bots/ID/test` | yes | yes | yes | no | no | no | Send one test notice to the bot's inbox. Bot: itself only |
 | GET | `/projects` | yes | yes | yes | no | no | no | Project settings. Bot: only projects it is bound to |
-| PUT | `/projects/ID` | yes | yes | no | no | no | no | Set repo, extra repos, bound bots, provider, model, `allow_push`, `allow_push_main` |
+| PUT | `/projects/ID` | yes | yes | no | no | no | no | Set repo, extra repos, bound bots, provider, model, `allow_push`, `allow_push_main`, safety `tier` and `safety_caps` |
 | GET | `/waiting` | yes | yes | yes | no | no | no | The Waiting on you list. Bot: its own items only |
 | POST | `/waiting` | yes | yes | yes | no | no | no | File an item. A linked task must belong to the filing bot |
 | POST | `/waiting/ID` | yes | yes | yes | no | no | no | answer, snooze, drop (human, through admin or chief); done, withdraw, update (filing bot too) |
@@ -135,6 +137,11 @@ The table below is generated from the code (`python3 server/swarm_backend.py --p
 | POST | `/review/items/ID/close` | yes | yes | yes | no | no | yes | Withdraw an open item (`reason`). Bot and bus agent: own only |
 | POST | `/mcp` | no | no | no | no | no | yes | MCP (Model Context Protocol) JSON-RPC: file, follow and answer tasks, read review cards. Bus agent token only; every other token gets 403 |
 | GET | `/mcp` | public | public | public | public | public | public | Always 405: the MCP endpoint has no SSE stream; POST JSON-RPC instead |
+| POST | `/tasks/ID/outbound` | no | no | no | no | yes | no | The runner relays one `outbound check` (`kind`, `count`, `what`, `rid`) for its live claim: allowed, held (one review card for the human), denied or stopped |
+| GET | `/safety` | yes | yes | no | no | no | no | Safety overview: kill switch rows, held requests, each project's tier and caps |
+| PUT | `/safety/stop` | yes | yes | no | no | no | no | Kill switch: `scope` (`*` or a project), `stopped` true or false, `reason` |
+| GET | `/safety/ledger` | yes | yes | no | no | no | no | The append-only safety ledger, newest first (`project`, `task_id`, `kind`, `after`, `limit`) |
+| POST | `/safety/selftest` | yes | yes | no | no | no | no | Trip each safety guard against temporary rows (rolled back); returns `ok` and each check |
 
 Body fields for `POST /tasks`: `prompt` (required), `project`, `repo`, `provider`, `model`, `owner`, `kind`, `title`, `report_only`, `push`, `push_main`, `open_pr`, `pr_number`, `branch`, `ask_human`, `untrusted_input`, `command`, `idempotency_key`, `allow_duplicate`, `follow_up`, `max_attempts`, `attachments` (`[{name, content_base64}]`, 20 files, 25 MB each).
 

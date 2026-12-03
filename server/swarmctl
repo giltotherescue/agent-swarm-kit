@@ -37,6 +37,8 @@ Examples:
   swarmctl orchestrator message app-steward "Look at the signup page next"
   swarmctl orchestrator release app-steward 12 [--resend]   (after a delivery-unknown event: it arrived, or type it once more)
   swarmctl bus send chief "Deploy done" --no-reply ; swarmctl bus inbox ; swarmctl bus ack 7   (BUS_AGENT=NAME)
+  swarmctl project set website --tier own --cap send=200    safety tier and per-task caps (see docs/safety.md)
+  swarmctl safety stop [--project P] --reason "..." ; swarmctl safety resume [--project P] ; swarmctl safety ledger
 """
 import argparse
 import base64
@@ -716,7 +718,55 @@ def cmd_project(a):
         body["log_git"] = True
     if a.no_log_git:
         body["log_git"] = False
+    if a.tier:
+        body["tier"] = None if a.tier == "default" else a.tier
+    if a.cap:
+        body["safety_caps"] = project_caps(a.name, a.cap)
     show(call("PUT", f"/projects/{a.name}", body))
+
+
+def project_caps(name, specs):
+    """--cap KIND=N|none|default, merged into the project's current overrides (none = no cap, default = the tier's)."""
+    cur = next((p for p in call("GET", "/projects")["projects"] if p["name"] == name), None) or {}
+    caps = dict(cur.get("safety_caps") or {})
+    for spec in specs:
+        kind, _, val = spec.partition("=")
+        if kind not in ("send", "publish", "data") or not (val.isdigit() or val in ("none", "default")):
+            sys.exit("swarmctl: --cap takes KIND=N, KIND=none or KIND=default, with KIND send, publish or data")
+        if val == "default":
+            caps.pop(kind, None)
+        else:
+            caps[kind] = None if val == "none" else int(val)
+    return caps or None
+
+
+def cmd_safety(a):
+    """The safety limits (docs/safety.md): overview, kill switch, ledger and self-test. Changing the switch needs admin or chief."""
+    if a.action == "status":
+        return show(call("GET", "/safety"))
+    if a.action in ("stop", "resume"):
+        body = {"scope": a.project or "*", "stopped": a.action == "stop"}
+        if a.reason:
+            body["reason"] = a.reason
+        elif a.action == "stop":
+            sys.exit("swarmctl: safety stop needs --reason")
+        return show(call("PUT", "/safety/stop", body))
+    if a.action == "ledger":
+        q = {k: v for k, v in (("project", a.project), ("task_id", a.task), ("kind", a.kind), ("limit", a.limit)) if v}
+        data = call("GET", "/safety/ledger" + ("?" + urllib.parse.urlencode(q) if q else ""))
+        if a.json:
+            return show(data)
+        for e in reversed(data["events"]):
+            when = time.strftime("%Y-%m-%d %H:%M", time.gmtime(e["at"]))
+            line = f"{e['id']:>6}  {when} UTC  {e['kind']:<16} {e['project'] or '-':<16} {e['task_id'] or '-'}  " + \
+                json.dumps(e["detail"] or {}, ensure_ascii=True)
+            print(line[:400])
+        return None
+    out = call("POST", "/safety/selftest", {})
+    for c in out["checks"]:
+        print(("ok    " if c["ok"] else "FAIL  ") + c["check"])
+    if not out["ok"]:
+        sys.exit("swarmctl: a safety guard did not fire")
 
 
 def runner_state():
@@ -1252,7 +1302,19 @@ def main():
     pj.add_argument("--log-git", action="store_true", help="commit this project's weekly log export to a local git repo")
     pj.add_argument("--no-log-git", action="store_true")
     pj.add_argument("--no-push-main", action="store_true")
+    pj.add_argument("--tier", choices=["client", "own", "default"], help="safety tier: client (strict) or own (flexible); "
+                    "default clears it (client)")
+    pj.add_argument("--cap", action="append", metavar="KIND=N", help="per-task safety cap override: send, publish or data = "
+                    "a number, none (no cap) or default (the tier's). Repeat for more")
     pj.set_defaults(fn=cmd_project)
+
+    sf = sub.add_parser("safety", help="safety limits: status, stop, resume (kill switch), ledger, selftest (docs/safety.md)")
+    sf.add_argument("action", choices=["status", "stop", "resume", "ledger", "selftest"])
+    sf.add_argument("--project", help="one project (stop, resume, ledger); without it, stop and resume cover everything")
+    sf.add_argument("--reason", help="why (required for stop)")
+    sf.add_argument("--task", help="ledger: one task"); sf.add_argument("--kind", help="ledger: one event kind")
+    sf.add_argument("--limit", type=int); sf.add_argument("--json", action="store_true")
+    sf.set_defaults(fn=cmd_safety)
 
     lg = sub.add_parser("log", help="the project log: add, list, export (a history for every project, repo or not)")
     lg.add_argument("action", choices=["add", "list", "export", "items", "rules", "brief"]); lg.add_argument("project", nargs="?")

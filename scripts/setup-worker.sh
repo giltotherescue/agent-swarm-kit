@@ -692,7 +692,7 @@ EOF
   (cd "$KIT_SRC" && tar --exclude=.git --exclude=.task-context --exclude=artifacts -cf - .) | (cd "$REL" && tar -xf -)
   chown -R root:root "$REL"
   chmod -R go-w,a+rX "$REL"
-  chmod 755 "$REL"/server/swarmctl "$REL"/server/run-agent "$REL"/server/agent-exec "$REL"/server/with-secrets "$REL"/server/task-update "$REL"/server/task-siblings \
+  chmod 755 "$REL"/server/swarmctl "$REL"/server/run-agent "$REL"/server/agent-exec "$REL"/server/with-secrets "$REL"/server/task-update "$REL"/server/task-siblings "$REL"/server/outbound \
     "$REL"/server/*.py "$REL"/scripts/*.sh
 
   say "Settings and tokens in $CONF_DIR"
@@ -752,6 +752,7 @@ EOF
   ln -sfn /usr/local/bin/with-secrets /usr/local/bin/swarm-sync-secrets
   install -o root -g root -m 755 "$REL/server/task-update" /usr/local/bin/task-update
   install -o root -g root -m 755 "$REL/server/task-siblings" /usr/local/bin/task-siblings
+  install -o root -g root -m 755 "$REL/server/outbound" /usr/local/bin/outbound
   sudoers=$(mktemp)
   # Each orchestrator supervisor checks its session through agent-exec every few seconds. Without the second
   # Defaults line every call writes three journal lines (the sudo command and a PAM session open and close).
