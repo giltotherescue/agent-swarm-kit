@@ -207,7 +207,9 @@ MIGRATE_COLUMNS = {
               # 0.8.1 (agent-control PR 63): opt-in for pin bumps; submodule pins the auto-commit left uncommitted (JSON list)
               ("allow_gitlink", "INTEGER DEFAULT 0"), ("gitlink_skipped", "TEXT"), ("gitlink_skipped_count", "INTEGER"),
               # 0.9.0 (agent-control: every card says who asked, the original ask, and what it serves)
-              ("requester", "TEXT"), ("original_ask", "TEXT"), ("serves", "TEXT")],
+              ("requester", "TEXT"), ("original_ask", "TEXT"), ("serves", "TEXT"),
+              # 0.9.0 (agent-control 0073): task ids this task waits on (JSON list); a check-back reuses not_before
+              ("needs", "TEXT")],
     "items": [("requester", "TEXT"), ("original_ask", "TEXT"), ("serves", "TEXT")],
     "review_items": [("requester", "TEXT"), ("original_ask", "TEXT"), ("serves", "TEXT")],
     "bots": [("notify_auth_fp", "TEXT"), ("notify_version", "INTEGER DEFAULT 0")],
@@ -269,6 +271,9 @@ SCHEMA_VERSION = 8
 ACTIVITY_KINDS = ("activity", "shipped", "blocked", "decision")
 # Reserved owner for scripts/smoke-test.sh. Finish notices for it are dropped unless a bot with this id is registered.
 HEALTHCHECK_OWNER = "healthcheck"
+NEEDS_MAX = 10  # docs/task-dependencies.md
+CHECK_BACK_RE = re.compile(r"^\s*check[- ]?back(?:\s+in)?\s*:?\s*(\d{1,5})\s*(m|min|mins|minutes?|h|hr|hrs|hours?)\b", re.I)
+CHECK_BACK_CLAIMS = 12  # a task that keeps checking back is stopped after this many claims (each resume costs a model turn)
 PROGRESS_CAP = 500  # task-update notes kept per task (docs/concepts.md, "The live work log")
 DECIDERS = ("owner", "delegated", "bot")
 CROSS_PROJECT = "cross-project"  # swarm-wide entries: any bot may write, only admin and chief read
@@ -336,6 +341,26 @@ class KeyStore:
             os.remove(self._path(bot_id))
         except OSError:
             pass
+
+
+class Wake:
+    """Event-driven wakes (docs/event-wakes.md): a counter bumped whenever work may have become claimable (a task queued or
+    requeued, a needed task finished). A worker long-polls GET /worker/wake and claims at once instead of waiting for its next
+    poll. In memory only: a restart changes the counter, which wakes every waiting worker once. Polls stay as the fallback."""
+
+    def __init__(self):
+        self.cond = threading.Condition()
+        self.n = secrets.randbelow(1 << 30)
+
+    def bump(self):
+        with self.cond:
+            self.n += 1
+            self.cond.notify_all()
+
+    def wait(self, after, timeout):
+        with self.cond:
+            self.cond.wait_for(lambda: self.n != after, timeout)
+            return self.n
 
 
 class Store:
@@ -640,6 +665,7 @@ class Backend:
         self.bus = swarm_bus.Bus(self, {"valid_notify_url": valid_notify_url, "post_json": post_json, "fingerprint": fingerprint,
                                         "VERSION": VERSION})
         self.review = swarm_review.Review(self)
+        self.wake = Wake()
 
     # ---------- auth ----------
     def who(self, header):
@@ -900,6 +926,8 @@ class Backend:
         self.event(task["id"], "state", actor, state, {k: v for k, v in fields.items()
                                                         if k in ("outcome", "waiting_on", "question", "next_step", "error")} or None)
         fresh = self.s.one("SELECT * FROM tasks WHERE id = ?", task["id"])
+        if state != "running":
+            self.wake.bump()  # queued again, or finished (a task that needs it may start now)
         if notify:
             self.notify_task(fresh)
         return fresh
@@ -1016,6 +1044,16 @@ class Backend:
         pr_number = b.get("pr_number")
         if pr_number is not None and not str(pr_number).isdigit():
             raise ApiError(400, "pr_number must be a number")
+        needs = self.parse_needs(who, b.get("needs"), project)
+        not_before = 0
+        if b.get("run_after_minutes") not in (None, ""):
+            try:
+                minutes = int(b["run_after_minutes"])
+            except (TypeError, ValueError):
+                raise ApiError(400, "run_after_minutes must be a whole number")
+            if not 1 <= minutes <= 7 * 1440:
+                raise ApiError(400, "run_after_minutes must be between 1 and 10080 (7 days)")
+            not_before = now() + minutes * 60
         parent_id = clean_text(b.get("parent_id"), 80, "parent_id")
         if parent_id and not follow_up:
             self.get_task(who, parent_id)  # you may only point at a parent you can see
@@ -1051,6 +1089,8 @@ class Backend:
             canon["allow_gitlink"] = 1
         if base:
             canon["base"] = base
+        if needs:
+            canon["needs"] = needs
         canon.update({key: value for key, value in provenance.items() if value})
         phash = hashlib.sha256(json.dumps(canon, sort_keys=True, default=str).encode()).hexdigest()
         scope = (owner or "").lower()
@@ -1079,26 +1119,102 @@ class Backend:
                     "INSERT INTO tasks(id, created_at, updated_at, project, owner, kind, title, prompt, prompt_hash, repo,"
                     " branch, pr_number, provider, model, command, report_only, push, open_pr, ask_human, untrusted,"
                     " idempotency_key, state, max_attempts, parent_id, follow_up, held_behind, push_main, workspace_host,"
-                    " timeout, chain, chain_root, cycle, max_cycles, target_worker, allow_gitlink, base, requester, original_ask, serves)"
-                    " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    " timeout, chain, chain_root, cycle, max_cycles, target_worker, allow_gitlink, base, requester, original_ask, serves,"
+                    " needs, not_before)"
+                    " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     tid, t, t, project, owner, kind, clean_text(b.get("title"), 200, "title"), prompt, phash, repo,
                     branch, int(pr_number) if pr_number is not None else None,
                     provider, model, command, report_only, push, open_pr, 1 if b.get("ask_human") else 0, untrusted,
                     idem, "queued", min(int(b.get("max_attempts") or self.max_attempts), 50), parent_id,
                     1 if follow_up else 0, held_behind, push_main, b.get("_workspace_host"),
                     timeout, chain, (b.get("_chain_root") or tid) if chain else None, int(b.get("_cycle") or 1) if chain else 0,
-                    max_cycles, target_worker, allow_gitlink, base, provenance["requester"], provenance["original_ask"], provenance["serves"])
+                    max_cycles, target_worker, allow_gitlink, base, provenance["requester"], provenance["original_ask"], provenance["serves"],
+                    json.dumps(needs) if needs else None, not_before)
             except sqlite3.IntegrityError:
                 raise ApiError(409, "a task with that id or idempotency_key already exists")
             for name, data in decoded:
                 self.s.run("INSERT INTO files(task_id, kind, name, data, size, at) VALUES(?,?,?,?,?,?)",
                            tid, "attachment", name, data, len(data), t)
             self.event(tid, "brief", owner or who["role"], prompt[:4000])
-            self.event(tid, "state", "backend", "queued", {"held_behind": held_behind} if held_behind else None)
+            gates = {k: v for k, v in (("held_behind", held_behind), ("needs", needs), ("run_after", not_before or None)) if v}
+            self.event(tid, "state", "backend", "queued", gates or None)
+        self.wake.bump()
         out = {"task": self.public_task(self.s.one("SELECT * FROM tasks WHERE id = ?", tid)), "duplicate": False}
         if held_behind:
             out["held_behind"] = held_behind
         return out
+
+    def parse_needs(self, who, raw, project):
+        """`needs`: up to NEEDS_MAX existing task ids in the same project that the caller can read. Needs never change after
+        enqueue, so no cycle can form. See docs/task-dependencies.md."""
+        if raw in (None, "", []):
+            return []
+        if not isinstance(raw, list) or len(raw) > NEEDS_MAX or not all(isinstance(i, str) and ID_RE.match(i) for i in raw):
+            raise ApiError(400, f"needs must be a list of up to {NEEDS_MAX} task ids")
+        out = []
+        for tid in raw:
+            if tid in out:
+                continue
+            try:
+                dep = self.get_task(who, tid)
+            except ApiError:
+                dep = None
+            if not dep or (dep["project"] or "") != (project or ""):
+                raise ApiError(404, f"needed task {tid} was not found in this project")
+            out.append(tid)
+        return out
+
+    def blocked_on(self, t):
+        """What a queued task still waits on, in plain fields. A prerequisite with another owner or project is hidden."""
+        try:
+            ids = json.loads(t.get("needs") or "[]")
+        except ValueError:
+            ids = []
+        out = []
+        for tid in ids:
+            d = self.s.one("SELECT id, title, state, project, owner FROM tasks WHERE id = ?", tid)
+            if d and d["state"] == "done":
+                continue
+            if d and (d["project"] or "") == (t.get("project") or "") and (d["owner"] or "").lower() == (t.get("owner") or "").lower():
+                out.append({"id": d["id"], "title": d["title"] or "Untitled task", "state": d["state"]})
+            else:
+                out.append({"hidden": True})
+        return out
+
+    def sweep_needs(self):
+        """A queued task whose needed task ended for good: failed means the waiter fails (its owner is told); cancelled or
+        missing means it is cancelled quietly. A waiting prerequisite keeps it waiting."""
+        for t in self.s.q("SELECT * FROM tasks WHERE state = 'queued' AND needs IS NOT NULL"):
+            try:
+                ids = json.loads(t["needs"] or "[]")
+            except ValueError:
+                ids = []
+            for tid in ids:
+                d = self.s.one("SELECT id, state, project, owner FROM tasks WHERE id = ?", tid)
+                visible = d and (d["project"] or "") == (t["project"] or "") and (d["owner"] or "").lower() == (t["owner"] or "").lower()
+                name = f"needed task {tid}" if visible else "a needed task"
+                with self.s.tx():
+                    cur = self.s.one("SELECT * FROM tasks WHERE id = ? AND state = 'queued'", t["id"])
+                    if not cur:
+                        break
+                    if d and d["state"] == "failed":
+                        self.set_state(cur, "failed", "backend", outcome="needs_failed", error=f"Did not start: {name} failed.",
+                                       finished_at=now())
+                    elif not d or d["state"] == "cancelled":
+                        self.set_state(cur, "cancelled", "backend", notify=False, outcome="needs_cancelled",
+                                       error=f"Did not start: {name} was cancelled or no longer exists.", finished_at=now())
+                    else:
+                        continue
+                break
+
+    @staticmethod
+    def check_back_delay(step):
+        """`check-back: 15m <what>` (also `check back in 2h`) on a `next` status: seconds to wait, 1 minute to 24 hours."""
+        m = CHECK_BACK_RE.match(step or "")
+        if not m:
+            return None
+        n = int(m.group(1)) * (3600 if m.group(2).lower().startswith("h") else 60)
+        return min(max(n, 60), 86400)
 
     @staticmethod
     def run_limits(b, kind, command=None):
@@ -1166,6 +1282,8 @@ class Backend:
         if st == "waiting":
             if b.get("target_worker") and b["target_worker"] != parent.get("target_worker"):
                 raise ApiError(400, "a follow-up to a waiting task answers it; it cannot change the worker pin")
+            if b.get("needs") or b.get("run_after_minutes") not in (None, ""):
+                raise ApiError(400, "a follow-up to a waiting task answers it in place; it cannot add needs or a later start")
             for flag in ("push", "open_pr", "push_main"):
                 if b.get(flag) and not parent.get(flag):
                     raise ApiError(400, f"task {parent_id} is waiting for an answer. A follow-up answers it and cannot add "
@@ -1195,7 +1313,13 @@ class Backend:
         return self._create(who, body, follow_up=True, held_behind=held["id"] if held else None, public=public)
 
     def public_task(self, t, events=False):
-        out = {k: v for k, v in t.items() if k not in ("prompt_hash", "session_id")}
+        out = {k: v for k, v in t.items() if k not in ("prompt_hash", "session_id", "needs")}
+        if t.get("state") == "queued":
+            # docs/task-dependencies.md: "Waiting on <title>" and "Checks back at ..." instead of the raw gates
+            if t.get("needs"):
+                out["blocked_on"] = self.blocked_on(t)
+            if (t.get("not_before") or 0) > now():
+                out["check_back_at"] = t["not_before"]
         out["gitlink_skipped"] = self.stored_gitlinks(t)
         out["has_report"] = bool(self.s.one("SELECT 1 FROM files WHERE task_id = ? AND kind = 'report'", t["id"]))
         out["artifacts"] = [r["name"] for r in self.s.q("SELECT name FROM files WHERE task_id = ? AND kind = 'artifact' ORDER BY name", t["id"])]
@@ -1367,6 +1491,9 @@ class Backend:
                    " AND (t.target_worker IS NULL OR t.target_worker = ?)"
                    " AND NOT EXISTS (SELECT 1 FROM tasks h WHERE h.id = t.held_behind"
                    " AND h.state NOT IN ('done','failed','cancelled'))"
+                   # needs (docs/task-dependencies.md): claimable only once every needed task is done
+                   " AND NOT EXISTS (SELECT 1 FROM json_each(coalesce(t.needs, '[]')) n"
+                   " LEFT JOIN tasks d ON d.id = n.value WHERE d.state IS NOT 'done')"
                    " AND (t.target_worker IS NOT NULL OR NOT EXISTS (SELECT 1 FROM workers w"
                    " WHERE w.name = t.workspace_host AND w.name != ? AND w.last_seen > ? AND w.draining = 0))")
             args = [now(), worker, worker, now() - 3600]
@@ -1411,6 +1538,21 @@ class Backend:
             out["parent"]["has_bundle"] = bool(self.s.one("SELECT 1 FROM files WHERE task_id = ? AND kind = 'bundle'", t["parent_id"]))
             out["parent"]["report"] = bytes(rep["data"]).decode(errors="replace")[:300_000] if rep else None
         return out
+
+    def wait_wake(self, who, qs):
+        """GET /worker/wake?after=N&wait=S: returns as soon as the wake counter differs from `after`, when a queued task's
+        later start (check-back) comes due, or after `wait` seconds (at most 25). The worker then claims as usual."""
+        self.need(who, "worker")
+        try:
+            after = int(qs.get("after", -1))
+            wait = max(0.0, min(float(qs.get("wait", 20)), 25.0))
+        except ValueError:
+            raise ApiError(400, "after and wait must be numbers")
+        due = self.s.one("SELECT MIN(not_before) AS m FROM tasks WHERE state = 'queued' AND not_before > ?", now())["m"]
+        if due:
+            wait = max(0.0, min(wait, due - time.time() + 0.5))
+        n = self.wake.wait(after, wait)
+        return {"wake": n, "changed": n != after}
 
     def task_states(self, who, qs):
         self.need(who, "worker")
@@ -1612,6 +1754,11 @@ class Backend:
                 q = clean_text(b.get("question"), 8000, "question") or "The worker needs an answer (no question text was given)."
                 on = "human" if t["ask_human"] or b.get("waiting_on") == "human" else "owner"
                 t = self.set_state(t, "waiting", actor, outcome="waiting", question=q, waiting_on=on, **common)
+            elif status == "next" and self.check_back_delay(b.get("next_step")) and t["attempts"] < max(t["max_attempts"], CHECK_BACK_CLAIMS):
+                # A check-back re-queues the same task (same folder and session) after the delay; no slot is held meanwhile.
+                step = clean_text(b.get("next_step"), 4000, "next_step")
+                t = self.set_state(t, "queued", actor, outcome="check_back", next_step=step,
+                                   not_before=now() + self.check_back_delay(step), **common)
             elif status in ("next", "limit") and t["attempts"] < t["max_attempts"]:
                 delay = 0 if status == "next" else min(3600 * 2 ** max(t["attempts"] - 1, 0), 86400)
                 step = clean_text(b.get("next_step"), 4000, "next_step")
@@ -3143,6 +3290,7 @@ def background(backend, stop):
         if stop.is_set():
             break
         for job in (backend.reap, lambda: deliver_once(backend), backend.bus.flush, backend.escalate, backend.watchdog, backend.retention,
+                    backend.sweep_needs,
                     backend.weekly_export, backend.orchestrator_watch):
             try:
                 job()
@@ -3166,7 +3314,7 @@ def route(method, pattern, roles, doc, max_body=MAX_SMALL_BODY):
 
 @route("GET", r"/health", None, "Liveness check, returns the version")
 def r_health(api, who, m, qs, body, h):
-    return {"ok": True, "version": VERSION}
+    return {"ok": True, "version": VERSION, "features": ["wake", "needs", "check_back"]}
 
 
 @route("GET", r"/status", ("admin", "chief", "bot"), "Counts, running and waiting tasks, items due, warnings. A project bot sees only its own")
@@ -3254,6 +3402,11 @@ def r_claim(api, who, m, qs, body, h):
 @route("GET", r"/worker/task-states", ("worker",), "States only (no content) for `ids=a,b,c`, used by cleanup")
 def r_task_states(api, who, m, qs, body, h):
     return api.task_states(who, qs)
+
+
+@route("GET", r"/worker/wake", ("worker",), "Long-poll (`after`, `wait` up to 25 s) until new work may be claimable; then claim")
+def r_wake(api, who, m, qs, body, h):
+    return api.wait_wake(who, qs)
 
 
 @route("POST", r"/tasks/([^/]+)/heartbeat", ("task",), "Extend the lease, get new messages, acknowledge delivered ones")

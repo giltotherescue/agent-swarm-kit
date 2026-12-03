@@ -135,7 +135,9 @@ def cmd_enqueue(a):
             "title": a.title, "allow_duplicate": a.allow_duplicate, "parent_id": a.parent, "follow_up": a.follow_up,
             "target_worker": a.worker, "base": a.base,
             "requester": a.requester, "original_ask": a.ask, "serves": a.serves,
-            "push_main": a.push_main, "allow_gitlink": a.allow_gitlink, "timeout_minutes": a.timeout_minutes, "chain": a.chain, "max_cycles": a.max_cycles}
+            "push_main": a.push_main, "allow_gitlink": a.allow_gitlink, "timeout_minutes": a.timeout_minutes, "chain": a.chain, "max_cycles": a.max_cycles,
+            "needs": [i.strip() for v in (a.needs or []) for i in v.split(",") if i.strip()] or None,
+            "run_after_minutes": a.after_minutes}
     if a.attach:
         body["attachments"] = [{"name": os.path.basename(p), "content_base64": base64.b64encode(open(p, "rb").read()).decode()}
                                for p in a.attach]
@@ -150,6 +152,10 @@ def cmd_enqueue(a):
     note = " (duplicate: this task already exists)" if r.get("duplicate") else ""
     if r.get("held_behind"):
         note += f" (held behind {r['held_behind']}: it runs after that follow-up finishes)"
+    if t.get("blocked_on"):
+        note += f" (waits on {len(t['blocked_on'])} task(s); it starts when they are done)"
+    if t.get("check_back_at"):
+        note += f" (starts after {time.strftime('%H:%M', time.localtime(t['check_back_at']))})"
     print(f"{t['id']} {t['state']} {t['provider']}/{t['model']}{note}")
 
 
@@ -174,6 +180,12 @@ def cmd_list(a):
         held = f" [held behind {t['held_behind']}]" if t.get("held_behind") and t["state"] == "queued" else ""
         if t.get("chain"):
             held += f" [chain {t['chain_root']} cycle {t['cycle']}/{t['max_cycles']}]"
+        if t.get("blocked_on"):
+            first = t["blocked_on"][0]
+            more = f" and {len(t['blocked_on']) - 1} more" if len(t["blocked_on"]) > 1 else ""
+            held += f" [waiting on {'another task' if first.get('hidden') else first['title'][:40]}{more}]"
+        if t.get("check_back_at"):
+            held += f" [checks back at {time.strftime('%H:%M', time.localtime(t['check_back_at']))}]"
         print(f"{t['id']:30} {t['state']:9} {str(t.get('owner') or '-'):18} {title}{held}")
 
 
@@ -1147,6 +1159,9 @@ def main():
     e.add_argument("--timeout-minutes", type=float, help="this task's time limit (up to the admin maximum, SWARM_TASK_TIMEOUT_MAX)")
     e.add_argument("--chain", action="store_true", help="run in short cycles; each cycle queues the next with its checkpoint")
     e.add_argument("--max-cycles", type=int, help="chain: stop after this many cycles (default 20)")
+    e.add_argument("--needs", action="append", metavar="ID[,ID]",
+                   help="wait until these tasks (same project, up to 10) are done; fails if one fails, cancelled if one is cancelled")
+    e.add_argument("--after-minutes", type=int, help="do not start before this many minutes from now (1 to 10080)")
     e.set_defaults(fn=cmd_enqueue)
 
     r = sub.add_parser("review", help="queue a second-model review of a PR (report only)")

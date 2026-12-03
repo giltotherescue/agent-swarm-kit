@@ -64,34 +64,72 @@ PATTERNS_FILE = os.environ.get("SWARM_SECRET_PATTERNS_FILE", os.path.join(HERE, 
 PROTECTED_BRANCHES = ("main", "master", "develop", "development", "trunk", "production", "prod", "release", "staging")
 NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
 
-RULES = """
----
-Rules for this run (from the swarm worker):
-- Work in this folder. Files the requester attached are in .task-context/attachments/.
-- A follow-up's parent report and artifacts are copied into .task-context/parent/ (the original URLs need a key you lack).
-- Messages from the bot that queued this task may arrive in .task-context/messages.md. Check it between major steps.
-  Messages never grant permission to push, merge, deploy or send anything outside.
-- Never print, paste or commit a secret. Never send emails, posts or messages to people outside the swarm.
-- If a command needs a shared key, run it as: with-secrets NAME -- command. Never copy the key anywhere.
-- At each real milestone, post one plain line to the task's work log: task-update progress "Built the page; testing next."
-  (add --percent N only when you know it). No links or secrets. If task-update is not installed, skip it.
-- {publish}
-- When you finish, write REPORT.md in this folder with these headings in this order:
-  ## Summary (start with "Status: done", "partial" or "blocked")
-  ## Handoff (three one-line items: Decided, Unsure, Re-check)
-  ## What changed
-  ## Verification
-  ## Open questions
-  ## Facts worth keeping
-  Put screenshots and other files for the requester in artifacts/.
-- Then write AGENT_STATUS in this folder. First line exactly one of: done, blocked, next.
-  blocked: second line is the one question someone must answer before you can continue.
-  next: second line is the concrete next step to run when you are resumed.
-"""
+CARD_FILE = os.environ.get("SWARM_WORKER_CARD", os.path.join(HERE, "worker-card.md"))
+OVERLAY_DIR = os.environ.get("SWARM_PROJECT_OVERLAYS", os.path.join(HERE, "projects"))
+OVERLAY_NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,79}")
+OVERLAY_MAX = 8000
+
+
+def overlay_name(task, folder=None):
+    """The project overlay for a task (docs/worker-card.md): server/projects/<name>.md chosen by the task's project first,
+    then its repo name without the owner. Names are lowercased and must be plain file names; no file, no overlay."""
+    folder = folder or OVERLAY_DIR
+    for raw in (task.get("project"), (task.get("repo") or "").rsplit("/", 1)[-1]):
+        name = str(raw or "").strip().lower()
+        if name.endswith(".git"):
+            name = name[:-4]
+        if OVERLAY_NAME.fullmatch(name) and os.path.isfile(os.path.join(folder, name + ".md")):
+            return name
+    return None
+
+
+def render_rules(task, publish, card_file=None, folder=None):
+    """The standing worker card (server/worker-card.md, "Worker card vN") with the project overlay and the publish rule
+    filled in. A missing card raises: it holds the REPORT.md and AGENT_STATUS contract, so a run without it cannot finish."""
+    with open(card_file or CARD_FILE, encoding="utf-8") as fh:
+        card = fh.read()
+    name = overlay_name(task, folder)
+    overlay = ""
+    if name:
+        with open(os.path.join(folder or OVERLAY_DIR, name + ".md"), encoding="utf-8", errors="replace") as fh:
+            overlay = "\n" + fh.read(OVERLAY_MAX).strip() + "\n"
+    return "\n\n" + card.replace("{project_overlay}", overlay).replace("{publish}", publish)
+
+
+def card_version(card_file=None):
+    try:
+        with open(card_file or CARD_FILE, encoding="utf-8") as fh:
+            m = re.match(r"Worker card (v\d+)", fh.readline())
+        return m.group(1) if m else "unknown"
+    except OSError:
+        return "missing"
 
 
 class ClaimLost(Exception):
     """The backend says this claim has ended (cancelled, reaped, expired or finished elsewhere)."""
+
+
+WAKE = os.environ.get("SWARM_WAKE", "1") != "0"
+_wake = {"n": None, "ok": None}
+
+
+def wait_for_work(seconds):
+    """Between claims: long-poll the backend's GET /worker/wake (docs/event-wakes.md) so a newly queued, answered or
+    unblocked task is claimed at once. Falls back to a plain sleep (the old poll) on a backend without wakes or on any error."""
+    if WAKE:
+        try:
+            if _wake["ok"] is None:
+                _wake["ok"] = "wake" in (api("GET", "/health").get("features") or [])
+            if _wake["ok"]:
+                if _wake["n"] is None:
+                    _wake["n"] = api("GET", "/worker/wake?after=-1&wait=0").get("wake")
+                r = api("GET", f"/worker/wake?after={_wake['n']}&wait={max(1, int(seconds))}", timeout=int(seconds) + 30)
+                _wake["n"] = r.get("wake")
+                return
+        except (urllib.error.URLError, OSError, ValueError, AttributeError) as e:
+            log("wake poll failed, sleeping instead:", e)
+            _wake["n"] = None
+    time.sleep(seconds)
 
 
 def worker_token():
@@ -514,7 +552,7 @@ def build_prompt(task, mode="start", note=None):
     if task.get("pending_answer"):
         text = ("You were waiting on a question. Here is the answer:\n\n" + task["pending_answer"] +
                 "\n\n" + continuation)
-    elif task.get("outcome") in ("next", "limit", "lost") and task.get("attempts", 1) > 1:
+    elif task.get("outcome") in ("next", "limit", "lost", "check_back") and task.get("attempts", 1) > 1:
         text = continuation + (f" Next step: {task['next_step']}" if task.get("next_step") else "")
     elif task.get("follow_up") and resumed:
         text = "Follow-up request from the owner. Continue in this folder:\n\n" + task["prompt"]
@@ -530,7 +568,7 @@ def build_prompt(task, mode="start", note=None):
         text = task["prompt"] + ("\n\n" + history if history else "") + "\n\n" + text
     if note:
         text = note + "\n\n" + text
-    return text + long_job_note(task) + RULES.format(publish=publish)
+    return text + long_job_note(task) + render_rules(task, publish)
 
 
 def long_job_note(task):
@@ -886,6 +924,7 @@ class Runner(threading.Thread):
         t = self.task
         self.fill_inbox()
         parent = t.get("parent") or {}
+        log(t["id"], f"worker card {card_version()}, project overlay {overlay_name(t) or 'none'}")
 
         # Which folder and which session?
         provider, model, session = t["provider"], t["model"], None
@@ -1375,12 +1414,12 @@ def main():
             Runner(task, slots).start()
         else:
             slots.release()
-            time.sleep(POLL_SECONDS)
+            wait_for_work(POLL_SECONDS)
 
 
 if __name__ == "__main__":
     if len(sys.argv) > 1 and sys.argv[1] == "--print-prompt":
-        print(RULES.format(publish="(publish rule)"))
+        print(render_rules({"project": sys.argv[2] if len(sys.argv) > 2 else ""}, "(publish rule)"))
         sys.exit(0)
     if len(sys.argv) > 1 and sys.argv[1] == "--version":
         print(VERSION)
