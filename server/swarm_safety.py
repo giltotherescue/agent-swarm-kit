@@ -155,6 +155,15 @@ class Safety:
                        " ORDER BY scope = '*' DESC LIMIT 1", str(project or ""))
         return {"stopped": True, "scope": r["scope"], "reason": r["reason"], "set_at": r["set_at"]} if r else {"stopped": False}
 
+    def project_settings(self, project):
+        exact = self.be.project(project)
+        if exact or not project:
+            return exact
+        matches = self.s.q("SELECT * FROM projects WHERE lower(name) = lower(?) LIMIT 2", project)
+        if len(matches) > 1:
+            raise SafetyError(409, "project name is ambiguous: use its registered spelling")
+        return self.be.shape_project(matches[0]) if matches else None
+
     def set_stop(self, who, b):
         scope = str(b.get("scope") or "").strip()
         stopped = b.get("stopped")
@@ -245,7 +254,7 @@ class Safety:
                 if legacy and (legacy["kind"], legacy["count"], legacy["what"]) == declaration:
                     prior = legacy
             if not prior:
-                proj = self.be.project(t["project"]) if t["project"] else None
+                proj = self.project_settings(t["project"])
                 tier, cap = tier_of(proj), caps_for(proj)[kind]
                 used = self.s.one("SELECT coalesce(sum(count), 0) AS n FROM safety_requests WHERE task_id = ? AND kind = ?"
                                   " AND state IN ('allowed','released')", t["id"], kind)["n"]

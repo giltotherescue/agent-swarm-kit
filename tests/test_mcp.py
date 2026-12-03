@@ -163,6 +163,32 @@ class McpCase(unittest.TestCase):
         o = self.task(owner="other-bot", project="other", prompt="theirs")
         self.assertIn("may read", self.tool("file_task", {"prompt": "x", "follow_up": o}, error=True)["error"])
 
+    def test_chief_follow_up_preserves_parent_owner_and_pull_request(self):
+        parent = self.task(branch="agent/first", pr_number=17)
+        self.api.s.run("UPDATE tasks SET state = 'done' WHERE id = ?", parent)
+
+        out = self.tool("file_task", {"prompt": "Continue the work", "follow_up": parent}, tok=self.tok["chief"])
+        child = out["task"]["id"]
+        row = self.api.s.one("SELECT owner, branch, pr_number FROM tasks WHERE id = ?", child)
+        self.assertEqual(row, {"owner": "acme-bot", "branch": "agent/first", "pr_number": 17})
+        self.assertEqual(self.tool("get_task_status", {"task_id": child})["task"]["parent_id"], parent)
+
+    def test_worker_cannot_fetch_pinned_chief_agent_token(self):
+        self.b.claim()
+        self.b.req("POST", "/orchestrators", {"name": "steward", "worker_id": "w1", "project": "acme", "brief": "Triage work"})
+        agent = {"kind": "orchestrator", "wake": "tmux", "orchestrator": "steward"}
+        self.b.req("PUT", "/bus/agents/chief-bot", agent, expect=201)
+        path = "/bus/agents/chief-bot/token?worker=w1"
+        self.assertEqual(self.b.call("GET", path, tok=WORKER)[0], 404)
+        self.b.req("GET", path)
+
+        self.b.req("PUT", "/bus/agents/other-bot", agent)
+        path = "/bus/agents/other-bot/token?worker=w1"
+        self.assertTrue(self.b.req("GET", path, tok=WORKER)["token"] == self.tok["other"])
+        self.b.bot("manager-alias", role="chief")
+        self.b.req("PUT", "/bus/agents/steward", dict(agent, aliases=["manager-alias"]), expect=201)
+        self.assertEqual(self.b.call("GET", "/bus/agents/steward/token?worker=w1", tok=WORKER)[0], 404)
+
     def test_script_tasks_are_not_continued_over_mcp(self):
         # a follow-up or an answer would run the parent's command again, so both are refused like a new script
         done = self.task(command="echo hi", prompt="run it")

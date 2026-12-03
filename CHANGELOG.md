@@ -240,6 +240,10 @@ Fix: the health check failed on a healthy 0.8.1 install.
 
 ## Unreleased
 
+- MCP follow-ups keep the parent's owner, and worker credentials cannot retrieve Chief agents' bus tokens.
+- Restricted tasks no longer receive private autonomy guidance. Edited goal approvals do not confirm a goal, and Tell acknowledgments do not count as clean approval evidence.
+- Outbound checks honor registered project tiers and caps when only the project's spelling case differs.
+
 Docs and templates: meeting mode and manager-message rules, from Gil and a kit user (2026-11-23).
 
 - `templates/chief-of-staff.md`: new "Live calls with the human", "Messages to managers" and "Push work to workers" sections.

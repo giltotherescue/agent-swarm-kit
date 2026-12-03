@@ -3798,7 +3798,7 @@ def r_bus_retire(api, who, m, qs, body, h):
     return {"ok": True, "name": n}
 
 
-@route("GET", r"/bus/agents/([^/]+)/token", ("admin", "worker"), "The agent's token. Admin: any. Worker token: the `worker` query is required and the agent's orchestrator must be pinned to that worker name (the name is self-declared: the kit has one shared worker token)")
+@route("GET", r"/bus/agents/([^/]+)/token", ("admin", "worker"), "The agent's token. Admin: any. Worker token: no Chief agents; the `worker` query is required and the agent's orchestrator must be pinned to that worker name (the name is self-declared: the kit has one shared worker token)")
 def r_bus_token(api, who, m, qs, body, h):
     a = api.bus.resolve(swarm_bus.norm_name(urllib.parse.unquote(m[0])))
     if not a:
@@ -3807,7 +3807,7 @@ def r_bus_token(api, who, m, qs, body, h):
         raise ApiError(410, f"agent {a['name']} is retired")
     if who["role"] != "admin":
         o = api.orch_row(a["orchestrator"]) if a["orchestrator"] else None
-        if not o:
+        if not o or swarm_mcp.Caller(api, {"role": "agent", "bot": None, "agent": a}).manager:
             raise ApiError(404, "not found")
         if not qs.get("worker"):
             raise ApiError(400, "the worker query (your worker name) is required")

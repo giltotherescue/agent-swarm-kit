@@ -51,6 +51,8 @@ swarmctl rq file --project acme --key launch-headline --type fyi --kind copy --t
   --requester acme-bot --original-ask "Keep the launch page fresh" --serves "acme launch"
 ```
 
+Approving a Tell card as-is records an acknowledgment, not a clean approval toward more freedom. Older acknowledgments linked to Tell cards also do not count, even if the ledger still calls them approvals.
+
 Rejecting a Tell card is your undo: the kind drops one level and the bot's decision message says "Undo asked" with the undo text. Shortcut: `swarmctl autonomy undo acme ITEM_ID`.
 
 ## The nightly pass
@@ -87,7 +89,7 @@ swarmctl rules retire acme RULE_ID       # or restore
 
 ## What workers get
 
-At claim time the task carries `autonomy` (the levels, the note and a brief block of at most 15 lines) and `rules` (core plus the tag sets matching the task). A task's tags are the `tags` it was queued with plus `kind:KIND` for kinds its title or brief names. The worker writes the rules to `.task-context/rules.md` and puts the brief block (with one pointer line to that file) before its operating rules. Script and review tasks get neither.
+At claim time the task carries `autonomy` (the levels, the note and a brief block of at most 15 lines) and `rules` (core plus the tag sets matching the task). A task's tags are the `tags` it was queued with plus `kind:KIND` for kinds its title or brief names. The worker writes the rules to `.task-context/rules.md` and puts the brief block (with one pointer line to that file) before its operating rules. Untrusted-input, command, script, review, and PR review tasks get neither.
 
 ## Outcome goal
 
@@ -98,7 +100,7 @@ swarmctl goal set acme --statement "Grow paying customers" --metric "paying cust
 swarmctl goal confirm acme --version 1
 ```
 
-Changing the statement, metric, target or date makes a new version that needs a new yes; a new current value alone keeps the confirmation. `--ask` files a sign-off card (server-filed); approving it confirms the version it named, and nothing if the goal changed since. A bot cannot revise a confirmed goal.
+Changing the statement, metric, target or date makes a new version that needs a new yes; a new current value alone keeps the confirmation. `--ask` files a sign-off card (server-filed); approving it as filed confirms the version it named. An approval with edited text or for a stale version is recorded without confirming the goal. A bot cannot revise a confirmed goal.
 
 ## Routes
 

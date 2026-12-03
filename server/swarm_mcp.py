@@ -326,7 +326,7 @@ def file_task(caller, a):
 
 
 def task_body(caller, who, a, prompt):
-    b = {"prompt": prompt, "owner": who["bot"]}
+    b = {"prompt": prompt}
     for k in ("project", "repo", "kind", "model", "title", "base", "requester", "original_ask", "serves"):
         if a.get(k) not in (None, ""):
             b[k] = str(a[k])
@@ -337,8 +337,10 @@ def task_body(caller, who, a, prompt):
             b[k] = True
     if a.get("follow_up"):
         b["follow_up"] = a["follow_up"]   # inherits the parent's publishing flags (never push to main, checked above)
-    elif not b.get("open_pr") and not b.get("push"):
-        b["report_only"] = True           # the safe default: no publishing flag means report-only
+    else:
+        b["owner"] = who["bot"]
+        if not b.get("open_pr") and not b.get("push"):
+            b["report_only"] = True       # the safe default: no publishing flag means report-only
     if a.get("idempotency_key"):
         key = f"mcp:{caller.agent['name']}:{a['idempotency_key']}"
         b["idempotency_key"] = "mcp-" + hashlib.sha256(key.encode()).hexdigest()[:40]
