@@ -3,7 +3,7 @@
 Every worker run ends with the same standing rules: [`server/worker-card.md`](../server/worker-card.md). Its first
 line names its version ("Worker card v2"). The brief sets the goal; the card sets the limits the brief cannot lift.
 
-The card has five parts:
+The card has six parts:
 
 - **How to work.** Aim high, own the outcome, prove "done" with evidence, say plainly what you could not check.
 - **When to stop and ask.** Irreversible steps, anything outside the task's rights, two readings of the brief that lead to
@@ -12,6 +12,8 @@ The card has five parts:
   without the human's yes, `outbound check` before any send or production change.
 - **Other tasks on this project.** Stay on your own branch, read and post promises with `task-siblings`
   ([siblings.md](siblings.md)).
+- **Records and messages.** Read `.task-context/messages.md` between steps, post milestones with `task-update progress`,
+  and use `check-back: 15m ...` to look at something again later.
 - **The finish contract.** The publishing rule for this task, the REPORT.md headings, the human-readable artifact
   (below) and AGENT_STATUS (`done`, `blocked`, `next`, or `next` with `check-back: 15m ...`).
 
