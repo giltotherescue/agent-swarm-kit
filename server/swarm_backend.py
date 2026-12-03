@@ -58,6 +58,7 @@ from zoneinfo import ZoneInfo
 import swarm_bus
 import swarm_gitlink
 import swarm_health
+import swarm_mcp
 import swarm_review
 
 VERSION = "0.8.2"
@@ -3303,11 +3304,12 @@ ROUTES = []
 EVERYONE = ("admin", "chief", "bot", "worker", "task", "agent")
 
 
-def route(method, pattern, roles, doc, max_body=MAX_SMALL_BODY):
-    """roles=None means public. Role and token are checked before any body is read."""
+def route(method, pattern, roles, doc, max_body=MAX_SMALL_BODY, auth=None, raw=False):
+    """roles=None means public. Role and token are checked before any body is read. `auth(api, headers)` replaces who()
+    for one route (the MCP front door); `raw` passes the body as bytes instead of a parsed JSON object."""
     def deco(fn):
         ROUTES.append({"method": method, "rx": re.compile("^" + pattern + "$"), "fn": fn, "roles": roles,
-                       "doc": doc, "max_body": max_body, "pattern": pattern})
+                       "doc": doc, "max_body": max_body, "pattern": pattern, "auth": auth, "raw": raw})
         return fn
     return deco
 
@@ -3777,6 +3779,25 @@ def r_review_close(api, who, m, qs, body, h):
     return review_call(api.review.close, who, m[0], body)
 
 
+# ---- MCP front door (docs/mcp.md; logic in server/swarm_mcp.py) ----
+def mcp_auth(api, headers):
+    try:
+        return swarm_mcp.authenticate(api, headers)
+    except swarm_mcp.HttpError as e:
+        raise ApiError(e.status, e.message, {"hint": e.hint} if e.hint else None)
+
+
+@route("POST", r"/mcp", ("agent",), "MCP (Model Context Protocol) JSON-RPC: file, follow and answer tasks, read review cards. "
+       "Bus agent token only; every other token gets 403", auth=mcp_auth, raw=True)
+def r_mcp(api, who, m, qs, body, h):
+    return Reply(*swarm_mcp.handle(api, who, body, h))
+
+
+@route("GET", r"/mcp", None, "Always 405: the MCP endpoint has no SSE stream; POST JSON-RPC instead")
+def r_mcp_get(api, who, m, qs, body, h):
+    return Reply(405, {"error": "POST JSON-RPC messages to /mcp; this server has no SSE stream"})
+
+
 def permission_table():
     """The permission matrix, as published in docs/backend.md."""
     cols = list(EVERYONE)
@@ -3837,7 +3858,7 @@ class Handler(BaseHTTPRequestHandler):
                 if self.api.limiter.blocked(client):
                     raise ApiError(429, "too many failed logins from this address; wait a few minutes")
                 try:
-                    who = self.api.who(self.headers.get("Authorization"))
+                    who = r["auth"](self.api, self.headers) if r["auth"] else self.api.who(self.headers.get("Authorization"))
                 except ApiError as e:
                     if e.status == 401:
                         self.api.limiter.fail(client)
@@ -3856,7 +3877,7 @@ class Handler(BaseHTTPRequestHandler):
             if len(raw) != length:
                 raise ApiError(400, "body shorter than Content-Length")
             body_read = True
-            if r["fn"] is r_put_file:
+            if r["fn"] is r_put_file or r["raw"]:
                 body = raw
             else:
                 try:

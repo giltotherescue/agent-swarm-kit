@@ -128,6 +128,8 @@ The table below is generated from the code (`python3 server/swarm_backend.py --p
 | POST | `/review/items/ID/decision` | yes | yes | no | no | no | no | Decide: `action` approve, changes or reject, with the `content_hash` read from the item (409 stale and nothing recorded on a mismatch), `note`, `edited_text`, `option`, `revision` |
 | POST | `/review/items/ID/ack` | yes | yes | yes | no | no | yes | Acknowledge a decision once consumed (`revision`). Bot and bus agent: own only |
 | POST | `/review/items/ID/close` | yes | yes | yes | no | no | yes | Withdraw an open item (`reason`). Bot and bus agent: own only |
+| POST | `/mcp` | no | no | no | no | no | yes | MCP (Model Context Protocol) JSON-RPC: file, follow and answer tasks, read review cards. Bus agent token only; every other token gets 403 |
+| GET | `/mcp` | public | public | public | public | public | public | Always 405: the MCP endpoint has no SSE stream; POST JSON-RPC instead |
 
 Body fields for `POST /tasks`: `prompt` (required), `project`, `repo`, `provider`, `model`, `owner`, `kind`, `title`, `report_only`, `push`, `push_main`, `open_pr`, `pr_number`, `branch`, `ask_human`, `untrusted_input`, `command`, `idempotency_key`, `allow_duplicate`, `follow_up`, `max_attempts`, `attachments` (`[{name, content_base64}]`, 20 files, 25 MB each).
 
