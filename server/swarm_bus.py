@@ -143,8 +143,9 @@ class Bus:
         a = self.s.one("SELECT name, token_gen, retired_at FROM agents WHERE name = ?", str(name or ""))
         return self.mint(a["name"], a["token_gen"]) if a and not a["retired_at"] else None
 
-    def agent_from_token(self, token):
-        """The agent row this token acts as, or None. Touches last_seen_at at most once a minute."""
+    def agent_from_token(self, token, touch=True):
+        """The agent row this token acts as, or None. Touches last_seen_at at most once a minute (not with touch=False:
+        the MCP front door, so a person's client never makes a bot look reachable)."""
         t = str(token or "")
         if not t.startswith("ab_"):
             return None
@@ -157,7 +158,7 @@ class Bus:
         if not hmac.compare_digest(t, self.mint(a["name"], a["token_gen"])):
             return None
         n = self.now()
-        if not a["last_seen_at"] or n - a["last_seen_at"] > SEEN_REFRESH:
+        if touch and (not a["last_seen_at"] or n - a["last_seen_at"] > SEEN_REFRESH):
             self.s.run("UPDATE agents SET last_seen_at = ? WHERE name = ?", n, a["name"])
             a["last_seen_at"] = n
         return a
