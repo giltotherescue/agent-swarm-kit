@@ -115,7 +115,7 @@ ids=$(python3 idle-bots.py bot-a bot-b bot-c) || exit 0   # check failed: wake n
 
 ## Efficient manager routines
 
-A pattern for a Chief of Staff or other manager routine, from Gil's 2026-11-21 optimization:
+A pattern for a Chief of Staff or other manager routine, from a 2026-11-21 cost optimization:
 
 - **Cheap state checks first, deep reads only on change.** Check the queue, the log, and card and chat activity timestamps. Read a project in depth only if something changed since the last run. If nothing changed, end quietly.
 - **No overlapping schedules.** Example: a heartbeat every 8 hours (7am, 3pm, 11pm) plus a 2-hour idle check that skips the hours the heartbeat already covers.

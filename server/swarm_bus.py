@@ -670,9 +670,11 @@ class Bus:
                            else f"{to['name']} has been unreachable for {round(waited / 3600)} hours")
                     ask = f"{why}: {r['reason']}.{what} Needs a human to look."
                     self.be.alert(f"bus-escalate:{to['name']}:{a['unreachable_since']}", ask, actor="agent-bus")
-                    gil = self.s.one("SELECT name FROM agents WHERE name = 'gil' AND retired_at IS NULL")
-                    if gil and gil["name"] != to["name"]:
-                        self.send({"from": SYSTEM, "to": "gil", "thread": "alerts", "urgent": True, "reply_expected": False,
+                    # The human's own bus agent (kind human, not the alert agent); the oldest one if several are registered.
+                    human = self.s.one("SELECT name FROM agents WHERE kind = 'human' AND retired_at IS NULL AND name != ?"
+                                       " ORDER BY created_at, name LIMIT 1", self.alert_agent)
+                    if human and human["name"] != to["name"]:
+                        self.send({"from": SYSTEM, "to": human["name"], "thread": "alerts", "urgent": True, "reply_expected": False,
                                    "client_msg_id": f"escalate:{to['name']}:{a['unreachable_since']}", "body": ask}, now=now)
         except Exception as e:
             print("bus unreachable alert failed", repr(e), file=sys.stderr, flush=True)

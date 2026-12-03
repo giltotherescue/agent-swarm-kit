@@ -50,12 +50,12 @@ or whitespace-only keeps the stored values. Items filed before this rule can sti
 problem at once (`errors`). Text that looks like a secret is refused and not stored.
 
 ```sh
-swarmctl rq file --project offerrun --key pricing-2026-11 --title 'Price the starter plan at $49 or $79?' \
+swarmctl rq file --project acme-shop --key pricing-2026-11 --title 'Price the starter plan at $49 or $79?' \
   --rec '$49' --option '$49' --option '$79' --link https://example.com/pricing-draft \
-  --requester Dana --original-ask 'What should the starter plan cost?' --serves 'Offerrun pricing goal'
+  --requester Dana --original-ask 'What should the starter plan cost?' --serves 'acme-shop pricing goal'
 
 curl -sS -X PUT "$SWARM_URL/review/items" -H "Authorization: Bearer $(cat "$BUS_TOKEN_FILE")" -H 'content-type: application/json' \
-  -d '{"project":"offerrun","key":"pricing-2026-11","title":"Price the starter plan at $49 or $79?","recommendation":"$49","requester":"Dana","original_ask":"What should the starter plan cost?","serves":"Offerrun pricing goal",
+  -d '{"project":"acme-shop","key":"pricing-2026-11","title":"Price the starter plan at $49 or $79?","recommendation":"$49","requester":"Dana","original_ask":"What should the starter plan cost?","serves":"acme-shop pricing goal",
        "options":[{"label":"$49","reason":"More signups in week one","suggested":true},{"label":"$79"}]}'
 ```
 
@@ -95,7 +95,7 @@ Right after the decision is recorded, the backend looks for the filing bot's bus
 - **It has one:** an urgent bus message from `agent-control` on thread `review:ID`, client id `review:ID:REVISION`, `reply_expected` false. A webhook bot is woken at once, a tmux orchestrator gets it typed, a poll agent finds it in its inbox. `meta` is `{kind: "review_decision", item_id, key, project, decision, revision, option}`.
 
   ```text
-  [review-decision] item=r3f2... key=pricing-2026-11 project=offerrun decision=approve revision=1
+  [review-decision] item=r3f2... key=pricing-2026-11 project=acme-shop decision=approve revision=1
 
   Type: decision · decided by admin
 
@@ -138,4 +138,4 @@ A bot that cannot take a webhook can register as a poll agent and check in on it
 
 Kept out on purpose to keep this small: the dashboard page (and with it the Review detail redesign, the AI-written card
 summary, Cmd-K quick search, jump to the next card, the shared header and copy-link UX and the live work log panel; the
-kit has no web UI beyond the read-only `/bus` page, and has `rq search`, `rq show` and `swarmctl worklog` instead), meeting flags, SLA and held-feedback alerts, batches and sync, media uploads, `[NEED: ...]` fill-ins and variants, comments and version snapshots, expiry, the legacy `/gil-items` migration, linked-task and parent-task propagation with its retry ledger, an activity-log row per decision, idempotency keys on decisions, and a retry sweep for decisions whose bus send failed (the bot still finds them in its answered, unacked list).
+kit has no web UI beyond the read-only `/bus` page, and has `rq search`, `rq show` and `swarmctl worklog` instead), meeting flags, SLA and held-feedback alerts, batches and sync, media uploads, `[NEED: ...]` fill-ins and variants, comments and version snapshots, expiry, the legacy item-list migration, linked-task and parent-task propagation with its retry ledger, an activity-log row per decision, idempotency keys on decisions, and a retry sweep for decisions whose bus send failed (the bot still finds them in its answered, unacked list).

@@ -46,7 +46,7 @@ def text_pane(text, **kw):
 
 
 class RealCapturesTest(unittest.TestCase):
-    """Claude Code v2.1 panes captured on gil-worker-1 (the prompt is ❯ plus a no-break space)."""
+    """Claude Code v2.1 panes captured on primary-worker-1 (the prompt is ❯ plus a no-break space)."""
 
     def test_captures(self):
         for name, draft, menu in (("menu", True, True), ("idle", False, False), ("bypass", False, False),

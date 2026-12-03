@@ -41,7 +41,7 @@ class ActivityTest(unittest.TestCase):
                                ({"summary": "x" * 601}, 400), ({"kind": "result"}, 400),
                                ({"link": "https://example.com/preview?private=value"}, 400),
                                ({"lasting": True}, 400), ({"kind": "decision"}, 400),
-                               ({"decider": "bot"}, 400), ({"kind": "decision", "decider": "gil"}, 400),
+                               ({"decider": "bot"}, 400), ({"kind": "decision", "decider": "owner1"}, 400),
                                ({"kind": "decision", "decider": "owner"}, 403),
                                ({"kind": "decision", "decider": "delegated"}, 403), ({"project": "other"}, 404)):
             with self.subTest(fields=fields):
@@ -109,7 +109,7 @@ class ActivityTest(unittest.TestCase):
         self.assertEqual(self.backend.req("GET", route + "&decider=bot", tok=self.bot)["entries"], [])
         self.assertEqual(len(self.backend.req("GET", route + "&bot=project-bot", tok=self.bot)["entries"]), 2)
         self.assertEqual(len(self.backend.req("GET", route + f"&since={start + 3600}", tok=self.bot)["entries"]), 2)
-        self.backend.req("GET", route + "&decider=gil", tok=self.bot, expect=400)
+        self.backend.req("GET", route + "&decider=owner1", tok=self.bot, expect=400)
         cross = dict(project="cross-project", kind="activity", summary="Rotated the shared runner")
         self.assertEqual(self.backend.req("POST", "/activity-log", cross, tok=self.other)["entry"]["bot"], "other-bot")
         self.backend.req("GET", "/activity-log?project=cross-project", tok=self.other, expect=404)

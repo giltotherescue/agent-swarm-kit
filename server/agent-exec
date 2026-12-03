@@ -104,7 +104,7 @@ def clean_env(task=None, timeout=None, agent_env=None, task_env=None):
     if timeout:
         env["SWARM_TASK_TIMEOUT"] = str(timeout)
     for pair in (task_env or "").split(","):
-        # Per-task values from the runner (for example CLOZY_TEST_BASE=origin/main); agent.env below wins.
+        # Per-task values from the runner (for example SHOPBOT_TEST_BASE=origin/main); agent.env below wins.
         k, _, v = pair.partition("=")
         if re.match(r"^[A-Z][A-Z0-9_]*$", k) and not k.startswith("SWARM_") and re.match(r"^[A-Za-z0-9][A-Za-z0-9._/-]*$", v):
             env[k] = v

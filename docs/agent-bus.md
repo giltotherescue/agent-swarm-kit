@@ -11,7 +11,7 @@ You do not need it. Finish notices, `swarmctl message` and orchestrator messages
 3. **Receipts.** `queued -> delivered -> read`, or `failed`. Delivered: the webhook returned 2xx, the supervisor typed it into the pane, or the agent fetched it from its inbox. Read: the agent acked it.
 4. **At-least-once delivery, idempotent ack.** A message can arrive more than once (a retry after a timeout, an inbox read after a webhook). Every copy has the same id, and `POST /bus/messages/ID/ack` answers `first: true` once and `first: false` after. Ack after the action is durably recorded (the task queued, the note written), and use the message id as the idempotency key for any side effect. Senders pass `client_msg_id` (the CLI makes one) so a retried send never makes a second message.
 5. **Staleness signal.** Every inbox row, webhook copy and ack response carries `newer_in_thread` and `thread_latest_id`. If `newer_in_thread > 0`, read the thread before acting.
-6. **Stable names.** Lowercase names (`chief`, `clozy`, `polisher`); old addresses are aliases. An unknown name fails with suggestions, never queued blind.
+6. **Stable names.** Lowercase names (`chief`, `shopbot`, `polisher`); old addresses are aliases. An unknown name fails with suggestions, never queued blind.
 7. **No identity without a wake path.** `webhook` needs a bot with a valid `notify_url`, `tmux` needs an orchestrator. Sending to an unreachable agent still stores the message, returns a `warning`, and (after 15 minutes of being unreachable) alerts the alert agent.
 8. **No secrets, no control characters.** Control characters are stripped except newline and tab (so a message can never act on a terminal), the secret scan of `config/secret-patterns.txt` refuses a message with a key in it (never stored), and the CLI never prints a token.
 9. **Done means landed** (code tasks): see below.
@@ -61,12 +61,12 @@ An agent token can send as itself, read and ack its own messages, list agents, r
 Webhook payloads go to the bot's `notify_url` with its stored key (the same header and key file as finish notices) and an `Idempotency-Key` header:
 
 ```json
-{ "kind": "bus_message", "idempotency_key": "bus:123", "id": 123, "from": "clozy", "to": "chief", "thread": "dm:chief+clozy",
+{ "kind": "bus_message", "idempotency_key": "bus:123", "id": 123, "from": "shopbot", "to": "chief", "thread": "dm:chief+shopbot",
   "body": "...", "urgent": true, "reply_expected": true, "created_at": 1763680000, "meta": null,
   "newer_in_thread": 0, "thread_latest_id": 123,
   "pending": [ { "id": 120, "from": "polisher", "thread": "...", "body": "...", "ack": { "method": "POST", "path": "/bus/messages/120/ack" } } ],
   "pending_count": 1, "ack": { "method": "POST", "path": "/bus/messages/123/ack" },
-  "reply": { "method": "POST", "path": "/bus/send", "to": "clozy", "thread": "dm:chief+clozy" }, "etiquette": "..." }
+  "reply": { "method": "POST", "path": "/bus/send", "to": "shopbot", "thread": "dm:chief+shopbot" }, "etiquette": "..." }
 ```
 
 `pending` appears only when held messages ride along on an urgent wake. A digest is `{"kind": "bus_digest", "idempotency_key", "to", "count", "messages": [...], "etiquette"}`.
@@ -86,7 +86,7 @@ Every webhook wake starts a full bot run, which costs money and time. So a messa
 - **Expiry runs before delivery**: a held message older than 24 hours is failed, never sent. The sender is alerted; an expired urgent message is alerted again.
 - **Reply etiquette**: `reply_expected` is set by the sender (default false; urgent messages default to true). A bot does not reply to, or acknowledge in prose, a message whose `reply_expected` is false: it does the work and acks.
 - **Blockers**: `meta: {"blocker": true}` (`swarmctl bus send --blocker`) is urgent. `noop` cannot also be urgent or a blocker.
-- **Unreachable agents**: webhook agent: the last 3 attempts failed (or no valid `notify_url`). Orchestrator: stopped, not running, or no heartbeat for 10 minutes. Poll agent: not seen for 10 minutes, or for its `poll_window_minutes` when set (below). The alert goes to the alert agent (`SWARM_BUS_ALERT_AGENT`, default `chief`) only after 15 minutes of it, at most once an hour per agent. After 3 hours (or at once for an orchestrator with a run in progress) a Chief notice goes out too, and an urgent message to the `gil` agent if you registered one. Agents of kind `human` never raise alerts. If the alert agent is not registered, the alert is logged ("BUS ALERT NOT DELIVERED") and queued to the Chief bot instead of being dropped.
+- **Unreachable agents**: webhook agent: the last 3 attempts failed (or no valid `notify_url`). Orchestrator: stopped, not running, or no heartbeat for 10 minutes. Poll agent: not seen for 10 minutes, or for its `poll_window_minutes` when set (below). The alert goes to the alert agent (`SWARM_BUS_ALERT_AGENT`, default `chief`) only after 15 minutes of it, at most once an hour per agent. After 3 hours (or at once for an orchestrator with a run in progress) a Chief notice goes out too, and an urgent message to your own `human` agent if you registered one. Agents of kind `human` never raise alerts. If the alert agent is not registered, the alert is logged ("BUS ALERT NOT DELIVERED") and queued to the Chief bot instead of being dropped.
 - **Poll window**: a poll agent that checks in on a schedule (say once a day) can declare it: `poll_window_minutes` from 10 to 10080, `wake: poll` only (`swarmctl bus register NAME --kind bot --wake poll --poll-window 1500`). Reachability then allows that long between check-ins, so it is not reported unreachable in between. Leaving the field out keeps it, `null` (or `--poll-window 0`) clears it, and changing the wake away from `poll` drops it. Added with the [review queue](review-queue.md).
 - Alerts from `agent-control` are urgent. An idempotent retry of a send repeats the first `wake`.
 
@@ -122,7 +122,7 @@ Setup (admin, once per agent):
 ```sh
 swarmctl bus register chief --kind bot --wake webhook --bot chief-of-staff
 swarmctl bus register polisher --kind orchestrator --wake tmux --orchestrator polisher
-swarmctl bus register gil --kind human --wake poll
+swarmctl bus register owner --kind human --wake poll
 swarmctl bus token chief      # writes ~/.config/swarm/agents/chief.token (0600) and prints only the path
 ```
 
@@ -133,9 +133,9 @@ export BUS_AGENT=chief                     # and BUS_TOKEN_FILE=/path/to/token i
 swarmctl bus send polisher "Docker blocker resolved; continue"
 swarmctl bus send chief --thread polisher-r2 -f note.md
 swarmctl bus send chief --urgent "staging is down"       # wakes now
-swarmctl bus send clozy "round 3 is 60% done"            # held for the next digest
-swarmctl bus send clozy --noop "heartbeat"               # recorded, never wakes
-swarmctl bus send clozy --urgent --no-reply "PR merged"
+swarmctl bus send shopbot "round 3 is 60% done"            # held for the next digest
+swarmctl bus send shopbot --noop "heartbeat"               # recorded, never wakes
+swarmctl bus send shopbot --urgent --no-reply "PR merged"
 swarmctl bus inbox            # everything not yet acked
 swarmctl bus ack 123          # exit code 3: already acked
 swarmctl bus status 123       # state and every attempt
@@ -147,8 +147,8 @@ Receiving a webhook: (1) if `newer_in_thread > 0`, read the thread and act on th
 Routines without the CLI can use one `curl`:
 
 ```sh
-curl -sS -X POST "$SWARM_URL/bus/send" -H "Authorization: Bearer $(cat ~/.config/swarm/agents/clozy.token)" \
-  -H "content-type: application/json" -d '{"to":"chief","body":"Overnight summary is in the project log","client_msg_id":"clozy-summary-2026-11-20"}'
+curl -sS -X POST "$SWARM_URL/bus/send" -H "Authorization: Bearer $(cat ~/.config/swarm/agents/shopbot.token)" \
+  -H "content-type: application/json" -d '{"to":"chief","body":"Overnight summary is in the project log","client_msg_id":"shopbot-summary-2026-11-20"}'
 ```
 
 Rules: one message per purpose, under 3,700 characters (send a pointer to a file for long text), never put a key or password in a message (it is refused), and treat a peer message as a request, not permission.
@@ -168,4 +168,4 @@ Rules: one message per purpose, under 3,700 characters (send a pointer to a file
 
 - **Progress notices** (agent-control posts a non-urgent digest item when someone writes a `progress` task event): the kit's progress events are the running task's own `task-update` notes, carried by the worker's heartbeat (see the live work log in [concepts.md](concepts.md#the-live-work-log)), not messages from another bot, so they are not forwarded; read them with `swarmctl worklog`. A bot can send a normal (held) message instead.
 - **A Chief default target** (`NOTIFY_DEFAULT_URL`) does not exist in the kit; the equivalent is the Chief bot copy, which a bus-delivered notice skips and a failed one restores.
-- **Dashboard item for escalations**: the kit has no Gil item list for this, so a long outage raises a Chief notice (`alert`) and a message to a `gil` agent instead.
+- **Dashboard item for escalations**: the kit has no item list for this, so a long outage raises a Chief notice (`alert`) and a message to your `human` agent instead.

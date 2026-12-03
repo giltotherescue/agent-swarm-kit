@@ -463,7 +463,7 @@ def repo_default_branch(repo, cwd=None):
     return m[1] if m else ""
 
 
-DEFAULT_TASK_BASE_ENV = "clozy=CLOZY_TEST_BASE"
+DEFAULT_TASK_BASE_ENV = "shopbot=SHOPBOT_TEST_BASE"
 _ENV_NAME = re.compile(r"^[A-Z][A-Z0-9_]*$")
 _BRANCH_OK = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]*$")
 

@@ -296,7 +296,7 @@ sudo swarmctl bus token marketing-bot
 
 `bus token` writes the token to a file with mode 600 and prints only the path. Move that file into the bot's
 secret storage through the secret request form, never chat. Register yourself (the Chief of Staff) the same
-way, plus `swarmctl bus register gil --kind human --wake poll` for the owner. Do not add `--notices bus`
+way, plus `swarmctl bus register owner --kind human --wake poll` for the owner. Do not add `--notices bus`
 until the bot has been told how to read bus messages (`docs/agent-bus.md`, "Using the bus").
 
 If something here does not work for you (no cloud-init at the provider, or you would rather type it

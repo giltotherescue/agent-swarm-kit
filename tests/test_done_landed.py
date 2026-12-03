@@ -14,7 +14,7 @@ class LandedTest(unittest.TestCase):
     def setUpClass(cls):
         cls.b = Backend()
         cls.api = cls.b.api
-        cls.b.bot("clozy-bot", url="http://127.0.0.1:9/clozy")
+        cls.b.bot("shopbot-bot", url="http://127.0.0.1:9/shopbot")
         cls.n = 0
 
     @classmethod
@@ -22,15 +22,15 @@ class LandedTest(unittest.TestCase):
         cls.b.close()
 
     def run_task(self, create=None, status="done", **finish):
-        """Queue a repo task owned by clozy-bot, claim and finish it. Returns the stored task row."""
+        """Queue a repo task owned by shopbot-bot, claim and finish it. Returns the stored task row."""
         type(self).n += 1
         tid = f"d{self.n}"
-        body = {"id": tid, "prompt": f"Fix the problem {tid}", "repo": "acme/site", "owner": "clozy-bot"}
+        body = {"id": tid, "prompt": f"Fix the problem {tid}", "repo": "acme/site", "owner": "shopbot-bot"}
         body.update(create or {})
         self.b.req("POST", "/tasks", body)
         c = self.b.claim()
         self.assertEqual(c["id"], tid)
-        st, out = self.b.finish(c, status, worker="gil-worker-1", **finish)
+        st, out = self.b.finish(c, status, worker="primary-worker-1", **finish)
         self.assertEqual(st, 200, out)
         return self.row(tid)
 
@@ -41,7 +41,7 @@ class LandedTest(unittest.TestCase):
         return self.api.payload(t, f"{t['id']}:{t['state']}:1", "owner")
 
     def test_pushed_branch_of_an_earlier_claim_is_not_evidence_for_a_new_unpushed_head(self):
-        self.b.req("POST", "/tasks", {"id": "twoclaim", "prompt": "Fix the thing", "repo": "acme/site", "owner": "clozy-bot"})
+        self.b.req("POST", "/tasks", {"id": "twoclaim", "prompt": "Fix the thing", "repo": "acme/site", "owner": "shopbot-bot"})
         c1 = self.b.claim()
         st, _ = self.b.finish(c1, "next", worker="w1", pushed_branch="agent/a", head_sha="a" * 40, unpushed_commits=0)
         self.assertEqual(st, 200)
@@ -71,7 +71,7 @@ class LandedTest(unittest.TestCase):
             self.assertIs(self.api.landed(t), True)
 
     def test_current_claim_push_still_lands_after_an_earlier_claim(self):
-        self.b.req("POST", "/tasks", {"id": "twoclaim2", "prompt": "Fix the thing", "repo": "acme/site", "owner": "clozy-bot"})
+        self.b.req("POST", "/tasks", {"id": "twoclaim2", "prompt": "Fix the thing", "repo": "acme/site", "owner": "shopbot-bot"})
         c1 = self.b.claim()
         self.b.finish(c1, "next", worker="w1", pushed_branch="agent/a", unpushed_commits=0)
         c2 = self.b.claim()
@@ -84,7 +84,7 @@ class LandedTest(unittest.TestCase):
     def test_code_task_with_unpushed_commits_and_no_pushed_branch_is_blocked_not_done(self):
         t = self.run_task(unpushed_commits=2, summary="Fixed it")
         self.assertEqual((t["state"], t["outcome"], t["waiting_on"]), ("waiting", "blocked", "owner"))
-        self.assertRegex(t["question"], r"committed on gil-worker-1 but NOT on GitHub: 2 commit\(s\) not pushed\. Re-queue with --push or --pr")
+        self.assertRegex(t["question"], r"committed on primary-worker-1 but NOT on GitHub: 2 commit\(s\) not pushed\. Re-queue with --push or --pr")
         self.assertIn("NOT on GitHub: 2 commit(s) not pushed", t["question"])
         self.assertIn("Agent's report: Fixed it", t["question"])
         self.assertEqual(t["unpushed_commits"], 2)
@@ -128,7 +128,7 @@ class LandedTest(unittest.TestCase):
     def test_unpushed_commits_and_no_branch_lead_over_the_missing_pr(self):
         t = self.run_task(create={"open_pr": True}, unpushed_commits=3)
         self.assertEqual(t["state"], "waiting")
-        self.assertTrue(t["question"].startswith("Work is committed on gil-worker-1 but NOT on GitHub: 3 commit(s)"))
+        self.assertTrue(t["question"].startswith("Work is committed on primary-worker-1 but NOT on GitHub: 3 commit(s)"))
 
     # ---- unknown / not applicable ----
     def test_old_worker_without_unpushed_commits_still_finishes_done_and_landed_is_unknown(self):
@@ -211,10 +211,10 @@ class ChainLandedTest(unittest.TestCase):
     def setUp(self):
         self.b = Backend()
         self.addCleanup(self.b.close)
-        self.b.bot("clozy-bot", url="http://127.0.0.1:9/clozy", projects=("site",), repo="acme/site")
+        self.b.bot("shopbot-bot", url="http://127.0.0.1:9/shopbot", projects=("site",), repo="acme/site")
 
     def test_a_quiet_chain_cycle_is_not_blocked_but_the_last_one_is(self):
-        root = self.b.req("POST", "/tasks", {"id": "ch1", "prompt": "Polish", "repo": "acme/site", "owner": "clozy-bot",
+        root = self.b.req("POST", "/tasks", {"id": "ch1", "prompt": "Polish", "repo": "acme/site", "owner": "shopbot-bot",
                                              "project": "site", "chain": True, "max_cycles": 2})["task"]
         c1 = self.b.claim()
         self.assertEqual(c1["id"], root["id"])

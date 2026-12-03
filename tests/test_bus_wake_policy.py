@@ -10,7 +10,7 @@ import unittest
 
 from helpers import Backend
 
-HOOK = "http://127.0.0.1:9/clozy"
+HOOK = "http://127.0.0.1:9/shopbot"
 MIN = 60
 
 
@@ -42,11 +42,11 @@ class WakeBase(unittest.TestCase):
         self.hook = Hook()
         self.bus.poster = self.hook
         self.t0 = int(time.time())
-        self.b.bot("clozy-bot", url=HOOK)
-        body = {"kind": "bot", "wake": "webhook", "bot_id": "clozy-bot", "notices": "bus"}
+        self.b.bot("shopbot-bot", url=HOOK)
+        body = {"kind": "bot", "wake": "webhook", "bot_id": "shopbot-bot", "notices": "bus"}
         if self.digest_minutes is not None:
             body["digest_minutes"] = self.digest_minutes
-        self.reg("clozy", body)
+        self.reg("shopbot", body)
         self.reg("polisher", {"kind": "service", "wake": "poll"})
         self.reg("chief", {"kind": "bot", "wake": "poll"})
         self.seen()
@@ -61,14 +61,14 @@ class WakeBase(unittest.TestCase):
         self.assertLess(status, 300, (name, status, out))
         return status, out
 
-    def send(self, body, now=None, frm="polisher", to="clozy"):
+    def send(self, body, now=None, frm="polisher", to="shopbot"):
         st, data = self.bus.send({"from": frm, "to": to, **body}, now=self.t0 if now is None else now)
         return dict(data, status=st)
 
     def msgs(self, where="1=1", *args):
         return self.api.s.q(f"SELECT * FROM bus_messages WHERE {where} ORDER BY id", *args)
 
-    def agent(self, name="clozy"):
+    def agent(self, name="shopbot"):
         return self.api.s.one("SELECT * FROM agents WHERE name = ?", name)
 
     def system_to(self, name):
@@ -105,7 +105,7 @@ class WakeNowTest(WakeBase):
         self.assertEqual(self.msgs()[1]["reply_expected"], 1)
 
     def test_poll_recipient_waits_in_the_inbox(self):
-        r = self.send({"body": "fyi"}, frm="clozy", to="chief")
+        r = self.send({"body": "fyi"}, frm="shopbot", to="chief")
         self.assertEqual(r["wake"], "inbox")
         self.assertFalse(self.msgs()[0]["held"])
 
@@ -186,7 +186,7 @@ class DigestTest(WakeBase):
         self.assertEqual(s["digests"], 1)
         self.assertEqual(len(self.hook.calls), 1)
         p = self.hook.calls[0]["body"]
-        self.assertEqual((p["kind"], p["count"], p["to"]), ("bus_digest", 5, "clozy"))
+        self.assertEqual((p["kind"], p["count"], p["to"]), ("bus_digest", 5, "shopbot"))
         self.assertEqual([m["id"] for m in p["messages"]], ids)
         self.assertEqual(p["messages"][0]["ack"], {"method": "POST", "path": f"/bus/messages/{ids[0]}/ack"})
         self.assertEqual([m["ack"]["path"] for m in p["messages"]], [f"/bus/messages/{i}/ack" for i in ids])
@@ -197,7 +197,7 @@ class DigestTest(WakeBase):
         self.flush(200 * MIN)
         self.assertEqual(len(self.hook.calls), 1)
         # each message acks on its own, once
-        tok = self.b.req("GET", "/bus/agents/clozy/token")["token"]
+        tok = self.b.req("GET", "/bus/agents/shopbot/token")["token"]
         a1 = self.b.req("POST", f"/bus/messages/{ids[0]}/ack", {}, tok=tok)
         a2 = self.b.req("POST", f"/bus/messages/{ids[0]}/ack", {}, tok=tok)
         self.assertEqual((a1["first"], a2["first"]), (True, False))
@@ -213,7 +213,7 @@ class DigestTest(WakeBase):
 
     def test_digest_not_when_last_digest_was_recent(self):
         self.send({"body": "a"})
-        self.api.s.run("UPDATE agents SET last_digest_at = ? WHERE name = 'clozy'", self.t0 + 50 * MIN)
+        self.api.s.run("UPDATE agents SET last_digest_at = ? WHERE name = 'shopbot'", self.t0 + 50 * MIN)
         self.flush(61 * MIN)
         self.assertEqual(self.hook.calls, [], "a digest went out 11 minutes ago")
         self.flush(111 * MIN)
@@ -222,18 +222,18 @@ class DigestTest(WakeBase):
     def test_digest_minutes_validation(self):
         for bad in (0, 4, -1, 10081, "60", 60.5, True):
             with self.subTest(bad=bad):
-                st, out = self.b.call("PUT", "/bus/agents/clozy", {"digest_minutes": bad})
+                st, out = self.b.call("PUT", "/bus/agents/shopbot", {"digest_minutes": bad})
                 self.assertEqual(st, 400, out)
         for ok in (5, 10, 10080):
             with self.subTest(ok=ok):
-                st, out = self.b.call("PUT", "/bus/agents/clozy", {"digest_minutes": ok})
+                st, out = self.b.call("PUT", "/bus/agents/shopbot", {"digest_minutes": ok})
                 self.assertEqual((st, out["digest_minutes"]), (200, ok))
         self.assertEqual(self.agent()["digest_minutes"], 10080)
-        self.assertEqual(self.b.call("PUT", "/bus/agents/clozy", {"digest_minutes": 60})[1]["digest_minutes"], 60)
+        self.assertEqual(self.b.call("PUT", "/bus/agents/shopbot", {"digest_minutes": 60})[1]["digest_minutes"], 60)
 
     def test_digest_minutes_zero_and_four_are_rejected_explicitly(self):
-        self.assertEqual(self.b.call("PUT", "/bus/agents/clozy", {"digest_minutes": 0})[0], 400)
-        self.assertEqual(self.b.call("PUT", "/bus/agents/clozy", {"digest_minutes": 4})[0], 400)
+        self.assertEqual(self.b.call("PUT", "/bus/agents/shopbot", {"digest_minutes": 0})[0], 400)
+        self.assertEqual(self.b.call("PUT", "/bus/agents/shopbot", {"digest_minutes": 4})[0], 400)
         self.assertEqual(self.agent()["digest_minutes"], 60)
 
 
@@ -306,7 +306,7 @@ class UrgentWakeTest(WakeBase):
 
 class AnswerWakeTest(WakeBase):
     def test_answer_to_a_waiting_question_wakes_once_without_urgent(self):
-        q = self.send({"body": "which db?", "thread": "q1", "reply_expected": True}, frm="clozy", to="polisher")
+        q = self.send({"body": "which db?", "thread": "q1", "reply_expected": True}, frm="shopbot", to="polisher")
         self.assertEqual(q["status"], 201)
         r = self.send({"body": "postgres", "thread": "q1"})
         self.assertEqual(r["wake"], "now")
@@ -319,7 +319,7 @@ class AnswerWakeTest(WakeBase):
         self.assertEqual(self.send({"body": "unrelated", "thread": "other"})["wake"], "digest")
 
     def test_fyi_on_a_question_thread_joins_the_digest_and_is_not_the_answer(self):
-        self.send({"body": "which branch?", "thread": "q3", "reply_expected": True}, frm="clozy", to="polisher")
+        self.send({"body": "which branch?", "thread": "q3", "reply_expected": True}, frm="shopbot", to="polisher")
         fyi = self.send({"body": "FYI: checks running", "thread": "q3", "actionable": False, "urgent": True})
         self.assertEqual(fyi["wake"], "digest")
         m = self.msgs("id = ?", fyi["id"])[0]
@@ -343,7 +343,7 @@ class AnswerWakeTest(WakeBase):
         self.assertEqual(cols["actionable"]["dflt_value"], "1")
 
     def test_without_a_question_a_reply_is_a_digest(self):
-        self.send({"body": "just saying", "thread": "q2"}, frm="clozy", to="polisher")
+        self.send({"body": "just saying", "thread": "q2"}, frm="shopbot", to="polisher")
         self.assertEqual(self.send({"body": "ok", "thread": "q2"})["wake"], "digest")
 
 
@@ -365,10 +365,10 @@ class ExpiryTest(WakeBase):
         self.assertEqual(self.msgs("id = ?", old2["id"])[0]["state"], "failed")
 
     def test_expired_urgent_message_alerts_its_sender_again(self):
-        u = self.send({"body": "urgent q", "urgent": True}, frm="clozy", to="chief", now=self.t0 - 25 * 3600)
+        u = self.send({"body": "urgent q", "urgent": True}, frm="shopbot", to="chief", now=self.t0 - 25 * 3600)
         self.flush(-24 * 3600)  # the 5 minute stuck alert
         self.flush(0)
-        ids = [m["client_msg_id"] for m in self.system_to("clozy")]
+        ids = [m["client_msg_id"] for m in self.system_to("shopbot")]
         self.assertIn(f"urgent:{u['id']}", ids)
         self.assertIn(f"failed:{u['id']}", ids)
         self.assertEqual(self.msgs("id = ?", u["id"])[0]["state"], "failed")
@@ -415,8 +415,8 @@ class AtomicClaimTest(WakeBase):
         self.send({"body": "a"})
         self.send({"body": "b"})
         at = self.t0 + 61 * MIN
-        first = self.bus.digest_round("clozy", now=at)
-        second = self.bus.digest_round("clozy", now=at)
+        first = self.bus.digest_round("shopbot", now=at)
+        second = self.bus.digest_round("shopbot", now=at)
         self.assertTrue(first["ok"])
         self.assertIsNone(second)
         self.assertEqual(self.hook.kinds(), ["bus_digest"])
@@ -430,7 +430,7 @@ class AtomicClaimTest(WakeBase):
 
         def go():
             barrier.wait()
-            self.bus.digest_round("clozy", now=at)
+            self.bus.digest_round("shopbot", now=at)
         ts = [threading.Thread(target=go) for _ in range(3)]
         [t.start() for t in ts]
         [t.join() for t in ts]
@@ -438,7 +438,7 @@ class AtomicClaimTest(WakeBase):
         self.assertTrue(all(m["state"] == "delivered" for m in self.msgs()))
 
     def test_nothing_pending_sends_nothing_and_keeps_last_digest(self):
-        self.assertIsNone(self.bus.digest_round("clozy", now=self.t0))
+        self.assertIsNone(self.bus.digest_round("shopbot", now=self.t0))
         self.assertEqual(self.hook.calls, [])
         self.assertIsNone(self.agent()["last_digest_at"])
 
@@ -448,9 +448,9 @@ class UnreachableAlertsTest(WakeBase):
         super().setUp()
         self.bus.alert_agent = "ops"
         self.reg("ops", {"kind": "human", "wake": "poll"})
-        self.reg("gil", {"kind": "human", "wake": "poll"})
-        self.seen("ops", "gil")
-        self.api.s.run("UPDATE bots SET notify_url = NULL WHERE id = 'clozy-bot'")  # clozy is unreachable: no valid notify_url
+        self.reg("owner1", {"kind": "human", "wake": "poll"})
+        self.seen("ops", "owner1")
+        self.api.s.run("UPDATE bots SET notify_url = NULL WHERE id = 'shopbot-bot'")  # shopbot is unreachable: no valid notify_url
 
     def test_alert_default_agent_is_chief_and_configurable_by_env(self):
         import os
@@ -473,27 +473,27 @@ class UnreachableAlertsTest(WakeBase):
         self.flush(20 * MIN)
         a = self.system_to("ops")
         self.assertEqual(len(a), 1)
-        self.assertEqual(a[0]["client_msg_id"], f"unreachable:clozy:{(self.t0 + 20 * MIN) // 3600}")
+        self.assertEqual(a[0]["client_msg_id"], f"unreachable:shopbot:{(self.t0 + 20 * MIN) // 3600}")
         self.assertEqual((a[0]["thread"], a[0]["urgent"], a[0]["reply_expected"]), ("alerts", 1, 0))
-        self.assertIn("clozy is unreachable", a[0]["body"])
+        self.assertIn("shopbot is unreachable", a[0]["body"])
         self.assertEqual(len(self.system_to("chief")), 0)
         self.flush(40 * MIN)
         self.assertEqual(len(self.system_to("ops")), 1, "not again within the hour")
         self.flush(90 * MIN)
         self.assertEqual(len(self.system_to("ops")), 2)
-        self.assertEqual(len(self.system_to("gil")), 0)
+        self.assertEqual(len(self.system_to("owner1")), 0)
         self.assertEqual(self.api.s.q("SELECT * FROM notices WHERE event_id LIKE 'alert:bus-escalate:%'"), [])
         self.flush(190 * MIN)
-        g = self.system_to("gil")
+        g = self.system_to("owner1")
         self.assertEqual(len(g), 1)
-        self.assertEqual(g[0]["client_msg_id"], f"escalate:clozy:{self.t0}")
-        self.assertIn("clozy has been unreachable for 3 hours", g[0]["body"])
+        self.assertEqual(g[0]["client_msg_id"], f"escalate:shopbot:{self.t0}")
+        self.assertIn("shopbot has been unreachable for 3 hours", g[0]["body"])
         esc = self.api.s.q("SELECT * FROM notices WHERE event_id LIKE 'alert:bus-escalate:%'")
         self.assertEqual(len(esc), 1)
-        self.assertIn("clozy has been unreachable for 3 hours", json.loads(esc[0]["payload"])["text"])
+        self.assertIn("shopbot has been unreachable for 3 hours", json.loads(esc[0]["payload"])["text"])
         self.assertIsNotNone(self.agent()["escalated_at"])
         self.flush(200 * MIN)
-        self.assertEqual(len(self.system_to("gil")), 1, "once per episode")
+        self.assertEqual(len(self.system_to("owner1")), 1, "once per episode")
 
     def test_no_alert_before_15_minutes_even_with_repeated_sends(self):
         for i in range(3):
@@ -504,20 +504,20 @@ class UnreachableAlertsTest(WakeBase):
     def test_recovery_ends_the_episode(self):
         self.send({"body": "x"})
         self.assertIsNotNone(self.agent()["unreachable_since"])
-        self.api.s.run("UPDATE bots SET notify_url = ? WHERE id = 'clozy-bot'", HOOK)
+        self.api.s.run("UPDATE bots SET notify_url = ? WHERE id = 'shopbot-bot'", HOOK)
         self.flush(20 * MIN)
         self.assertIsNone(self.agent()["unreachable_since"])
         self.assertEqual(self.system_to("ops"), [])
 
     def test_never_for_human_agents(self):
-        self.api.s.run("UPDATE agents SET last_seen_at = NULL WHERE name = 'gil'")  # nobody read the inbox: unreachable
-        r = self.send({"body": "hello", "urgent": True}, to="gil")
+        self.api.s.run("UPDATE agents SET last_seen_at = NULL WHERE name = 'owner1'")  # nobody read the inbox: unreachable
+        r = self.send({"body": "hello", "urgent": True}, to="owner1")
         self.assertIn("unreachable", r["warning"])
         self.flush(20 * MIN)
         self.flush(4 * 3600)
         self.assertEqual(self.system_to("ops"), [])
-        self.assertIsNone(self.agent("gil")["unreachable_since"])
-        self.assertIsNone(self.agent("gil")["alerted_at"])
+        self.assertIsNone(self.agent("owner1")["unreachable_since"])
+        self.assertIsNone(self.agent("owner1")["alerted_at"])
 
     def test_rejected_alert_enqueue_releases_the_hourly_claim(self):
         self.send({"body": "x", "urgent": True})
@@ -551,7 +551,7 @@ class UnreachableAlertsTest(WakeBase):
         self.assertEqual(len(rows), 1)
         body = json.loads(rows[0]["payload"])
         self.assertEqual(body["from"], "agent-bus")
-        self.assertRegex(body["text"], r"clozy is unreachable.*alert agent \"nobody\" is not registered")
+        self.assertRegex(body["text"], r"shopbot is unreachable.*alert agent \"nobody\" is not registered")
 
     def test_missing_alert_agent_without_a_chief_bot_still_logs(self):
         self.bus.alert_agent = "nobody"
@@ -575,12 +575,12 @@ class UnreachableAlertsTest(WakeBase):
         esc = self.api.s.q("SELECT * FROM notices WHERE event_id LIKE 'alert:bus-escalate:orch:%'")
         self.assertEqual(len(esc), 1)
         self.assertIn("orchestrator with a run in progress", json.loads(esc[0]["payload"])["text"])
-        g = self.system_to("gil")
+        g = self.system_to("owner1")
         self.assertEqual(len(g), 1)
         self.assertEqual(g[0]["client_msg_id"], f"escalate:orch:{self.t0}")
         # no second escalation in the same episode
         self.flush(10 * MIN)
-        self.assertEqual(len(self.system_to("gil")), 1)
+        self.assertEqual(len(self.system_to("owner1")), 1)
 
 
 if __name__ == "__main__":
