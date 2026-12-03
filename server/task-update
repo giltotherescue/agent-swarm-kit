@@ -1,0 +1,78 @@
+#!/usr/bin/env python3
+"""task-update: post a short progress note to the running task's work log.
+
+Usage (inside a task folder):
+  task-update progress "Built the page; checking it on a phone-sized screen next."
+  task-update progress --percent 60 "Three of five pages done; the settings page is next."
+
+--percent N (a whole number 0-100): give it only when you know it.
+Plain words, one line, up to 280 characters, no links. The note goes to .task-context/progress.jsonl; the worker sends new
+notes with its next heartbeat (within about 30 seconds), and `swarmctl worklog TASK` shows them. See docs/how-it-works.md.
+"""
+import json
+import os
+import re
+import sys
+import time
+
+MAX = 280
+URL_RE = re.compile(r"\b(?:https?|ssh|git|file)://|\bwww\.", re.I)
+
+
+def context_dir(start=None):
+    """The nearest .task-context/ folder at or above the current folder, or None."""
+    d = os.path.abspath(start or os.getcwd())
+    while True:
+        c = os.path.join(d, ".task-context")
+        if os.path.isdir(c) and not os.path.islink(c):
+            return c
+        parent = os.path.dirname(d)
+        if parent == d:
+            return None
+        d = parent
+
+
+def main(argv):
+    if argv[:1] in (["-h"], ["--help"]):
+        print(__doc__.strip())
+        return 0
+    if argv[:1] != ["progress"]:
+        print(__doc__.strip(), file=sys.stderr)
+        return 2
+    rest, percent = argv[1:], None
+    if rest[:1] == ["--percent"]:
+        raw = rest[1] if len(rest) > 1 else ""
+        percent = int(raw) if raw.isascii() and raw.isdigit() and len(raw) <= 3 else None
+        if percent is None or not 0 <= percent <= 100:
+            print("task-update: --percent takes a whole number from 0 to 100.", file=sys.stderr)
+            return 2
+        rest = rest[2:]
+    text = " ".join(" ".join(rest).split())
+    if not text:
+        print(__doc__.strip(), file=sys.stderr)
+        return 2
+    if len(text) > MAX:
+        print(f"task-update: not sent. Keep it under {MAX} characters.", file=sys.stderr)
+        return 2
+    if URL_RE.search(text):
+        print("task-update: not sent. Take out the link; say it in plain words.", file=sys.stderr)
+        return 2
+    ctx = context_dir()
+    if not ctx:
+        print("task-update: run this inside a task folder (no .task-context/ found).", file=sys.stderr)
+        return 2
+    entry = {"text": text, "at": int(time.time()), **({"percent": percent} if percent is not None else {})}
+    path = os.path.join(ctx, "progress.jsonl")
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0), 0o600)
+        with os.fdopen(fd, "a") as fh:
+            fh.write(json.dumps(entry) + "\n")
+    except OSError as e:
+        print(f"task-update: not saved ({e.strerror}).", file=sys.stderr)
+        return 1
+    print("task-update: saved; the worker sends it with its next heartbeat.")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

@@ -692,7 +692,7 @@ EOF
   (cd "$KIT_SRC" && tar --exclude=.git --exclude=.task-context --exclude=artifacts -cf - .) | (cd "$REL" && tar -xf -)
   chown -R root:root "$REL"
   chmod -R go-w,a+rX "$REL"
-  chmod 755 "$REL"/server/swarmctl "$REL"/server/run-agent "$REL"/server/agent-exec "$REL"/server/with-secrets \
+  chmod 755 "$REL"/server/swarmctl "$REL"/server/run-agent "$REL"/server/agent-exec "$REL"/server/with-secrets "$REL"/server/task-update \
     "$REL"/server/*.py "$REL"/scripts/*.sh
 
   say "Settings and tokens in $CONF_DIR"
@@ -745,11 +745,12 @@ EOF
     [[ -d "$KIT_ROOT/server" ]] && systemctl stop swarm-worker
   fi
 
-  say "Helpers: agent-exec (the runner's only way to run things as $AGENT_USER), with-secrets, swarmctl"
+  say "Helpers: agent-exec (the runner's only way to run things as $AGENT_USER), with-secrets, task-update, swarmctl"
   install -d -m 755 "$LIBEXEC"
   install -o root -g root -m 755 "$REL/server/agent-exec" "$LIBEXEC/agent-exec"
   install -o root -g root -m 755 "$REL/server/with-secrets" /usr/local/bin/with-secrets
   ln -sfn /usr/local/bin/with-secrets /usr/local/bin/swarm-sync-secrets
+  install -o root -g root -m 755 "$REL/server/task-update" /usr/local/bin/task-update
   sudoers=$(mktemp)
   # Each orchestrator supervisor checks its session through agent-exec every few seconds. Without the second
   # Defaults line every call writes three journal lines (the sudo command and a PAM session open and close).

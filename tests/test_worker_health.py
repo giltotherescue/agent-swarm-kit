@@ -1,0 +1,308 @@
+"""Worker health guard, plain failure reasons, the live work log (task-update) and unclean review exits.
+
+Ported from agent-control's 2026-12-02 changes (worker health guard + problem alerts, live work log, verdict recovery).
+"""
+import json
+import os
+import runpy
+import stat
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import urllib.request
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+SERVER = os.path.join(HERE, "..", "server")
+sys.path.insert(0, SERVER)
+import swarm_health as sh  # noqa: E402
+
+TASK_UPDATE = os.path.abspath(os.path.join(SERVER, "task-update"))
+
+LAUNCH_FAIL_AGENT = r"""#!/usr/bin/env bash
+cd "$3"; mkdir -p .task-context
+echo "error: unknown option '--permission-mode'" > .task-context/agent-stderr.log
+exit 1
+"""
+
+PROGRESS_AGENT = r"""#!/usr/bin/env bash
+cd "$3"; mkdir -p .task-context
+"%s" progress --percent 40 "Read the brief; drafting the page now."
+sleep 3
+"%s" progress "Page drafted; writing the report."
+printf '## Summary\nStatus: done\n\nDone.\n' > REPORT.md
+echo done > AGENT_STATUS
+""" % (TASK_UPDATE, TASK_UPDATE)
+
+UNCLEAN_REVIEW_AGENT = r"""#!/usr/bin/env bash
+cd "$3"; mkdir -p .task-context
+printf '## Summary\nStatus: done\n\n- server/run-agent:42 the limit regex misses 529\n' > REPORT.md
+echo done > AGENT_STATUS
+exit 1
+"""
+
+DONE_THEN_EXIT_CODE_AGENT = r"""#!/usr/bin/env bash
+cd "$3"; mkdir -p .task-context
+printf '## Summary\nStatus: done\n\nDone.\n' > REPORT.md
+echo done > AGENT_STATUS
+exit 1
+"""
+
+
+class HealthUnitTest(unittest.TestCase):
+    def test_classify(self):
+        self.assertEqual(sh.classify("write failed: No space left on device"), "disk")
+        self.assertEqual(sh.classify("OSError: [Errno 28] ENOSPC"), "disk")
+        self.assertEqual(sh.classify("error: unknown option '--permission-mode'"), "launch")
+        self.assertEqual(sh.classify("bash: claude: command not found"), "launch")
+        self.assertIsNone(sh.classify("agent exited 1 without a valid AGENT_STATUS"))
+        # disk wins: a full disk also breaks the CLI
+        self.assertEqual(sh.classify("claude: command not found\nno space left on device"), "disk")
+
+    def test_failure_reason(self):
+        self.assertEqual(sh.failure_reason("worker_error", "x; worker health: launch (the AI tool failed to start)"),
+                         ("launch", "the AI tool failed to start"))
+        self.assertEqual(sh.failure_reason("no_status", "ENOSPC while writing"), ("disk", "the worker ran out of disk space"))
+        self.assertEqual(sh.failure_reason("timeout", "the run hit its time limit")[0], "timeout")
+        self.assertEqual(sh.failure_reason("lost", "worker stopped responding too many times")[0], "lost")
+        self.assertEqual(sh.failure_reason("worker_error", "git clone failed: fatal: could not read from remote")[0], "checkout")
+        self.assertEqual(sh.failure_reason("failed", "something odd"), (None, None))
+        self.assertEqual(sh.failure_reason(None, None), (None, None))
+
+    def test_check_disk_and_cli(self):
+        tmp = tempfile.mkdtemp()
+        self.assertEqual(sh.check(tmp, min_free_mb=10 ** 12, probe=lambda c: (False, None, ""))[0], "disk")
+        ok = lambda c: (True, 0, "Usage: --permission-mode <mode>")  # noqa: E731
+        self.assertIsNone(sh.check(tmp, min_free_mb=0, probe=ok))
+        self.assertIsNone(sh.check(tmp, min_free_mb=0, probe=lambda c: (False, None, "")), "no CLI installed: nothing to check")
+        self.assertEqual(sh.check(tmp, min_free_mb=0, probe=lambda c: (True, 0, "Usage: claude [options]")),
+                         ("launch", "claude no longer accepts --permission-mode"))
+        self.assertEqual(sh.check(tmp, min_free_mb=0, probe=lambda c: (True, 127, ""))[0], "launch")
+
+        def boom(c):
+            raise OSError("sudo: no tty")
+        self.assertEqual(sh.check(tmp, min_free_mb=0, probe=boom)[0], "launch")
+
+    def test_guard_trips_rechecks_and_clears(self):
+        clock, results = [100.0], [("disk", "still full"), None]
+        g = sh.Guard(lambda: results.pop(0), clock=lambda: clock[0], recheck=60)
+        self.assertTrue(g.claim_ok())
+        self.assertIsNone(g.note_failure("agent exited 1"))
+        self.assertTrue(g.claim_ok())
+        self.assertEqual(g.note_failure("No space left on device"), "disk")
+        self.assertEqual(g.report(), {"ok": False, "reason": "disk", "detail": "the worker ran out of disk space"})
+        self.assertFalse(g.claim_ok())            # not due yet: no check runs
+        self.assertEqual(len(results), 2)
+        clock[0] += 61
+        self.assertFalse(g.claim_ok())            # check runs and fails
+        self.assertEqual(g.report()["detail"], "still full")
+        clock[0] += 61
+        self.assertTrue(g.claim_ok())             # check passes
+        self.assertEqual(g.report(), {"ok": True})
+
+    def test_guard_check_that_raises_keeps_the_worker_stopped(self):
+        def broken():
+            raise RuntimeError("probe exploded")
+        g = sh.Guard(broken, clock=lambda: 0.0, recheck=0)
+        g.trip("launch", "x")
+        self.assertFalse(g.claim_ok())
+        self.assertEqual(g.report()["reason"], "check")
+
+
+class TaskUpdateTest(unittest.TestCase):
+    def run_tu(self, cwd, *args):
+        return subprocess.run([sys.executable, TASK_UPDATE, *args], cwd=cwd, capture_output=True, text=True)
+
+    def test_writes_progress_lines_and_refuses_bad_ones(self):
+        wd = tempfile.mkdtemp()
+        os.makedirs(os.path.join(wd, ".task-context"))
+        sub = os.path.join(wd, "src")
+        os.makedirs(sub)
+        self.assertEqual(self.run_tu(sub, "progress", "--percent", "60", "Three of", "five done").returncode, 0)
+        self.assertEqual(self.run_tu(wd, "progress", "See https://example.com/x").returncode, 2)
+        self.assertEqual(self.run_tu(wd, "progress", "--percent", "101", "too far").returncode, 2)
+        self.assertEqual(self.run_tu(wd, "progress", "--percent", "²", "superscript").returncode, 2)
+        self.assertEqual(self.run_tu(wd, "progress", "x" * 281).returncode, 2)
+        self.assertEqual(self.run_tu(wd, "title", "nope").returncode, 2)
+        self.assertEqual(self.run_tu(tempfile.mkdtemp(), "progress", "no folder").returncode, 2)
+        with open(os.path.join(wd, ".task-context", "progress.jsonl")) as fh:
+            lines = [json.loads(x) for x in fh]
+        self.assertEqual([(x["text"], x.get("percent")) for x in lines], [("Three of five done", 60)])
+
+
+class AgentExecProgressTest(unittest.TestCase):
+    def test_reads_new_lines_in_batches_and_skips_bad_ones(self):
+        work, handoff = tempfile.mkdtemp(), tempfile.mkdtemp()
+        ctx = os.path.join(work, "t1", ".task-context")
+        os.makedirs(ctx)
+        rows = [json.dumps({"text": f"step {i}", "percent": i * 10}) for i in range(1, 13)]
+        rows.insert(2, "not json")
+        rows.insert(3, json.dumps({"text": "bad percent", "percent": 400}))
+        with open(os.path.join(ctx, "progress.jsonl"), "w") as fh:
+            fh.write("\n".join(rows) + "\n")
+
+        def run(after):
+            r = subprocess.run([sys.executable, os.path.join(SERVER, "agent-exec"), "--work", work, "--handoff", handoff,
+                                "progress", "t1", "t1", "--after", str(after)], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return json.loads(r.stdout)
+        first = run(0)
+        self.assertEqual(len(first["lines"]), 10)          # ten good notes; the unreadable line is skipped, not counted
+        self.assertEqual(first["next"], 11)
+        self.assertEqual([x["text"] for x in first["lines"]][:3], ["step 1", "step 2", "bad percent"])
+        self.assertNotIn("percent", first["lines"][2])
+        second = run(first["next"])
+        self.assertEqual([x["text"] for x in second["lines"]], ["step 10", "step 11", "step 12"])
+        self.assertEqual(run(second["next"]), {"lines": [], "next": second["next"]})
+        self.assertEqual(run(99)["lines"], [])
+        # a missing file is an empty answer, not an error
+        os.makedirs(os.path.join(work, "t2"))
+        r = subprocess.run([sys.executable, os.path.join(SERVER, "agent-exec"), "--work", work, "--handoff", handoff,
+                            "progress", "t2", "t2"], capture_output=True, text=True)
+        self.assertEqual(json.loads(r.stdout), {"lines": [], "next": 0})
+
+
+class WorkerHealthEndToEnd(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.mkdtemp()
+        for name, val in (("admin", "adm"), ("worker", "wrk")):
+            with open(os.path.join(cls.tmp, name), "w") as fh:
+                fh.write(val)
+        os.environ.update(SWARM_ADMIN_TOKEN_FILE=os.path.join(cls.tmp, "admin"),
+                          SWARM_BACKEND_WORKER_TOKEN_FILE=os.path.join(cls.tmp, "worker"),
+                          SWARM_WORKER_TOKEN_FILE=os.path.join(cls.tmp, "worker"),
+                          SWARM_WORK_DIR=os.path.join(cls.tmp, "work"),
+                          SWARM_TASK_SCOPE="0", SWARM_QUIET="1", SWARM_AGENT_USER="",
+                          SWARM_HANDOFF_DIR=os.path.join(cls.tmp, "handoff"), SWARM_RUNNER_DIR=os.path.join(cls.tmp, "runner"),
+                          SWARM_BOT_KEYS_DIR=os.path.join(cls.tmp, "keys"), SWARM_HEARTBEAT_SECONDS="1")
+        import swarm_backend as sb
+        cls.srv, cls.api = sb.make_server(os.path.join(cls.tmp, "t.db"), "127.0.0.1:0")
+        threading.Thread(target=cls.srv.serve_forever, daemon=True).start()
+        os.environ["SWARM_URL"] = f"http://127.0.0.1:{cls.srv.server_address[1]}"
+        import swarm_worker as w
+        cls.w = w
+        cls.saved = {k: getattr(w, k) for k in ("URL", "WORK", "HANDOFF", "RUNNER_DIR", "RUN_AGENT", "AGENT_USER",
+                                                 "HEARTBEAT_SECONDS", "STATE_FILE", "DRAIN_FILE", "HEALTH")}
+        w.URL, w.WORK = os.environ["SWARM_URL"], os.environ["SWARM_WORK_DIR"]
+        w.HANDOFF, w.RUNNER_DIR = os.environ["SWARM_HANDOFF_DIR"], os.environ["SWARM_RUNNER_DIR"]
+        w.AGENT_USER, w.HEARTBEAT_SECONDS = "", 1
+        w.STATE_FILE = os.path.join(cls.tmp, "runner", "runner-state.json")
+        w.DRAIN_FILE = os.path.join(cls.tmp, "runner", "drain")
+
+    @classmethod
+    def tearDownClass(cls):
+        for k, v in cls.saved.items():
+            setattr(cls.w, k, v)
+        cls.srv.shutdown()
+        cls.srv.server_close()
+
+    def setUp(self):
+        self.w.HEALTH = sh.Guard(lambda: None, recheck=3600)
+
+    def agent(self, script):
+        path = os.path.join(self.tmp, f"agent-{time.time_ns()}")
+        with open(path, "w") as fh:
+            fh.write(script)
+        os.chmod(path, os.stat(path).st_mode | stat.S_IEXEC)
+        self.w.RUN_AGENT = path
+
+    def admin(self, method, path, body=None):
+        if method == "POST" and path == "/tasks" and isinstance(body, dict) and "owner" not in body:
+            body = dict(body, owner="tester")
+        r = urllib.request.Request(os.environ["SWARM_URL"] + path, method=method,
+                                   data=json.dumps(body).encode() if body is not None else None,
+                                   headers={"Authorization": "Bearer adm", "Content-Type": "application/json"})
+        with urllib.request.urlopen(r) as resp:
+            return json.loads(resp.read())
+
+    def run_one(self):
+        task = self.w.api("POST", "/worker/claim", {"worker": "test"})["task"]
+        sem = threading.BoundedSemaphore(1)
+        sem.acquire()
+        self.w.Runner(task, sem).run()
+        return self.admin("GET", f"/tasks/{task['id']}")["task"]
+
+    def test_launch_failure_trips_the_guard_and_names_the_cause(self):
+        self.agent(LAUNCH_FAIL_AGENT)
+        self.admin("POST", "/tasks", {"prompt": "anything"})
+        t = self.run_one()
+        self.assertEqual(t["state"], "failed", t)
+        self.assertIn("worker health: launch", t["error"])
+        self.assertEqual(self.w.HEALTH.report()["reason"], "launch")
+        self.assertFalse(self.w.health_gate())
+        p = self.api.payload(self.api.get_task({"role": "admin", "bot": None}, t["id"]), "e1", "owner")
+        self.assertEqual((p["failure_reason"], p["failure_line"]), ("launch", "the AI tool failed to start"))
+
+    def test_an_ordinary_failure_leaves_the_guard_alone(self):
+        self.agent("#!/usr/bin/env bash\ncd \"$3\"; echo 'tests failed: no space left on device in fixture' > out.txt; exit 1\n")
+        self.admin("POST", "/tasks", {"prompt": "anything"})
+        t = self.run_one()
+        self.assertEqual((t["state"], t["outcome"]), ("failed", "no_status"), t)
+        self.assertTrue(self.w.HEALTH.report()["ok"])
+        p = self.api.payload(self.api.get_task({"role": "admin", "bot": None}, t["id"]), "e2", "owner")
+        self.assertEqual(p["failure_reason"], "no_status")
+
+    def test_low_disk_trips_the_gate_without_a_failed_task(self):
+        old = sh.MIN_FREE_DISK_MB
+        sh.MIN_FREE_DISK_MB = 10 ** 12
+        try:
+            self.assertFalse(self.w.health_gate())
+            self.assertEqual(self.w.HEALTH.report()["reason"], "disk")
+        finally:
+            sh.MIN_FREE_DISK_MB = old
+
+    def test_progress_notes_reach_the_work_log(self):
+        self.agent(PROGRESS_AGENT)
+        tid = self.admin("POST", "/tasks", {"prompt": "write the page"})["task"]["id"]
+        t = self.run_one()
+        self.assertEqual(t["state"], "done", t)
+        notes = [(e["text"], (e["meta"] or {}).get("percent")) for e in t["events"] if e["type"] == "progress" and e["actor"] == "agent"]
+        self.assertEqual(notes, [("Read the brief; drafting the page now.", 40), ("Page drafted; writing the report.", None)])
+        ctl = runpy.run_path(os.path.join(SERVER, "swarmctl"))
+        lines = [x for _, x in ctl["work_log_lines"](t)]
+        self.assertEqual(lines[0], "Started on test")
+        self.assertIn("Read the brief; drafting the page now. (40%)", lines)
+        self.assertEqual(lines[-1], "Finished")
+        self.assertTrue(ctl["work_log_header"](t).startswith(tid + "  done"))
+
+    def test_review_that_wrote_done_survives_an_unclean_exit(self):
+        self.agent(UNCLEAN_REVIEW_AGENT)
+        tid = self.admin("POST", "/tasks", {"prompt": "review it", "kind": "review", "report_only": True})["task"]["id"]
+        t = self.run_one()
+        self.assertEqual(t["state"], "done", t)
+        warn = [e for e in t["events"] if e["type"] == "warning"]
+        self.assertTrue(any("unclean exit" in (e["text"] or "") for e in warn), t["events"])
+        self.assertTrue(tid)
+
+    def test_a_code_task_that_exits_unclean_still_fails(self):
+        self.agent(DONE_THEN_EXIT_CODE_AGENT)
+        self.admin("POST", "/tasks", {"prompt": "build it"})
+        t = self.run_one()
+        self.assertEqual((t["state"], t["outcome"]), ("failed", "agent_error"), t)
+
+
+class HeartbeatNotesTest(unittest.TestCase):
+    def test_notes_validation_and_secret_hiding(self):
+        from helpers import Backend
+        b = Backend()
+        try:
+            api = b.api
+            self.assertEqual(api.progress_notes(None), [])
+            out = api.progress_notes([{"text": "  Built   the page ", "percent": 50}, {"text": "x", "percent": True},
+                                      {"text": "token ghp_" + "a" * 36}, {"text": ""}])
+            self.assertEqual(out[0], ("Built the page", {"source": "task-update", "percent": 50}))
+            self.assertEqual(out[1], ("x", {"source": "task-update"}))
+            self.assertEqual(out[2][0], "[note hidden: it looks like a secret]")
+            self.assertEqual(len(out), 3)
+            for bad in ("text", [{"text": "a"}] * 11, ["a"]):
+                with self.assertRaises(Exception):
+                    api.progress_notes(bad)
+        finally:
+            b.close()
+
+
+if __name__ == "__main__":
+    unittest.main()

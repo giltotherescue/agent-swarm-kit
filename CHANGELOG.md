@@ -4,6 +4,49 @@ All notable changes to this kit. Versions follow semantic versioning (MAJOR.MINO
 MAJOR breaks something you set up, MINOR adds something, PATCH fixes something.
 See docs/updating-the-kit.md for how to update.
 
+## Unreleased: agent-control 2026-12-02 port (health guard, problem reasons, work log, review search, /huh)
+
+Port of the agent-control changes merged on 2026-12-02 (main at 08e3d0e), where the kit has a matching surface.
+
+- **Worker health guard** (agent-control `worker_health.py`): after a task fails on a full disk (ENOSPC) or an AI CLI that
+  will not start, or when the work disk drops below `SWARM_MIN_FREE_DISK_MB` (1024) or `SWARM_MIN_FREE_INODES` (2000), the
+  worker stops claiming and checks in as draining. Every `SWARM_HEALTH_RECHECK_SECONDS` (60) it re-checks free disk and runs
+  `claude --help`/`codex --help` as the agent user; the first pass lets it claim again. New `server/swarm_health.py`;
+  `agent-exec collect` now returns the end of the CLI's stderr (used only for this check, never uploaded). See
+  docs/troubleshooting.md. agent-control's admin-lane exception and `/worker-health` route are not ported: the kit has no
+  admin lane, so a tripped worker simply drains, and its state file shows `health`.
+- **Specific problem reasons** (agent-control failure routing): a failed task's notice now carries `failure_reason` and a
+  plain `failure_line` ("the worker ran out of disk space", "the AI tool failed to start", "it ran out of time"). Not ported:
+  Web Push copy, push burst control, the infrastructure-incident table and the automatic retry on another worker (the kit
+  has no push layer, and its finish rules already retry a lost worker).
+- **Live work log** (agent-control `task-update progress` and the work log): agents run `task-update progress [--percent N]
+  "plain line"`; the worker reads new notes through the new `agent-exec progress` and sends them with its heartbeat (new
+  `notes` field, at most 10, one line of 280 characters, secrets replaced), stored as `progress` events from `agent`.
+  `swarmctl worklog TASK_ID` prints the plain story. The worker prompt mentions the helper. Not ported: the dashboard panel
+  and its polling. Re-run the worker setup to install `task-update` (`/usr/local/bin`, or `~/.local/bin` on a Mac); an older
+  backend ignores the new heartbeat field.
+- **Verdict recovery after an unclean exit** (agent-control `review_finished_done`): a review task that wrote `done` and a
+  fresh REPORT.md is read as finished, with a warning, when the CLI then exits non-zero (a Codex stream without
+  `turn.completed`); its path:line format check still runs. Code tasks still fail (`agent_error`). Not ported: verdict
+  inference (FIX/BLOCKS, listed blockers) and the fix-round chain; the kit's reviews end in a report, not a gate.
+- **Case-insensitive repo names** (agent-control `sameGithubRepo`): enqueue, push-main checks, publish checks and
+  orchestrator repos compare owner/repo without case, and a task stores the project's spelling. `acme/app` no longer gets a
+  false "not one of the project's repos" against `Acme/App`.
+- **Review quick search** (agent-control Cmd-K search, server half): `GET /review/items?q=WORDS` and `swarmctl rq search`.
+  Every word must match the id, title, ask, body, project, bot or key; all states unless `status` is given; best first.
+- **/huh summaries** (agent-control `skills/huh`): vendored as `skills/huh/SKILL.md`; docs/review-queue.md asks filers to
+  write items in its four parts. Changed from agent-control's copy: its worked example came from a private project and is
+  replaced with a neutral billing example; the rules are unchanged.
+
+Skipped (no kit surface; the kit has `swarmctl`, the review queue and the backend, and no dashboard or PR poller):
+
+- Review detail redesign, reply files, card summaries written by a model (`review-story.js`), deep-link routing and the
+  Cmd-K palette UI, the shared Review header/ID/copy-link UX, and jump to the next card with its answer outbox: dashboard only.
+- Workers self-healing the ship step (catch-up merges of main, CI waits, red-CI fix rounds, known-flaky list, the CI gate
+  reopen): the kit has no review-then-ship chain or CI poller; a task with `--pr` only pushes and opens a draft PR.
+- Dashboard cleanup and instant wakes: not merged in agent-control at port time (branches still open on 2026-12-02); port
+  them in a later pass once they land.
+
 ## Unreleased: say who can use a with-secrets key
 
 - The setup guide, which-tool-when and the Chief of Staff template now say, where they recommend `with-secrets`, that

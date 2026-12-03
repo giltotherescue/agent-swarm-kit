@@ -115,6 +115,22 @@ Walk the bot through [../templates/bot-setup-checklist.md](../templates/bot-setu
 - **Check:** `journalctl -k | grep -i 'killed process'` and `free -h`.
 - **Fix:** lower `SWARM_MAX_PARALLEL`, move full test suites to CI (continuous integration) or a sandbox, or grow the box. See [sizing-and-sandboxes.md](sizing-and-sandboxes.md).
 
+## A worker stopped taking tasks (health guard)
+
+- **Sign:** `journalctl -u swarm-worker` says `health: not claiming (disk: ...)` or `(launch: ...)`; the worker checks in
+  as draining; `runner-state.json` shows `"health": {"ok": false, ...}`. The task that tripped it failed with
+  `worker health: disk` or `worker health: launch` in its error, and its owner bot's notice carries `failure_reason`.
+- **Why:** a full disk (ENOSPC) or an AI CLI that will not start (an option it no longer accepts, `command not found`) makes
+  every task fail within seconds. Without the guard the worker would fail the whole queue one task at a time.
+- **What trips it:** a failed task whose own worker error says so, or whose CLI error output says so when the run died
+  within two minutes (an agent that only mentions "no space left" in a long run never trips it), and free space or free
+  inodes under the work folder below `SWARM_MIN_FREE_DISK_MB` (1024) or `SWARM_MIN_FREE_INODES` (2000).
+- **Recovery is automatic:** every `SWARM_HEALTH_RECHECK_SECONDS` (60) it checks free disk and runs `claude --help` and
+  `codex --help` as the agent user (a CLI that is not installed is skipped; Claude must still list `--permission-mode`).
+  The first pass lets it claim again and logs `health check passes again`.
+- **Fix:** free disk (below), or reinstall or update the CLI (`sudo -u agent -H claude --help` should work and list
+  `--permission-mode`). Restarting the worker also clears the mark, but it trips again if the cause is still there.
+
 ## Disk full
 
 - **Sign:** an alert from the Chief of Staff saying the disk is over 80 percent.
@@ -132,6 +148,7 @@ Walk the bot through [../templates/bot-setup-checklist.md](../templates/bot-setu
 
 - **Check:** `journalctl -u swarm-worker -n 50`. Tasks stay `queued` while the box looks idle.
 - **Causes:**
+  - The health guard tripped after a full disk or a broken AI CLI: see "A worker stopped taking tasks" above.
   - The health gate: load per CPU above `SWARM_MAX_LOAD_PER_CPU` (1.5) or free memory below `SWARM_MIN_FREE_MEM_MB` (1500). Check with `uptime` and `free -m`.
   - All slots full: `SWARM_MAX_PARALLEL` tasks already running.
   - A task waiting out a usage limit backoff is not due yet.

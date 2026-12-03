@@ -56,6 +56,11 @@ At the end of every run the agent writes a file called `AGENT_STATUS` in its fol
 - `blocked`: the second line is one question someone must answer. The task becomes `waiting`.
 - `next`: the second line is the next concrete step. The task goes straight back in the queue and resumes. This is how long jobs keep going overnight.
 
+A review task (`swarmctl review`) that wrote `done` and a fresh REPORT.md counts as finished even when the AI CLI then
+exits with an error (for example a Codex stream that ends without its final event). The report is the review's whole
+result and a review never publishes, so the worker adds a warning ("unclean exit") instead of failing it. Any other task
+that writes `done` but exits with an error still fails (`agent_error`); timeouts and usage limits are never read as done.
+
 If Claude hits a usage limit, the worker tries the fallback provider (Codex by default). If that is not set, the task waits and retries later, starting one hour later and doubling up to one day.
 
 ## Reports
@@ -103,6 +108,18 @@ The worker runs the command, saves the output as `artifacts/script.log`, and mar
 - **Continue or change earlier work:** `swarmctl enqueue --follow-up TASK_ID brief.md`. When a request came from someone, add `--requester WHO --ask "WHAT THEY ASKED" --serves "CLIENT, GOAL OR CHANNEL"` (not `--ask-human`); the task keeps them, follow-ups inherit them, and any card the task files or waits on carries them (without them the card falls back to the owner, the brief title and the project). The follow-up reuses the earlier task's repo, branch and push or PR settings. If the earlier folder is still on the worker, it picks up the same folder and session; if not, it starts from the pushed branch (or the saved unpushed work) and gets the earlier report as `previous-REPORT.md`. Follow-ups and child tasks also get the parent's uploaded report and artifacts copied into `.task-context/parent/` (the agent has no key to fetch them itself). If the earlier task is still waiting on its bot, the follow-up counts as the answer. If it is still queued or running, message it instead. Two follow-ups of the same task run one after the other; the second shows `held behind` the first.
 
 Messages never grant permission to push, merge, deploy or send anything outside.
+
+## The live work log
+
+A running task can tell you how it is going in plain words. The worker prompt asks the agent to run
+`task-update progress "Built the page; testing next."` (optionally `--percent 60`) at each real milestone. The helper
+writes the note to `.task-context/progress.jsonl` in the task folder (one line, up to 280 characters, no links); the
+worker reads new notes as the agent user and sends them with its next heartbeat (about every 30 seconds, and once more
+when the run ends), and the backend stores each as a `progress` event from `agent` (a note that looks like a secret is
+replaced). `swarmctl worklog TASK_ID` shows the story: started, the notes (with the newest percent), questions asked,
+answers and messages received, and the finish, with the time left on the worker's lease while it runs. `swarmctl show`
+keeps the full event thread. `task-update` is installed in `/usr/local/bin` on Linux workers and in the publisher's
+`~/.local/bin` on a Mac (a separate macOS task account may not have it on its PATH; the agent then skips the notes).
 
 ## Pull requests
 

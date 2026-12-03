@@ -57,6 +57,7 @@ from zoneinfo import ZoneInfo
 
 import swarm_bus
 import swarm_gitlink
+import swarm_health
 import swarm_review
 
 VERSION = "0.8.2"
@@ -750,6 +751,11 @@ class Backend:
             p["gitlink_skipped"], p["gitlink_skipped_count"] = gl["items"], gl["count"]
         if task["state"] == "waiting":
             p["question"] = task.get("question")
+        if task["state"] == "failed":
+            # A specific cause ("the worker ran out of disk space") instead of a bare "failed" (server/swarm_health.py).
+            code, line = swarm_health.failure_reason(task.get("outcome"), task.get("error"))
+            if code:
+                p["failure_reason"], p["failure_line"] = code, line
         return p
 
     def set_report_note(self, task_id, note):
@@ -918,6 +924,13 @@ class Backend:
     def project_repos(p):
         return [r for r in [p.get("default_repo")] + p.get("repos", []) if r]
 
+    @classmethod
+    def project_repo(cls, p, repo):
+        """The project's own spelling of repo, or None. GitHub owner/repo names are case-insensitive, so `acme/app` and
+        `Acme/App` are the same repo and must not raise a false "not one of the project's repos"."""
+        want = (repo or "").lower()
+        return next((r for r in cls.project_repos(p) if r.lower() == want), None) if want else None
+
     # ---------- tasks ----------
     def create_task(self, who, b):
         self.need(who, "admin", "chief", "bot")
@@ -954,12 +967,14 @@ class Backend:
                 raise ApiError(403, f"{who['bot']} is not bound to project {project}. The owner can bind it with: "
                                     f"swarmctl project set {project} --bot {who['bot']}")
             if repo and not project:
-                match = [p for p in bound if repo in self.project_repos(p)]
+                match = [p for p in bound if self.project_repo(p, repo)]
                 if not match:
                     raise ApiError(403, f"{who['bot']} may not work on {repo}: no project bound to this bot lists that repo")
                 proj, project = match[0], match[0]["name"]
         repo = repo or (proj or {}).get("default_repo")
-        if repo and proj and repo not in self.project_repos(proj) and who["role"] == "bot":
+        if repo and proj and self.project_repo(proj, repo):
+            repo = self.project_repo(proj, repo)  # store the project's spelling, so later exact matches agree
+        elif repo and proj and who["role"] == "bot":
             raise ApiError(403, f"repo {repo} is not one of project {project}'s repos")
         if project and not proj and (repo or b.get("push") or b.get("open_pr") or b.get("push_main")):
             raise ApiError(400, f"unknown project {project}. Create it first: swarmctl project set {project} --repo OWNER/REPO")
@@ -984,7 +999,7 @@ class Backend:
         if push_main and not (proj and proj.get("allow_push_main")):
             raise ApiError(400, "push-main is off for this project. The owner can allow it with: "
                                 f"swarmctl project set {project or 'NAME'} --allow-push-main")
-        if push_main and repo not in self.project_repos(proj):
+        if push_main and not self.project_repo(proj, repo):
             raise ApiError(403, "push-main needs a repo listed on the project")
         branch = clean_text(b.get("branch"), 200, "branch")
         if branch and not BRANCH_RE.match(branch):
@@ -1412,9 +1427,30 @@ class Backend:
             msgs = self.s.q("SELECT id, at, sender, text FROM messages WHERE task_id = ? AND delivered = 0 ORDER BY id", task_id)
             if b.get("note"):
                 self.event(task_id, "progress", t["lease_worker"] or "worker", clean_text(b["note"], 2000, "note"))
+            for text, meta in self.progress_notes(b.get("notes")):
+                self.event(task_id, "progress", "agent", text, meta)
             if t["lease_worker"]:
                 self.seen(t["lease_worker"])
         return {"cancel": False, "messages": msgs, "claim_id": who["claim"]}
+
+    def progress_notes(self, notes):
+        """The agent's task-update notes from a heartbeat: [(text, meta)]. One plain line each (280 characters), at most 10,
+        percent 0-100 when given. A note that looks like a secret is replaced, never stored."""
+        if notes is None:
+            return []
+        if not isinstance(notes, list) or len(notes) > 10 or not all(isinstance(n, dict) for n in notes):
+            raise ApiError(400, "notes must be a list of at most 10 {text, percent} objects")
+        out = []
+        for n in notes:
+            text = " ".join(str(clean_text(n.get("text"), 2000, "notes.text") or "").split())[:280]
+            if not text:
+                continue
+            if self.secret_hit(text) or swarm_gitlink.redact(text, []) != text:
+                text = "[note hidden: it looks like a secret]"
+            pct = n.get("percent")
+            ok = isinstance(pct, int) and not isinstance(pct, bool) and 0 <= pct <= 100
+            out.append((text, {"source": "task-update", **({"percent": pct} if ok else {})}))
+        return out
 
     def publish_check(self, who, task_id, b):
         """The runner asks right before it pushes: is this claim live and is publishing still allowed?"""
@@ -1429,7 +1465,7 @@ class Backend:
             allowed, reason = False, f"project {t['project']} no longer allows pushing"
         elif t["push_main"] and not (proj and proj.get("allow_push_main")):
             allowed, reason = False, "push-main is no longer allowed for this project"
-        elif t["push_main"] and t["repo"] not in self.project_repos(proj):
+        elif t["push_main"] and not self.project_repo(proj, t["repo"]):
             allowed, reason = False, "this repo is no longer listed on the project"
         return {"allowed": allowed, "reason": reason, "repo": t["repo"], "branch": t["branch"], "push": bool(t["push"]),
                 "open_pr": bool(t["open_pr"]), "push_main": bool(t["push_main"]), "pr_number": t["pr_number"]}
@@ -2607,8 +2643,9 @@ class Backend:
                                 "and name the bundle in secret_bundles")
         if f["repo"]:
             f["repo"] = norm_repo(f["repo"])
-            if f["repo"] not in self.project_repos(proj):
+            if not self.project_repo(proj, f["repo"]):
                 raise ApiError(400, f"repo {f['repo']} is not one of project {f['project']}'s repos")
+            f["repo"] = self.project_repo(proj, f["repo"])
         f["provider"] = f["provider"] or "claude"
         if f["provider"] != "claude":
             raise ApiError(400, "provider must be claude: an orchestrator is one persistent Claude Code session")

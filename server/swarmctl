@@ -14,7 +14,7 @@ Examples:
   swarmctl enqueue --follow-up TASK_ID brief.md        continue earlier work (same repo, branch and folder)
   swarmctl review -r you/app --pr-number 12 -P codex --owner app-bot
   swarmctl list --state waiting
-  swarmctl show TASK_ID ; swarmctl report TASK_ID
+  swarmctl show TASK_ID ; swarmctl report TASK_ID ; swarmctl worklog TASK_ID   (progress notes, questions, start and finish)
   swarmctl answer TASK_ID "Use the blue logo"
   swarmctl message TASK_ID "Also update the footer"
   swarmctl waiting list
@@ -291,6 +291,66 @@ def cmd_orchestrator(a):
         print(f"    {time.strftime('%m-%d %H:%M', time.gmtime(e['at']))}  {e['type']:18} {e['text'] or ''}")
 
 
+def work_log_lines(task, now_ts=None):
+    """A task's work log in plain lines, oldest first: start, the agent's task-update notes, questions, answers, messages
+    and the finish. Plumbing events (publish details, chain bookkeeping, the brief) are left out; `swarmctl show` has all."""
+    out = []
+    for e in task.get("events") or []:
+        meta, text, typ = e.get("meta") or {}, (e.get("text") or "").strip(), e.get("type")
+        line = None
+        if typ == "progress" and e.get("actor") == "agent":
+            line = text + (f" ({meta['percent']}%)" if isinstance(meta.get("percent"), int) else "")
+        elif typ == "state" and text == "running":
+            line = f"Started on {e.get('actor') or 'a worker'}" + (f" (attempt {meta['attempt']})" if isinstance(meta.get("attempt"), int) and meta["attempt"] > 1 else "")
+        elif typ == "state" and text == "waiting":
+            line = "Asked: " + " ".join(str(meta.get("question") or "a question").split())[:280]
+        elif typ == "state" and text == "done":
+            line = "Finished"
+        elif typ == "state" and text == "failed":
+            line = "Failed" + (f": {meta['error']}"[:300] if meta.get("error") else "")
+        elif typ == "state" and text == "cancelled":
+            line = "Cancelled"
+        elif typ == "state" and text == "queued" and meta.get("next_step"):
+            line = "Paused; next step: " + " ".join(str(meta["next_step"]).split())[:200]
+        elif typ == "answer":
+            line = "Got an answer"
+        elif typ == "message":
+            line = "Got a new message from its bot"
+        if line:
+            out.append((e.get("at") or 0, line))
+    return out
+
+
+def work_log_header(task, now_ts=None):
+    now_ts = time.time() if now_ts is None else now_ts
+    parts = [task["id"], task.get("state") or "?"]
+    pct = next((e["meta"]["percent"] for e in reversed(task.get("events") or []) if e.get("type") == "progress"
+                and isinstance((e.get("meta") or {}).get("percent"), int)), None)
+    if pct is not None and task.get("state") == "running":
+        parts.append(f"{pct}% done")
+    lease = task.get("lease_until")
+    if task.get("state") == "running" and lease:
+        left = int(lease - now_ts)
+        parts.append(f"lease {left // 60} min left" if left >= 120 else "lease almost out" if left > 0
+                     else f"lease ran out {(-left) // 60} min ago")
+    if task.get("state") == "waiting" and task.get("question"):
+        parts.append("waiting for an answer")
+    return "  ".join(parts)
+
+
+def cmd_worklog(a):
+    r = call("GET", f"/tasks/{urllib.parse.quote(a.id, safe='')}")
+    t = r.get("task") or r
+    lines = work_log_lines(t)
+    if a.json:
+        return show({"task_id": t["id"], "state": t.get("state"), "lines": [{"at": at, "text": x} for at, x in lines]})
+    print(work_log_header(t))
+    for at, x in lines[-a.limit:] if a.limit else lines:
+        print(f"  {time.strftime('%m-%d %H:%M', time.gmtime(at))}  {x}")
+    if t.get("state") == "waiting" and t.get("question"):
+        print("  Waiting for an answer: " + " ".join(t["question"].split())[:400])
+
+
 def cmd_waiting(a):
     if a.action == "list":
         r = call("GET", "/waiting?" + urllib.parse.urlencode({"status": a.status or "due"}))
@@ -327,8 +387,12 @@ def cmd_review_queue(a):
         if a.body_file:
             body["body"] = open(a.body_file).read() if a.body_file != "-" else sys.stdin.read()
         return show(call("PUT", "/review/items", {k: v for k, v in body.items() if v is not None}))
+    if a.action == "search":
+        if not (a.id or a.search):
+            sys.exit('swarmctl: rq search needs the words to find, for example: swarmctl rq search "starter price"')
+        a.search, a.action = a.search or a.id, "list"
     if a.action == "list":
-        q = {k: v for k, v in (("status", a.status), ("project", a.project), ("bot", a.bot), ("key", a.key)) if v}
+        q = {k: v for k, v in (("status", a.status), ("project", a.project), ("bot", a.bot), ("key", a.key), ("q", a.search)) if v}
         if a.unacked:
             q["acked"] = "0"
         r = call("GET", "/review/items?" + urllib.parse.urlencode(q))
@@ -1101,6 +1165,10 @@ def main():
             sys.stdout.write(call(m, pth.format(a.id), {} if m == "POST" else None, raw=True).decode()) if n == "report"
             else show(call(m, pth.format(a.id), {} if m == "POST" else None))))
 
+    wl = sub.add_parser("worklog", help="a task's live work log: progress notes, questions, start and finish")
+    wl.add_argument("id"); wl.add_argument("--limit", type=int, default=40, help="newest N lines (0 = all)")
+    wl.add_argument("--json", action="store_true"); wl.set_defaults(fn=cmd_worklog)
+
     g = sub.add_parser("get-artifact"); g.add_argument("id"); g.add_argument("name"); g.add_argument("-o", "--out", required=True)
     g.set_defaults(fn=lambda a: open(a.out, "wb").write(call("GET", f"/tasks/{a.id}/artifacts/{urllib.parse.quote(a.name)}", raw=True)))
 
@@ -1124,15 +1192,18 @@ def main():
                         epilog="""  swarmctl rq file --project P --key K [--type T] --title T [--ask A] [--rec R] [--option O]... [--link URL]... [--body-file F] [--bot B]
       --requester WHO --original-ask QUOTE --serves CLIENT-GOAL-OR-CHANNEL   (all three required on a new item)
   swarmctl rq list [--status open|changes_requested|pending|decided|answered|closed|all] [--unacked] [--project P] [--bot B] [--json]
+  swarmctl rq search "WORDS"                  every word must match (id, title, ask, body, project, bot, key); all states
+                                              unless --status; best first. Same as rq list --search "WORDS"
   swarmctl rq show ID                         prints the item with its content_hash
   swarmctl rq decide ID --action approve|changes|reject --hash HASH [--note N] [--choose OPTION] [--edited-file F]
   swarmctl rq ack ID [--revision N]  |  swarmctl rq close ID [--note REASON]""", formatter_class=argparse.RawDescriptionHelpFormatter)
-    rq.add_argument("action", choices=["file", "list", "show", "decide", "ack", "close"]); rq.add_argument("id", nargs="?")
+    rq.add_argument("action", choices=["file", "list", "search", "show", "decide", "ack", "close"]); rq.add_argument("id", nargs="?")
     rq.add_argument("--project"); rq.add_argument("--key"); rq.add_argument("--bot"); rq.add_argument("--status")
     rq.add_argument("--type", choices=["decision", "copy", "creative", "social_post", "deliverable", "pr"])
     rq.add_argument("--title"); rq.add_argument("--ask"); rq.add_argument("--rec"); rq.add_argument("--option", action="append")
     rq.add_argument("--link", action="append"); rq.add_argument("--body-file", dest="body_file")
     rq.add_argument("--unacked", action="store_true"); rq.add_argument("--json", action="store_true")
+    rq.add_argument("--search", help="list: only items matching every word, best first")
     rq.add_argument("--action", dest="decision", choices=["approve", "changes", "reject"]); rq.add_argument("--hash")
     rq.add_argument("--note"); rq.add_argument("--choose", help="the option label you pick"); rq.add_argument("--edited-file", dest="edited_file")
     rq.add_argument("--revision", type=int)

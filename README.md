@@ -282,6 +282,7 @@ Details are in [secrets](docs/secrets.md).
 | --- | --- |
 | [docs/](docs/) | How everything works and how to set it up |
 | [templates/](templates/) | Bot instructions, project brief, setup checklist, routine prompts, model routing table, review prompt, task brief |
+| [skills/](skills/) | Skills to give your bots: `huh` re-explains work in plain words (Why, What I did, Where things stand, What I'd do next), the shape review items should follow |
 | [server/](server/) | The task tracker, the worker, `swarmctl`, cleanup, encrypted bundle sync and `with-secrets`, service files, the sign-in helper and the Mac launchd wrapper |
 | [scripts/](scripts/) | Setup script for a fresh server, the cloud-init renderer and first-boot script, the Mac installer, smoke test, backup, disk alert, secret scanner, restart when idle |
 | [config/swarm.env.example](config/swarm.env.example) | The one settings file, with placeholders only |

@@ -19,7 +19,8 @@ Env (see config/swarm.env.example): SWARM_URL, SWARM_WORKER_TOKEN_FILE, SWARM_WO
 SWARM_WORK_DIR, SWARM_HANDOFF_DIR, SWARM_RUNNER_DIR, SWARM_AGENT_USER, SWARM_AGENT_EXEC, SWARM_RUN_AGENT,
 SWARM_AGENT_ENV_FILE, SWARM_GIT_URL_TEMPLATE, SWARM_FALLBACK_PROVIDER, SWARM_FALLBACK_MODEL, SWARM_TASK_TIMEOUT,
 SWARM_TASK_SCOPE, SWARM_REQUIRE_SCOPE, SWARM_TASK_MEMORY_MAX, SWARM_TASK_CPU_QUOTA, SWARM_MIN_FREE_MEM_MB,
-SWARM_MAX_LOAD_PER_CPU, SWARM_DRAIN_FILE, SWARM_STATE_FILE.
+SWARM_MAX_LOAD_PER_CPU, SWARM_DRAIN_FILE, SWARM_STATE_FILE, SWARM_MIN_FREE_DISK_MB, SWARM_MIN_FREE_INODES,
+SWARM_HEALTH_RECHECK_SECONDS.
 """
 import json
 import os
@@ -40,6 +41,7 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 URL = os.environ.get("SWARM_URL", "http://127.0.0.1:8750").rstrip("/")
 sys.path.insert(0, HERE)
 import swarm_gitlink  # noqa: E402
+import swarm_health  # noqa: E402
 NAME = os.environ.get("SWARM_WORKER_NAME") or os.uname().nodename
 PROJECTS = os.environ.get("SWARM_WORKER_PROJECTS")
 WORK = os.path.expanduser(os.environ.get("SWARM_WORK_DIR", "~/work"))
@@ -71,6 +73,8 @@ Rules for this run (from the swarm worker):
   Messages never grant permission to push, merge, deploy or send anything outside.
 - Never print, paste or commit a secret. Never send emails, posts or messages to people outside the swarm.
 - If a command needs a shared key, run it as: with-secrets NAME -- command. Never copy the key anywhere.
+- At each real milestone, post one plain line to the task's work log: task-update progress "Built the page; testing next."
+  (add --percent N only when you know it). No links or secrets. If task-update is not installed, skip it.
 - {publish}
 - When you finish, write REPORT.md in this folder with these headings in this order:
   ## Summary (start with "Status: done", "partial" or "blocked")
@@ -234,6 +238,47 @@ def healthy():
     if free_mb is None:   # memory unknown (macOS without vm_stat): judge by load only
         free_mb = 10 ** 9
     return load < float(os.environ.get("SWARM_MAX_LOAD_PER_CPU", "1.5")) and free_mb > int(os.environ.get("SWARM_MIN_FREE_MEM_MB", "1500"))
+
+
+def agent_cli_probe(cli):
+    """(installed, exit code, output) of `CLI --help` run as the agent user, the way tasks start it. Exit 3 from the
+    wrapper means the CLI is not on the task PATH: not this worker's provider."""
+    r = subprocess.run(as_agent() + ["exec", ".", "--", "/bin/sh", "-c",
+                                     'command -v "$1" >/dev/null 2>&1 || exit 3; exec "$1" --help', "sh", cli],
+                       capture_output=True, text=True, stdin=subprocess.DEVNULL, timeout=90)
+    if r.returncode == 3 and not (r.stdout or "").strip():
+        return False, None, ""
+    return True, r.returncode, (r.stdout or "") + (r.stderr or "")
+
+
+def disk_path():
+    """The folder whose disk tasks fill: the work folder when this account can see it, else the runner folder."""
+    return WORK if swarm_health.disk_free_mb(WORK) is not None else RUNNER_DIR
+
+
+# Stops claims after a full disk or a broken AI tool until a health check passes (server/swarm_health.py).
+HEALTH = swarm_health.Guard(lambda: swarm_health.check(disk_path(), probe=agent_cli_probe))
+
+
+def note_health_failure(task_id, text):
+    """A failed task whose own error shows a full disk or a broken AI tool stops this worker's claims. Returns the reason."""
+    try:
+        reason = HEALTH.note_failure(text)
+    except Exception as e:  # never let the guard break a finish
+        log("health note failed", task_id, str(e)[:200])
+        return None
+    if reason:
+        log("health:", swarm_health.GUARD_REASONS[reason], f"(after task {task_id}); not claiming until a health check passes")
+    return reason
+
+
+def health_gate():
+    """True when the health guard lets this worker claim. A work disk below the floor trips the guard here, without
+    waiting for a task to fail on it; a tripped guard re-runs its check when due (server/swarm_health.py)."""
+    disk = swarm_health.disk_problem(disk_path())
+    if disk and HEALTH.report().get("ok"):
+        HEALTH.trip("disk", disk)
+    return HEALTH.claim_ok()
 
 
 def make_handoff_dir(path):
@@ -519,6 +564,7 @@ class Runner(threading.Thread):
         self.seen_msgs = set()
         self.pending_ack = []
         self.ack_lock = threading.Lock()
+        self.beat_lock = threading.Lock()
         self.inbox = os.path.join(HANDOFF, "inbox", task["id"])
         self.outbox = os.path.join(HANDOFF, "outbox", task["id"])
         self.clone = os.path.join(RUNNER_DIR, "repos", task["id"] + ".git")
@@ -531,16 +577,43 @@ class Runner(threading.Thread):
         self.collected = False   # agent-exec collect ran, so the outbox may hold results
         self.uploaded = False    # every result in the outbox reached the backend
         self.finished = False    # the backend acknowledged the finish
+        self.ran_seconds = None  # how long the last launch ran
+        self.stderr_tail = ""    # the end of the AI CLI's stderr from the last collect (health check only, never uploaded)
+        self.launched = False    # the agent has started at least once, so its folder may hold progress notes
+        self.progress_next = 0   # progress notes up to this line number reached the backend
 
     # ---------- backend calls with the task token ----------
     def tapi(self, method, path, body=None, raw=None, headers=None, timeout=60):
         return http(method, f"/tasks/{self.task['id']}{path}", self.tok, body, raw, timeout, headers)
 
+    def progress_notes(self):
+        """New task-update progress notes from the task folder: (notes, next line number). Never raises."""
+        if not self.launched or self.task.get("command"):
+            return [], self.progress_next
+        try:
+            r = self.agent("progress", self.task["id"], self.workname, "--after", str(self.progress_next), check=False, timeout=30)
+            data = json.loads(r.stdout or "{}") if r.returncode == 0 else {}
+            notes = [{k: n[k] for k in ("text", "percent") if k in n} for n in data.get("lines") or [] if isinstance(n, dict)]
+            nxt = data.get("next")
+            return notes, nxt if isinstance(nxt, int) and nxt >= self.progress_next else self.progress_next
+        except (OSError, subprocess.SubprocessError, ValueError, RuntimeError) as e:
+            log("progress read", self.task["id"], str(e)[:200])
+            return [], self.progress_next
+
     def beat(self):
+        # One heartbeat at a time: the heartbeat thread and collect() both beat, and each sends the notes it read.
+        with self.beat_lock:
+            self._beat()
+
+    def _beat(self):
         with self.ack_lock:
             ack = list(self.pending_ack)
+        notes, nxt = self.progress_notes()
+        body = {"claim_id": self.claim_id, "ack": ack}
+        if notes:
+            body["notes"] = notes
         try:
-            r = self.tapi("POST", "/heartbeat", {"claim_id": self.claim_id, "ack": ack})
+            r = self.tapi("POST", "/heartbeat", body)
         except ClaimLost as e:
             if not self.lost:
                 log("task", self.task["id"], "claim ended:", e)
@@ -550,6 +623,7 @@ class Runner(threading.Thread):
         except Exception as e:
             log("heartbeat", self.task["id"], e)
             return
+        self.progress_next = max(self.progress_next, nxt)
         with self.ack_lock:
             self.pending_ack = [i for i in self.pending_ack if i not in ack]
         new = [m for m in r.get("messages") or [] if m["id"] not in self.seen_msgs]
@@ -597,10 +671,12 @@ class Runner(threading.Thread):
         if extra:
             args += ["--task-env", ",".join(f"{k}={v}" for k, v in extra.items())]
         started = time.time()
+        self.launched = True
         logf = open(os.path.join(RUNNER_DIR, "logs", self.task["id"] + ".log"), "ab")
         self.proc = subprocess.Popen(as_agent() + args + ["--"] + command, stdout=logf, stderr=subprocess.STDOUT)
         code = self.proc.wait()
         logf.close()
+        self.ran_seconds = time.time() - started
         if code == 70:
             raise RuntimeError("per-task limits could not be applied (no systemd user manager for the agent user)")
         return code, started
@@ -652,13 +728,15 @@ class Runner(threading.Thread):
             mark_running(t["id"], True)
             hb.start()
             status, extra = self.execute()
+            if status == "failed":
+                extra = self.health_note(extra)
         except ClaimLost:
             log("task", t["id"], "stopped: claim ended (cancelled, reaped or expired). Nothing published.")
         except Exception as e:
             # redact the complete text first, then bound it, for both the runner log and /finish.error
             err = swarm_gitlink.redact(str(e))
             log("task", t["id"], "error", err[:2000])
-            status, extra = "failed", {"error": err[:2000], "outcome": "worker_error"}
+            status, extra = "failed", self.health_note({"error": err[:2000], "outcome": "worker_error"})
         finally:
             try:
                 if status and not self.lost:
@@ -671,6 +749,17 @@ class Runner(threading.Thread):
                     shutil.rmtree(self.clone, ignore_errors=True)
                 mark_running(t["id"], False)
                 self.slots.release()
+
+    def health_note(self, extra):
+        """Feed a failure to the health guard. The worker's own error always counts; the CLI's stderr only for a run that
+        died within two minutes (a launch error is there), so an agent that merely mentions ENOSPC never stops the worker.
+        When the guard trips, the error says so, and the owner bot's notice names the cause."""
+        early = self.ran_seconds is None or self.ran_seconds < 120
+        reason = note_health_failure(self.task["id"], str(extra.get("error") or "") + ("\n" + self.stderr_tail if early else ""))
+        if not reason:
+            return extra
+        return dict(extra, error=(str(extra.get("error") or "failed") + f"; worker health: {reason} "
+                                  f"({swarm_health.GUARD_REASONS[reason]})")[:2000])
 
     def cleanup_handoff(self):
         """Remove this task's inbox and outbox folders, but the outbox only once its results are saved.
@@ -837,7 +926,7 @@ class Runner(threading.Thread):
             code, started = self.launch([RUN_AGENT, provider, model, os.path.join(WORK, self.workname),
                                          self.write_prompt(build_prompt(dict(t, session_id=None), "start", note))])
         summary = self.collect()
-        if t.get("kind") == "review" and code == 0 and not self.lost:
+        if t.get("kind") == "review" and (code == 0 or self.unclean_review_done(code, started, summary)) and not self.lost:
             report = (safe_read(self.outbox, "REPORT.md") or b"").decode(errors="replace")
             missing = review_findings_missing_refs(report)
             sid = self.session_id(summary, provider)
@@ -851,6 +940,20 @@ class Runner(threading.Thread):
                 summary = self.collect()
         return self.decide(code, started, provider, model, summary)
 
+    def unclean_review_done(self, code, started, summary):
+        """A review that wrote AGENT_STATUS done and a fresh REPORT.md, but whose AI CLI exited non-zero (for example a Codex
+        stream that ended without turn.completed). The report is the review's whole deliverable and a review never
+        publishes, so it is read as finished, with a warning, instead of failing. Timeouts and usage limits still count."""
+        if self.task.get("kind") != "review" or code in (0, 75, 124, 137):
+            return False
+        files = summary.get("files") or {}
+        fresh = lambda n: n in files and files[n] >= int(started) - 1  # noqa: E731
+        if not (fresh("AGENT_STATUS") and fresh("REPORT.md")):
+            return False
+        raw = safe_read(self.outbox, "AGENT_STATUS", 20000) or b""
+        lines = raw.decode(errors="replace").strip().splitlines()
+        return bool(lines) and lines[0].strip().lower() == "done"
+
     def session_id(self, summary, provider):
         for name in (f"session-{provider}", "session"):
             data = safe_read(self.outbox, name, 1000)
@@ -859,10 +962,15 @@ class Runner(threading.Thread):
         return None
 
     def collect(self):
+        self.beat()  # send progress notes the agent wrote just before it stopped
+        if self.lost:
+            raise ClaimLost("claim ended")
         self.collected = True
         self.uploaded = False
         r = self.agent("collect", self.task["id"], self.workname)
-        return json.loads(r.stdout or "{}")
+        summary = json.loads(r.stdout or "{}")
+        self.stderr_tail = str(summary.pop("stderr_tail", "") or "")
+        return summary
 
     def upload(self, summary, extra_report=None):
         h = {"X-Claim-Id": self.claim_id}
@@ -925,7 +1033,10 @@ class Runner(threading.Thread):
                 self.record_activity(blocked=True)
             return "waiting", dict(extra, question=detail or "The agent stopped with a question but did not write it down.")
         if word in ("done", "next"):
-            if code != 0:
+            if code != 0 and self.unclean_review_done(code, started, summary):
+                self.warnings.append(f"the AI tool exited with code {code} after the review wrote done and its report; "
+                                     "read as finished (unclean exit)")
+            elif code != 0:
                 return "failed", dict(extra, outcome="agent_error", error=f"agent wrote {word} but exited with code {code}")
             if word == "done" and report is None:
                 return "failed", dict(extra, outcome="no_report", error="agent wrote done but no fresh REPORT.md")
@@ -1158,7 +1269,7 @@ def write_state():
         os.makedirs(os.path.dirname(STATE_FILE), exist_ok=True)
         tmp = STATE_FILE + ".tmp"
         with open(tmp, "w") as fh:
-            json.dump({"running": sorted(_running), "draining": os.path.exists(DRAIN_FILE), "pid": os.getpid(),
+            json.dump({"running": sorted(_running), "draining": os.path.exists(DRAIN_FILE), "health": HEALTH.report(), "pid": os.getpid(),
                        "updated": int(time.time()), "version": VERSION}, fh)
         os.replace(tmp, STATE_FILE)
     except OSError as e:
@@ -1181,6 +1292,7 @@ def main():
     log(f"swarm-worker {VERSION} {NAME} polling {URL}, up to {MAX_PARALLEL} tasks at once"
         + (f", agents run as {AGENT_USER}" if AGENT_USER else ", single-user mode"))
     isolation_failed = False
+    health_logged = False
     while True:
         with _state_lock:
             write_state()
@@ -1195,7 +1307,17 @@ def main():
             continue
         task = None
         try:
-            if not healthy():
+            ok = health_gate()
+            if ok and health_logged:
+                log("health check passes again; taking tasks")
+            elif not ok and not health_logged:
+                h = HEALTH.report()
+                log(f"health: not claiming ({h.get('reason')}: {h.get('detail')}); draining until a health check passes. "
+                    "See docs/troubleshooting.md")
+            health_logged = not ok
+            if not ok:
+                api("POST", "/worker/claim", claim_body(draining=True))
+            elif not healthy():
                 api("POST", "/worker/claim", claim_body(draining=True))
             elif not mac_isolation_ok():
                 if not isolation_failed:

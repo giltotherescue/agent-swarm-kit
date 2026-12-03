@@ -61,6 +61,11 @@ curl -sS -X PUT "$SWARM_URL/review/items" -H "Authorization: Bearer $(cat "$BUS_
 
 - `GET /review/items?status=open|changes_requested|pending|decided|answered|approved|rejected|closed|all&acked=0|1&project=&key=&type=&limit=` lists items, newest change first (default `open`, `limit` up to 500, `total` counts every match). A bot sees only its own; admin and chief may add `bot=`. `pending` is open plus changes requested; `answered` (same as `decided`) is approved, rejected or changes requested.
 - `GET /review/items/ID` returns one item.
+- **Quick search:** `GET /review/items?q=WORDS` (CLI: `swarmctl rq search "starter price"`, or `rq list --search`). Every word
+  must appear, case insensitively, in the item's id, title, ask, body, project, bot or key. A search looks across every
+  state unless you pass `status`; results come best first (the exact id, then the whole phrase in the title, then title words,
+  then open items), up to `limit` (default 30). `total` counts every match. Bots still see only their own items. Pasting an
+  item id finds that item, which is the kit's version of a deep link: `swarmctl rq show ID` opens it.
 
 Every item carries `content_hash`, `status`, `revision`, and once decided `decision: {action, option, note, edited_text, revision, content_hash, by, at}` and `delivery: {state, bus_message_id, error, acked_at}`.
 
@@ -106,10 +111,27 @@ Right after the decision is recorded, the backend looks for the filing bot's bus
 
 Either way, the bot calls `POST /review/items/ID/ack {"revision": N}` once it has acted on the decision. The first ack answers `first: true` and also marks the bus message read; later ones `first: false`. An ack naming another revision than the one decided answers `{stale: true}` and changes nothing. The answered, unacked list is the source of truth: a bus message to a poll agent that is not fetched in 24 hours expires on the bus, but the decision stays in that list until it is acked.
 
+## Write the item the /huh way
+
+Whoever decides is often tired or has been away from the work. Write `title`, `ask`, `body` and `recommendation` in the
+shape of the vendored /huh skill ([skills/huh/SKILL.md](../skills/huh/SKILL.md)), so the item reads on its own:
+
+- **Why**: tie it to something the reader cares about (a symptom, a goal, a cost, a risk), and say if the agenda changed.
+- **What was done**: name things by what they do for the reader, not by file, class or service names. A list if several.
+- **Where things stand**, in this order: what is broken or unfinished, what waits on the reader (the decision itself), what
+  is still running, and where the work lives (branch, pull request, merged, deployed).
+- **What I'd do next**: one recommendation (who does it, what it costs), not a menu. This is the `recommendation` field.
+
+Plain words; keep the numbers; spell out acronyms; no paths, ids, code or placeholder values ("branch None"). Detail a
+technical reader needs goes lower in `body`. Give your bots the skill: copy `skills/huh/` into the bot's skills folder
+(for Claude Code, `~/.claude/skills/huh/`), or paste its rules into the bot's brief.
+
 ## Poll-only bots
 
 A bot that cannot take a webhook can register as a poll agent and check in on its own schedule: `swarmctl bus register NAME --kind bot --wake poll --poll-window 1500` (`PUT /bus/agents/NAME {"kind":"bot","wake":"poll","poll_window_minutes":1500}`). It is then not reported unreachable between daily check-ins. See [agent-bus.md](agent-bus.md).
 
 ## Not in the kit (compared with agent-control)
 
-Kept out on purpose to keep this small: the dashboard page (the kit has no web UI beyond the read-only `/bus` page), meeting flags, SLA and held-feedback alerts, batches and sync, media uploads, `[NEED: ...]` fill-ins and variants, comments and version snapshots, expiry, the legacy `/gil-items` migration, linked-task and parent-task propagation with its retry ledger, an activity-log row per decision, idempotency keys on decisions, and a retry sweep for decisions whose bus send failed (the bot still finds them in its answered, unacked list).
+Kept out on purpose to keep this small: the dashboard page (and with it the Review detail redesign, the AI-written card
+summary, Cmd-K quick search, jump to the next card, the shared header and copy-link UX and the live work log panel; the
+kit has no web UI beyond the read-only `/bus` page, and has `rq search`, `rq show` and `swarmctl worklog` instead), meeting flags, SLA and held-feedback alerts, batches and sync, media uploads, `[NEED: ...]` fill-ins and variants, comments and version snapshots, expiry, the legacy `/gil-items` migration, linked-task and parent-task propagation with its retry ledger, an activity-log row per decision, idempotency keys on decisions, and a retry sweep for decisions whose bus send failed (the bot still finds them in its answered, unacked list).

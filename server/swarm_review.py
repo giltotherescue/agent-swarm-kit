@@ -64,6 +64,38 @@ def row_hash(r):
     return content_hash(r["ask"], json.loads(r["options"] or "[]"), r["recommendation"])
 
 
+# Quick search (agent-control's Review quick search, 2026-12-02): every word of the query must appear, case insensitively
+# (ASCII case folding, as SQLite's lower()), in the item's id, title, ask, body, project, bot or key; title hits rank first.
+SEARCH_FIELDS = ("id", "title", "ask", "body", "project", "bot", "key")
+SEARCH_HAY = " || char(10) || ".join(f"coalesce({f}, '')" for f in SEARCH_FIELDS)
+SEARCH_MAX_WORDS = 12
+SEARCH_DEFAULT = 30
+SEARCH_SCAN = 2000
+
+
+def search_words(q):
+    """The query's words, ASCII-lowercased, at most 12. Empty for no query."""
+    if not isinstance(q, str):
+        return []
+    return [ascii_lower(w) for w in q[:500].split()][:SEARCH_MAX_WORDS]
+
+
+def ascii_lower(s):
+    return "".join(c.lower() if "A" <= c <= "Z" else c for c in s)
+
+
+def search_score(r, words):
+    """Higher is better: the exact id, the whole query in the title, each word in the title, an item still open."""
+    whole = " ".join(words)
+    title = ascii_lower(r["title"] or r["ask"] or "")
+    score = 1000 if ascii_lower(r["id"]) == whole else 0
+    if whole in title:
+        score += 40
+    score += 10 * sum(1 for w in words if w in title)
+    if r["status"] in OPEN:
+        score += 2
+    return score
+
 class ReviewError(Exception):
     def __init__(self, status, message, **extra):
         super().__init__(message)
@@ -251,7 +283,9 @@ class Review:
 
     def list(self, who, qs):
         where, args = [], []
-        status = qs.get("status") or "open"
+        words = search_words(qs.get("q"))
+        # A search looks across every state unless a status is given; a plain list shows open items.
+        status = qs.get("status") or ("all" if words else "open")
         groups = {"open": ("open",), "changes_requested": ("changes_requested",), "pending": OPEN,
                   "decided": ("approved", "rejected", "changes_requested"), "answered": ("approved", "rejected", "changes_requested"),
                   "approved": ("approved",), "rejected": ("rejected",), "closed": ("closed",)}
@@ -275,11 +309,18 @@ class Review:
         elif qs.get("bot"):
             where.append("lower(bot) = lower(?)")
             args.append(qs["bot"])
+        for w in words:
+            where.append("instr(lower(" + SEARCH_HAY + "), ?) > 0")
+            args.append(w)
         try:
-            lim = max(1, min(int(qs.get("limit") or 200), LIST_MAX))
+            lim = max(1, min(int(qs.get("limit") or (SEARCH_DEFAULT if words else 200)), LIST_MAX))
         except ValueError:
             lim = 200
         sql = "SELECT * FROM review_items" + (" WHERE " + " AND ".join(where) if where else "")
+        if words:
+            rows = self.s.q(sql + " ORDER BY updated_at DESC, rowid DESC LIMIT ?", *args, SEARCH_SCAN)
+            ranked = sorted(rows, key=lambda r: (-search_score(r, words), -(r["updated_at"] or 0), r["id"]))
+            return {"items": [self.shape(r, who) for r in ranked[:lim]], "total": len(rows)}
         total = self.s.one("SELECT COUNT(*) AS n FROM (" + sql + ")", *args)["n"]
         rows = self.s.q(sql + " ORDER BY updated_at DESC, rowid DESC LIMIT ?", *args, lim)
         return {"items": [self.shape(r, who) for r in rows], "total": total}

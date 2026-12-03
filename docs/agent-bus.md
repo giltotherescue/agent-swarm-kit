@@ -166,6 +166,6 @@ Rules: one message per purpose, under 3,700 characters (send a pointer to a file
 
 ## Not ported, and why
 
-- **Progress notices** (agent-control posts a non-urgent digest item when someone writes a `progress` task event): the kit's progress events come from the running worker's own heartbeat, not from another bot, so there is no source to forward. A bot can send a normal (held) message instead.
+- **Progress notices** (agent-control posts a non-urgent digest item when someone writes a `progress` task event): the kit's progress events are the running task's own `task-update` notes, carried by the worker's heartbeat (see the live work log in [concepts.md](concepts.md#the-live-work-log)), not messages from another bot, so they are not forwarded; read them with `swarmctl worklog`. A bot can send a normal (held) message instead.
 - **A Chief default target** (`NOTIFY_DEFAULT_URL`) does not exist in the kit; the equivalent is the Chief bot copy, which a bus-delivered notice skips and a failed one restores.
 - **Dashboard item for escalations**: the kit has no Gil item list for this, so a long outage raises a Chief notice (`alert`) and a message to a `gil` agent instead.
