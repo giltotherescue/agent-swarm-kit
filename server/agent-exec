@@ -15,6 +15,7 @@ Usage (all paths are passed by the runner; sudo removes the caller's environment
   agent-exec --work DIR --handoff DIR stop TASK [--grace 20]
   agent-exec --work DIR --handoff DIR stop-all
   agent-exec --work DIR --handoff DIR collect TASK WORKNAME
+  agent-exec --work DIR --handoff DIR progress TASK WORKNAME [--after-id ID]   (JSON: the task's task-update notes after note ID)
   agent-exec --work DIR --handoff DIR cleanup TASK
   agent-exec --work DIR --handoff DIR exists WORKNAME
   agent-exec --work DIR --handoff DIR exec WORKNAME [--agent-env FILE] -- COMMAND ARGS...
@@ -348,6 +349,100 @@ def safe_name(rel):
     return name[:120]
 
 
+def read_tail(path, limit):
+    """The last `limit` bytes of a regular file as text, or "" (missing, a link, unreadable)."""
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+    except OSError:
+        return ""
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return ""
+        os.lseek(fd, max(0, st.st_size - limit), os.SEEK_SET)
+        return os.read(fd, limit).decode("utf-8", errors="replace")
+    except OSError:
+        return ""
+    finally:
+        os.close(fd)
+
+
+PROGRESS_MAX_RECORD = 4096
+PROGRESS_MAX_BYTES = 4 * 1024 * 1024
+PROGRESS_BATCH = 10                # the backend takes at most 10 notes per heartbeat
+NOTE_ID_RE = re.compile(r"^[0-9a-f]{16}$")
+
+
+def progress_file(task):
+    """The task's own spool, written by task-update inside the task folder. Named by task id, so a follow-up that reuses
+    its parent's folder never reads the parent's notes."""
+    return os.path.join(".task-context", f"progress-{check_name(task, 'task id')}.jsonl")
+
+
+def cmd_progress(p, task, name, after_id):
+    """Print the task's progress notes after the note `after_id` (at most 10) as JSON, for the runner's heartbeat:
+    {"lines": [{"id": "...", "text": "...", "percent": 60}], "last": "<id of the last line read>", "more": false}.
+    No after_id, or one that is not in the file (a fresh folder after a move), starts at the top; the backend drops notes
+    it already has. Invalid records are skipped. A scan limit, oversized record or incomplete tail sets `truncated`."""
+    path = os.path.join(p.wd(name), progress_file(task))
+    empty = {"lines": [], "last": after_id, "more": False}
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+    except OSError:
+        print(json.dumps(empty))
+        return
+    st = os.fstat(fd)
+    if not stat.S_ISREG(st.st_mode):
+        os.close(fd)
+        print(json.dumps(empty))
+        return
+    notes, found, truncated, discard = [], after_id is None, False, False
+    with os.fdopen(fd, "rb") as spool:
+        size = st.st_size
+        remaining = min(size, PROGRESS_MAX_BYTES)
+        while remaining:
+            raw = spool.readline(min(remaining, PROGRESS_MAX_RECORD))
+            if not raw:
+                truncated = True
+                break
+            remaining -= len(raw)
+            if not raw.endswith(b"\n"):
+                truncated = discard = True
+                continue
+            if discard:
+                discard = False
+                continue
+            try:
+                entry = json.loads(raw.decode("utf-8"))
+            except (ValueError, RecursionError):
+                continue
+            if not isinstance(entry, dict):
+                continue
+            note_id = entry.get("id")
+            if not isinstance(note_id, str) or not NOTE_ID_RE.fullmatch(note_id):
+                continue
+            if not found and note_id == after_id:
+                notes, found = [], True
+                continue
+            text = entry.get("text")
+            if len(notes) > PROGRESS_BATCH or not isinstance(text, str) or not text.isprintable() or not text.strip():
+                continue
+            line = {"id": note_id, "text": " ".join(text.split())[:280]}
+            pct = entry.get("percent")
+            if isinstance(pct, int) and not isinstance(pct, bool) and 0 <= pct <= 100:
+                line["percent"] = pct
+            notes.append(line)
+            if found and len(notes) > PROGRESS_BATCH:
+                break
+        else:
+            truncated = truncated or size > PROGRESS_MAX_BYTES
+    out = notes[:PROGRESS_BATCH]
+    result = {"lines": out, "last": out[-1]["id"] if out else after_id, "more": len(notes) > PROGRESS_BATCH}
+    if truncated:
+        result["truncated"] = True
+    print(json.dumps(result))
+
+
 def cmd_collect(p, task, name):
     wd, out = p.wd(name), p.outbox(task)
     if os.path.lexists(out):
@@ -404,6 +499,10 @@ def cmd_collect(p, task, name):
                     manifest.append({"name": uname, "path": rel, "size": st.st_size})
     summary["artifacts"] = manifest
     summary["omitted"] = omitted
+    # The end of the AI CLI's stderr, for the runner's health guard only (a full disk or a CLI that would not start).
+    tail = read_tail(os.path.join(wd, ".task-context", "agent-stderr.log"), 4000)
+    if tail:
+        summary["stderr_tail"] = tail
     # Git: bundle every commit that is not on the remote yet, so nothing is lost and the runner can publish it.
     if os.path.isdir(os.path.join(wd, ".git")):
         head = git(wd, "rev-parse", "HEAD", check=False).stdout.strip()
@@ -1052,6 +1151,9 @@ def main(argv):
         cmd_stop(p, positional[0], float(opts.get("--grace") or 20))
     elif cmd == "stop-all":
         cmd_stop_all(p)
+    elif cmd == "progress" and len(positional) == 2 and not command:
+        after = opts.get("--after-id") or ""
+        cmd_progress(p, positional[0], positional[1], after if NOTE_ID_RE.match(after) else None)
     elif cmd == "collect" and len(positional) == 2:
         cmd_collect(p, positional[0], positional[1])
     elif cmd == "cleanup" and len(positional) == 1 and not opts and not command:

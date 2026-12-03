@@ -78,6 +78,11 @@ Switching versions means moving the `current` link, which happens in one step. I
 
 5. Re-run the setup script. It keeps your settings and tokens. Before switching it **drains** the worker (stops it taking new tasks) and waits for running tasks to end, up to `--max-wait` seconds (default an hour). If tasks are still running then, it stops and changes nothing; run it again later.
 
+   For the live work log update, **upgrade the backend before updating separate worker hosts**. If the backend and a worker
+   share a host, update that host first. A new worker needs the backend to advertise work-log support on its claim and
+   acknowledge each batch; without support, notes stay in the task folder and the finish warns if any are pending. If a
+   worker was upgraded first, upgrade the backend before the worker takes new claims; finished tasks don't replay their notes.
+
    ```bash
    sudo bash scripts/setup-worker.sh
    sudo bash /opt/agent-swarm-kit/current/scripts/smoke-test.sh

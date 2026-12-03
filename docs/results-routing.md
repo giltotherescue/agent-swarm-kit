@@ -66,7 +66,10 @@ The backend makes an HTTP POST (a web request) with a JSON (a common structured 
 }
 ```
 
-When `state` is `waiting`, there is also a `question` field. A fallback notice adds `delivery_failed_for` (the bot that missed it) and `delivery_error`. Alerts carry `text` and `from` instead of task fields. Waiting on you notices carry `item_id`, `ask`, `answer`, `task_id`, `dropped` and `note`; when the human drops an item, `note` says "dropped: stop work on this".
+When `state` is `waiting`, there is also a `question` field. When `state` is `failed` and the cause is known, there are also
+`failure_reason` (a short code: `disk`, `launch`, `checkout`, `github`, `lost`, `timeout`, `no_status`, `no_report`,
+`agent_error`, `publish_failed`, `script_failed`, `worker_error`) and `failure_line`, one plain sentence such as "the worker
+ran out of disk space" or "the AI tool failed to start". A bot can pass that line on as is instead of a bare "failed". A fallback notice adds `delivery_failed_for` (the bot that missed it) and `delivery_error`. Alerts carry `text` and `from` instead of task fields. Waiting on you notices carry `item_id`, `ask`, `answer`, `task_id`, `dropped` and `note`; when the human drops an item, `note` says "dropped: stop work on this".
 
 Headers sent with every notice:
 
