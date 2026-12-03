@@ -287,14 +287,14 @@ class MigrateFromBusWithout0027Test(SchemaBase):
         self.assertIn("bus_message_id", cols(self.conn, "orchestrator_messages"))
         self.assertEqual(self.conn.execute("SELECT name, digest_minutes, last_digest_at, unreachable_since, alerted_at, escalated_at"
                                            " FROM agents ORDER BY name").fetchall(),
-                         [("shopbot", 60, None, None, None, None), ("old-one", 60, None, None, None, None)])
+                         [("old-one", 60, None, None, None, None), ("shopbot", 60, None, None, None, None)])
         self.assertEqual(self.conn.execute("SELECT id, wake, held, noop, reply_expected FROM bus_messages ORDER BY id").fetchall(),
                          [(1, None, 0, 0, 0), (2, None, 0, 0, 0)])
 
     def test_existing_rows_are_kept(self):
         self.assertEqual(self.conn.execute("SELECT name, kind, wake, bot_id, notices, token_gen, last_seen_at, retired_at FROM agents"
                                            " ORDER BY name").fetchall(),
-                         [("shopbot", "bot", "webhook", "shopbot-bot", "bus", 3, 99, None), ("old-one", "service", "poll", None, "legacy", 1, None, 50)])
+                         [("old-one", "service", "poll", None, "legacy", 1, None, 50), ("shopbot", "bot", "webhook", "shopbot-bot", "bus", 3, 99, None)])
         self.assertEqual(self.conn.execute("SELECT alias, name FROM agent_aliases").fetchall(), [("shopbot-old", "shopbot")])
         self.assertEqual(self.conn.execute("SELECT sender, recipient, client_msg_id, body, meta, urgent, state, created_at, delivered_at, attempts,"
                                            " alerted_at, last_error FROM bus_messages ORDER BY id").fetchall(),
