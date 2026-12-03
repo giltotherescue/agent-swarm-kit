@@ -86,13 +86,14 @@ class HealthUnitTest(unittest.TestCase):
         self.assertEqual(sh.check(tmp, min_free_mb=0, probe=boom)[0], "launch")
 
     def test_guard_trips_rechecks_and_clears(self):
-        clock, results = [100.0], [("disk", "still full"), None]
+        clock, results = [100.0], [("disk", "120 MB free, needs 1024 MB"), ("disk", "still full"), None]
         g = sh.Guard(lambda: results.pop(0), clock=lambda: clock[0], recheck=60)
         self.assertTrue(g.claim_ok())
-        self.assertIsNone(g.note_failure("agent exited 1"))
+        self.assertIsNone(g.note_failure("agent exited 1"))   # nothing disk- or launch-like: no check runs
+        self.assertEqual(len(results), 3)
         self.assertTrue(g.claim_ok())
-        self.assertEqual(g.note_failure("No space left on device"), "disk")
-        self.assertEqual(g.report(), {"ok": False, "reason": "disk", "detail": "the worker ran out of disk space"})
+        self.assertEqual(g.note_failure("No space left on device"), "disk")   # the check confirms it
+        self.assertEqual(g.report(), {"ok": False, "reason": "disk", "detail": "120 MB free, needs 1024 MB"})
         self.assertFalse(g.claim_ok())            # not due yet: no check runs
         self.assertEqual(len(results), 2)
         clock[0] += 61
@@ -101,6 +102,29 @@ class HealthUnitTest(unittest.TestCase):
         clock[0] += 61
         self.assertTrue(g.claim_ok())             # check passes
         self.assertEqual(g.report(), {"ok": True})
+
+    def test_failure_text_alone_never_trips_the_guard(self):
+        g = sh.Guard(lambda: None)
+        self.assertIsNone(g.note_failure("error: unknown option '--permission-mode'\nNo space left on device"))
+        self.assertTrue(g.claim_ok())
+
+    def test_a_trip_during_a_recheck_is_not_cleared_by_it(self):
+        g = sh.Guard(lambda: None, clock=lambda: 0.0, recheck=0)
+
+        def check_while_a_task_fails():
+            g.trip("launch", "a task just failed to launch")
+            return None
+        g.trip("disk", "full")
+        g.checker = check_while_a_task_fails
+        self.assertFalse(g.claim_ok())
+        self.assertEqual(g.report()["reason"], "launch")
+        g.checker = lambda: None
+        self.assertTrue(g.claim_ok())
+
+    def test_github_trouble_needs_an_http_status(self):
+        self.assertEqual(sh.failure_reason("publish_failed", "gh: HTTP 502 from api.github.com")[0], "github")
+        self.assertEqual(sh.failure_reason("publish_failed", "not pushed: possible secret in new lines at "
+                                           ".github/workflows/ci.yml:512")[0], "publish_failed")
 
     def test_guard_check_that_raises_keeps_the_worker_stopped(self):
         def broken():
@@ -200,7 +224,7 @@ class WorkerHealthEndToEnd(unittest.TestCase):
         cls.srv.server_close()
 
     def setUp(self):
-        self.w.HEALTH = sh.Guard(lambda: None, recheck=3600)
+        self.w.HEALTH = sh.Guard(lambda: ("launch", "claude --help exited 1"), recheck=3600)
 
     def agent(self, script):
         path = os.path.join(self.tmp, f"agent-{time.time_ns()}")
@@ -231,10 +255,19 @@ class WorkerHealthEndToEnd(unittest.TestCase):
         t = self.run_one()
         self.assertEqual(t["state"], "failed", t)
         self.assertIn("worker health: launch", t["error"])
-        self.assertEqual(self.w.HEALTH.report()["reason"], "launch")
+        self.assertEqual(self.w.HEALTH.report(), {"ok": False, "reason": "launch", "detail": "claude --help exited 1"})
         self.assertFalse(self.w.health_gate())
         p = self.api.payload(self.api.get_task({"role": "admin", "bot": None}, t["id"]), "e1", "owner")
         self.assertEqual((p["failure_reason"], p["failure_line"]), ("launch", "the AI tool failed to start"))
+
+    def test_launch_like_output_with_a_passing_check_leaves_the_guard_alone(self):
+        self.w.HEALTH = sh.Guard(lambda: None, recheck=3600)
+        self.agent(LAUNCH_FAIL_AGENT)
+        self.admin("POST", "/tasks", {"prompt": "anything"})
+        t = self.run_one()
+        self.assertEqual((t["state"], t["outcome"]), ("failed", "no_status"), t)
+        self.assertNotIn("worker health", t["error"])
+        self.assertTrue(self.w.HEALTH.report()["ok"])
 
     def test_an_ordinary_failure_leaves_the_guard_alone(self):
         self.agent("#!/usr/bin/env bash\ncd \"$3\"; echo 'tests failed: no space left on device in fixture' > out.txt; exit 1\n")
@@ -301,6 +334,25 @@ class HeartbeatNotesTest(unittest.TestCase):
                 with self.assertRaises(Exception):
                     api.progress_notes(bad)
         finally:
+            b.close()
+
+    def test_heartbeat_stores_notes_up_to_the_cap(self):
+        from helpers import Backend, sb
+        b = Backend()
+        old = sb.PROGRESS_CAP
+        sb.PROGRESS_CAP = 3
+        try:
+            b.req("POST", "/tasks", {"prompt": "x"})
+            c = b.claim()
+            for n in range(2):
+                b.req("POST", f"/tasks/{c['id']}/heartbeat", {"claim_id": c["claim_id"],
+                      "notes": [{"text": f"note {n}a", "percent": 10}, {"text": f"note {n}b"}]}, tok=c["task_token"])
+            ev = b.req("GET", f"/tasks/{c['id']}")["task"]["events"]
+            got = [(e["text"], e["meta"]) for e in ev if e["type"] == "progress" and e["actor"] == "agent"]
+            self.assertEqual(got, [("note 0a", {"source": "task-update", "percent": 10}), ("note 0b", {"source": "task-update"}),
+                                   ("note 1a", {"source": "task-update", "percent": 10})])
+        finally:
+            sb.PROGRESS_CAP = old
             b.close()
 
 

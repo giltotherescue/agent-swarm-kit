@@ -2,9 +2,9 @@
 
 Ported from agent-control's worker health guard and failure routing (2026-12-02). A full disk (ENOSPC) or an AI CLI that
 will not start makes every task on a worker fail within seconds, so the worker would burn through the whole queue. When a
-failed task's own error text shows one of those two causes, or free disk under the work folder drops below
-SWARM_MIN_FREE_DISK_MB, the worker trips the guard: it stops claiming (it checks in as draining, so the backend hands it
-nothing) and re-runs check() every SWARM_HEALTH_RECHECK_SECONDS. Only a passing check lets it claim again.
+failed task's error text points at one of those two causes and a fresh check() confirms it, or free disk under the work
+folder drops below SWARM_MIN_FREE_DISK_MB, the worker trips the guard: it stops claiming (it checks in as draining, so the
+backend hands it nothing) and re-runs check() every SWARM_HEALTH_RECHECK_SECONDS. Only a passing check lets it claim again.
 
 failure_reason() turns a failed task's outcome and error into one plain line for the owner bot's finish notice, so the
 bot hears "the worker ran out of disk space" instead of a generic "failed".
@@ -28,9 +28,11 @@ LAUNCH_RE = re.compile(
     r"|failed to (?:start|launch) (?:the )?(?:claude|codex|ai tool|provider)", re.I)
 CHECKOUT_RE = re.compile(r"\bgit (?:clone|fetch)\b[^\n]{0,200}(?:failed|fatal)|fatal: (?:could not read from remote|repository "
                          r"'[^']*' not found|unable to access)", re.I)
-GITHUB_RE = re.compile(r"\b(?:HTTP|status)[ :]?5\d\d\b[^\n]{0,80}github|github[^\n]{0,80}\b5\d\d\b|secondary rate limit", re.I)
+GITHUB_RE = re.compile(r"\b(?:HTTP|status)[ :]?5\d\d\b[^\n]{0,80}github|github[^\n]{0,80}\b(?:HTTP|status)[ :]?5\d\d\b"
+                       r"|secondary rate limit", re.I)
 
-GUARD_REASONS = {"disk": "the worker ran out of disk space", "launch": "the AI tool failed to start"}
+GUARD_REASONS = {"disk": "the worker ran out of disk space", "launch": "the AI tool failed to start",
+                 "check": "the worker's health check is broken"}
 
 # outcome -> plain line. Error-text classes (disk, launch, checkout, github) win over the outcome: they say why.
 PLAIN_REASONS = dict(GUARD_REASONS, **{
@@ -147,6 +149,7 @@ class Guard:
         self.lock = threading.Lock()
         self.bad = None          # (reason, detail) while unhealthy
         self.checked_at = None
+        self.generation = 0      # bumped by every trip, so a check that started before it cannot clear it
 
     def trip(self, reason, detail=""):
         """Mark unhealthy. True when this starts an unhealthy episode (it was healthy before)."""
@@ -154,14 +157,26 @@ class Guard:
             first = self.bad is None
             self.bad = (reason, str(detail or "")[:200])
             self.checked_at = self.clock()  # the next check waits a full interval: the failure just happened
+            self.generation += 1
             return first
 
+    def run_check(self):
+        try:
+            return self.checker()
+        except Exception as e:  # a broken check keeps the worker stopped rather than letting it burn the queue
+            return ("check", f"health check raised {type(e).__name__}")
+
     def note_failure(self, text):
-        """Trips the guard when a failed task's text shows a full disk or a broken AI tool. Returns the reason or None."""
-        reason = classify(text)
-        if reason:
-            self.trip(reason, GUARD_REASONS[reason])
-        return reason
+        """A failed task's text that points at a full disk or a broken AI tool runs the health check now; only a failing
+        check trips the guard. The text alone never does: part of it comes from the task folder, which the agent controls,
+        and a run can print "no space left" for reasons that are not this worker's. Returns the reason tripped, or None."""
+        if not classify(text):
+            return None
+        result = self.run_check()
+        if result is None:
+            return None
+        self.trip(result[0], result[1])
+        return result[0]
 
     def claim_ok(self):
         """True when this worker may claim. While tripped, runs the check when due; a pass clears the mark."""
@@ -171,11 +186,11 @@ class Guard:
             if self.checked_at is not None and self.clock() - self.checked_at < self.recheck:
                 return False
             self.checked_at = self.clock()
-        try:
-            result = self.checker()
-        except Exception as e:  # a broken check keeps the worker stopped rather than letting it burn the queue
-            result = ("check", f"health check raised {type(e).__name__}")
+            gen = self.generation
+        result = self.run_check()
         with self.lock:
+            if gen != self.generation:   # a task tripped it while the check ran: that newer failure stands
+                return False
             if result is None:
                 self.bad = None
                 return True

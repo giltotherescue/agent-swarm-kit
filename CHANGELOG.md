@@ -9,7 +9,8 @@ See docs/updating-the-kit.md for how to update.
 Port of the agent-control changes merged on 2026-12-02 (main at 08e3d0e), where the kit has a matching surface.
 
 - **Worker health guard** (agent-control `worker_health.py`): after a task fails on a full disk (ENOSPC) or an AI CLI that
-  will not start, or when the work disk drops below `SWARM_MIN_FREE_DISK_MB` (1024) or `SWARM_MIN_FREE_INODES` (2000), the
+  will not start (the failure text must be confirmed by a health check run right then, unlike agent-control, because part
+  of that text comes from the task folder), or when the work disk drops below `SWARM_MIN_FREE_DISK_MB` (1024) or `SWARM_MIN_FREE_INODES` (2000), the
   worker stops claiming and checks in as draining. Every `SWARM_HEALTH_RECHECK_SECONDS` (60) it re-checks free disk and runs
   `claude --help`/`codex --help` as the agent user; the first pass lets it claim again. New `server/swarm_health.py`;
   `agent-exec collect` now returns the end of the CLI's stderr (used only for this check, never uploaded). See
@@ -21,7 +22,7 @@ Port of the agent-control changes merged on 2026-12-02 (main at 08e3d0e), where 
   has no push layer, and its finish rules already retry a lost worker).
 - **Live work log** (agent-control `task-update progress` and the work log): agents run `task-update progress [--percent N]
   "plain line"`; the worker reads new notes through the new `agent-exec progress` and sends them with its heartbeat (new
-  `notes` field, at most 10, one line of 280 characters, secrets replaced), stored as `progress` events from `agent`.
+  `notes` field, at most 10 per heartbeat and 500 per task, one line of 280 characters, secrets replaced), stored as `progress` events from `agent`.
   `swarmctl worklog TASK_ID` prints the plain story. The worker prompt mentions the helper. Not ported: the dashboard panel
   and its polling. Re-run the worker setup to install `task-update` (`/usr/local/bin`, or `~/.local/bin` on a Mac); an older
   backend ignores the new heartbeat field.
@@ -35,8 +36,8 @@ Port of the agent-control changes merged on 2026-12-02 (main at 08e3d0e), where 
 - **Review quick search** (agent-control Cmd-K search, server half): `GET /review/items?q=WORDS` and `swarmctl rq search`.
   Every word must match the id, title, ask, body, project, bot or key; all states unless `status` is given; best first.
 - **/huh summaries** (agent-control `skills/huh`): vendored as `skills/huh/SKILL.md`; docs/review-queue.md asks filers to
-  write items in its four parts. Changed from agent-control's copy: its worked example came from a private project and is
-  replaced with a neutral billing example; the rules are unchanged.
+  write items in its four parts. Changed from agent-control's copy: its examples came from a private project and are
+  replaced with neutral ones (billing, report downloads, imports); the rules are unchanged.
 
 Skipped (no kit surface; the kit has `swarmctl`, the review queue and the backend, and no dashboard or PR poller):
 

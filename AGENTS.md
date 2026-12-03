@@ -15,6 +15,6 @@
 - The kit has no Web Push or other lock-screen notifications (no subscriptions, sweep, digests or `display_title_auto`). It notifies only bots, through webhooks and the Agent Bus. Push-copy ports from agent-control are skip-and-record in CHANGELOG.
 - A dashboard-only agent-control change often has a server half the kit can use (Cmd-K search became `GET /review/items?q=`, the work log panel became `swarmctl worklog`). Port that half and record the UI as skipped.
 - When vendoring a skill or prompt from agent-control, read its examples for private projects, people or hosts; replace them with neutral ones and say so in CHANGELOG.
-- The worker health guard trips only on the worker's own error text, or on the CLI's stderr when the run died within two minutes. Never feed it the agent's normal output: an agent that mentions "no space left" must not stop the worker.
+- Failure text never trips the worker health guard by itself: part of it (the CLI's stderr) lives in the task folder the agent controls. Text only triggers a health check, and only a failing check stops claims.
 - Data a heartbeat carries once (progress notes) must be read and sent under `Runner.beat_lock`: the heartbeat thread and `collect()` both beat, and without the lock they send the same notes twice.
 - Compare GitHub owner/repo names without case (`Backend.project_repo` in server/swarm_backend.py) and store the project's spelling, so later exact matches agree.

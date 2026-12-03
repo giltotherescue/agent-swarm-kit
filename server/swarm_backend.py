@@ -269,6 +269,7 @@ SCHEMA_VERSION = 8
 ACTIVITY_KINDS = ("activity", "shipped", "blocked", "decision")
 # Reserved owner for scripts/smoke-test.sh. Finish notices for it are dropped unless a bot with this id is registered.
 HEALTHCHECK_OWNER = "healthcheck"
+PROGRESS_CAP = 500  # task-update notes kept per task (docs/concepts.md, "The live work log")
 DECIDERS = ("owner", "delegated", "bot")
 CROSS_PROJECT = "cross-project"  # swarm-wide entries: any bot may write, only admin and chief read
 DEDUPE_WINDOW = 24 * 3600
@@ -1427,8 +1428,13 @@ class Backend:
             msgs = self.s.q("SELECT id, at, sender, text FROM messages WHERE task_id = ? AND delivered = 0 ORDER BY id", task_id)
             if b.get("note"):
                 self.event(task_id, "progress", t["lease_worker"] or "worker", clean_text(b["note"], 2000, "note"))
-            for text, meta in self.progress_notes(b.get("notes")):
-                self.event(task_id, "progress", "agent", text, meta)
+            notes = self.progress_notes(b.get("notes"))
+            if notes:
+                # A work log, not a transcript: past PROGRESS_CAP notes per task the rest are dropped.
+                have = self.s.one("SELECT COUNT(*) AS n FROM events WHERE task_id = ? AND type = 'progress' AND actor = 'agent'",
+                                  task_id)["n"]
+                for text, meta in notes[:max(0, PROGRESS_CAP - have)]:
+                    self.event(task_id, "progress", "agent", text, meta)
             if t["lease_worker"]:
                 self.seen(t["lease_worker"])
         return {"cancel": False, "messages": msgs, "claim_id": who["claim"]}

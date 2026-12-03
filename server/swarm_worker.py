@@ -261,14 +261,15 @@ HEALTH = swarm_health.Guard(lambda: swarm_health.check(disk_path(), probe=agent_
 
 
 def note_health_failure(task_id, text):
-    """A failed task whose own error shows a full disk or a broken AI tool stops this worker's claims. Returns the reason."""
+    """A failed task whose error points at a full disk or a broken AI tool runs the health check; a failing check stops
+    this worker's claims. Returns the reason tripped, or None."""
     try:
         reason = HEALTH.note_failure(text)
     except Exception as e:  # never let the guard break a finish
         log("health note failed", task_id, str(e)[:200])
         return None
     if reason:
-        log("health:", swarm_health.GUARD_REASONS[reason], f"(after task {task_id}); not claiming until a health check passes")
+        log("health:", swarm_health.GUARD_REASONS.get(reason, reason), f"(after task {task_id}); not claiming until a health check passes")
     return reason
 
 
@@ -581,6 +582,7 @@ class Runner(threading.Thread):
         self.stderr_tail = ""    # the end of the AI CLI's stderr from the last collect (health check only, never uploaded)
         self.launched = False    # the agent has started at least once, so its folder may hold progress notes
         self.progress_next = 0   # progress notes up to this line number reached the backend
+        self.progress_warned = False
 
     # ---------- backend calls with the task token ----------
     def tapi(self, method, path, body=None, raw=None, headers=None, timeout=60):
@@ -592,6 +594,10 @@ class Runner(threading.Thread):
             return [], self.progress_next
         try:
             r = self.agent("progress", self.task["id"], self.workname, "--after", str(self.progress_next), check=False, timeout=30)
+            if r.returncode != 0 and not self.progress_warned:
+                # Usually an agent-exec older than this worker (re-run the setup script); notes wait until it is updated.
+                self.progress_warned = True
+                log("progress read", self.task["id"], "agent-exec progress failed:", diag(r.stderr or r.stdout, 200))
             data = json.loads(r.stdout or "{}") if r.returncode == 0 else {}
             notes = [{k: n[k] for k in ("text", "percent") if k in n} for n in data.get("lines") or [] if isinstance(n, dict)]
             nxt = data.get("next")
@@ -758,8 +764,8 @@ class Runner(threading.Thread):
         reason = note_health_failure(self.task["id"], str(extra.get("error") or "") + ("\n" + self.stderr_tail if early else ""))
         if not reason:
             return extra
-        return dict(extra, error=(str(extra.get("error") or "failed") + f"; worker health: {reason} "
-                                  f"({swarm_health.GUARD_REASONS[reason]})")[:2000])
+        mark = f"; worker health: {reason} ({swarm_health.GUARD_REASONS.get(reason, reason)})"
+        return dict(extra, error=str(extra.get("error") or "failed")[:2000 - len(mark)] + mark)
 
     def cleanup_handoff(self):
         """Remove this task's inbox and outbox folders, but the outbox only once its results are saved.

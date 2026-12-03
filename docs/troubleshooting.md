@@ -122,9 +122,11 @@ Walk the bot through [../templates/bot-setup-checklist.md](../templates/bot-setu
   `worker health: disk` or `worker health: launch` in its error, and its owner bot's notice carries `failure_reason`.
 - **Why:** a full disk (ENOSPC) or an AI CLI that will not start (an option it no longer accepts, `command not found`) makes
   every task fail within seconds. Without the guard the worker would fail the whole queue one task at a time.
-- **What trips it:** a failed task whose own worker error says so, or whose CLI error output says so when the run died
-  within two minutes (an agent that only mentions "no space left" in a long run never trips it), and free space or free
-  inodes under the work folder below `SWARM_MIN_FREE_DISK_MB` (1024) or `SWARM_MIN_FREE_INODES` (2000).
+- **What trips it:** free space or free inodes under the work folder below `SWARM_MIN_FREE_DISK_MB` (1024) or
+  `SWARM_MIN_FREE_INODES` (2000), or a failed task whose worker error, or whose CLI error output when the run died within
+  two minutes, points at a full disk or a CLI that will not start, and a health check run right then confirms it. The
+  text alone never trips it: part of it comes from the task folder, so a task cannot stop the worker by printing
+  "no space left on device".
 - **Recovery is automatic:** every `SWARM_HEALTH_RECHECK_SECONDS` (60) it checks free disk and runs `claude --help` and
   `codex --help` as the agent user (a CLI that is not installed is skipped; Claude must still list `--permission-mode`).
   The first pass lets it claim again and logs `health check passes again`.

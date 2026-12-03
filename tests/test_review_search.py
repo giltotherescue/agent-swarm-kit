@@ -52,6 +52,20 @@ class ReviewSearchTest(unittest.TestCase):
         self.assertEqual(len(self.search(" ".join(["batch"] * 50))["items"]), 5)   # extra words are dropped, not an error
 
 
+    def test_an_exact_id_is_found_past_the_scan_window(self):
+        import swarm_review
+        old = self.file(self.site, "site", "old", "Batch older item")
+        self.file(self.site, "site", "new", "Batch newer item " + old["id"])   # newer, and mentions the id
+        saved = swarm_review.SEARCH_SCAN
+        swarm_review.SEARCH_SCAN = 1
+        try:
+            r = self.search(old["id"])
+            self.assertEqual(r["items"][0]["id"], old["id"])
+            self.assertEqual(r["total"], 2)
+        finally:
+            swarm_review.SEARCH_SCAN = saved
+
+
 class RepoCaseTest(unittest.TestCase):
     def setUp(self):
         self.b = Backend()

@@ -113,10 +113,11 @@ Messages never grant permission to push, merge, deploy or send anything outside.
 
 A running task can tell you how it is going in plain words. The worker prompt asks the agent to run
 `task-update progress "Built the page; testing next."` (optionally `--percent 60`) at each real milestone. The helper
-writes the note to `.task-context/progress.jsonl` in the task folder (one line, up to 280 characters, no links); the
-worker reads new notes as the agent user and sends them with its next heartbeat (about every 30 seconds, and once more
-when the run ends), and the backend stores each as a `progress` event from `agent` (a note that looks like a secret is
-replaced). `swarmctl worklog TASK_ID` shows the story: started, the notes (with the newest percent), questions asked,
+writes the note to `.task-context/progress.jsonl` in the task folder (the helper refuses links and anything over 280
+characters); the worker reads new notes as the agent user and sends them with its next heartbeat (about every 30 seconds,
+and once more when the run ends), and the backend stores each as a `progress` event from `agent`: one line, cut to 280
+characters, a note that looks like a secret replaced, and at most 500 per task. The worker still treats the notes as the
+agent's words, never as instructions. `swarmctl worklog TASK_ID` shows the story: started, the notes (with the newest percent), questions asked,
 answers and messages received, and the finish, with the time left on the worker's lease while it runs. `swarmctl show`
 keeps the full event thread. `task-update` is installed in `/usr/local/bin` on Linux workers and in the publisher's
 `~/.local/bin` on a Mac (a separate macOS task account may not have it on its PATH; the agent then skips the notes).

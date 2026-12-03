@@ -318,9 +318,14 @@ class Review:
             lim = 200
         sql = "SELECT * FROM review_items" + (" WHERE " + " AND ".join(where) if where else "")
         if words:
+            # Rank the newest SEARCH_SCAN matches, plus an exact id match however old; `total` counts every match.
+            total = self.s.one("SELECT COUNT(*) AS n FROM (" + sql + ")", *args)["n"]
             rows = self.s.q(sql + " ORDER BY updated_at DESC, rowid DESC LIMIT ?", *args, SEARCH_SCAN)
+            exact = self.s.one(sql + (" AND " if where else " WHERE ") + "lower(id) = ?", *args, " ".join(words))
+            if exact and all(r["id"] != exact["id"] for r in rows):
+                rows.append(exact)
             ranked = sorted(rows, key=lambda r: (-search_score(r, words), -(r["updated_at"] or 0), r["id"]))
-            return {"items": [self.shape(r, who) for r in ranked[:lim]], "total": len(rows)}
+            return {"items": [self.shape(r, who) for r in ranked[:lim]], "total": total}
         total = self.s.one("SELECT COUNT(*) AS n FROM (" + sql + ")", *args)["n"]
         rows = self.s.q(sql + " ORDER BY updated_at DESC, rowid DESC LIMIT ?", *args, lim)
         return {"items": [self.shape(r, who) for r in rows], "total": total}

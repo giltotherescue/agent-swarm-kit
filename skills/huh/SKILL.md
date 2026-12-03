@@ -47,16 +47,16 @@ should know where to look without reading.
 
 **Why** — Connect it to something they care about: a symptom they saw, a goal
 they set, a cost, a risk, a complaint. "It was the right architecture" is not a
-why; "videos were cutting mid-sentence and it looked amateur" is. If the work
+why; "invoices were a cent off and customers were emailing support" is. If the work
 answered something *you* found rather than something they asked for, say so.
 People want to know when the agenda changed.
 
 **What I did** — Name the thing by what it does for the reader, then say what
 changed about it. Not the class, file, or service name.
 
-- "refactored `BeatChunkBuilder` to respect visual-unit boundaries" → "changed
-  the part that decides where to cut between video clips, so it cuts at natural
-  scene breaks instead of mid-shot."
+- "refactored `ExportQueue` to batch by account" → "changed the part that
+  builds report downloads, so one big customer no longer makes everyone else's
+  downloads wait."
 - "added an index on `orders.created_at`" → "the orders page was scanning the
   whole table to sort by date; now it looks up the date directly."
 
@@ -68,7 +68,7 @@ sentence that blurs them together.
 1. **Is anything broken or unfinished?** This comes first, ahead of anything
    that went well, and in blunt words.
 2. **Is anything waiting on them?** A decision, an approval, a credential.
-3. **Is anything still running?** Tests, a render, a deploy — and how long it
+3. **Is anything still running?** Tests, an import, a deploy — and how long it
    needs.
 
 Then say where the work lives: a branch, a pull request, merged, deployed, live
@@ -91,9 +91,9 @@ manufacture alternatives to look even-handed.
   variables. If one genuinely helps them search later, put it in parentheses
   after the plain version, never instead of it.
 - **Expand every acronym on first use**, including the ones that feel universal.
-  Tired readers pay for "CI", "TTS", "PR", and "COGS".
+  Tired readers pay for "CI", "API", "PR", and "SLA".
 - **No code blocks, stack traces, logs, or metrics tables.** Describe what the
-  error means: "the render fails right where it stitches the clips together".
+  error means: "the import fails right where it matches customers to accounts".
 - **Keep concrete numbers.** Costs, durations, counts, dates. Numbers are not
   jargon; they are usually the most useful thing in the update.
 - **Keep their words.** Their feature and project names, not the codebase's.
