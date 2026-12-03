@@ -240,6 +240,7 @@ Fix: the health check failed on a healthy 0.8.1 install.
 
 ## Unreleased
 
+- Docs: the seven pictures that were waiting for strips are drawn (why it stays cheap, a task's life, the review loop, how work ships, trust levels, how the swarm learns, guardrails) and linked from the README and docs/how-it-works.md. `build.py` builds all fifteen by default; strips made with codex-image.
 - MCP follow-ups keep the parent's owner, and worker credentials cannot retrieve Chief agents' bus tokens.
 - Restricted tasks no longer receive private autonomy guidance. Edited goal approvals do not confirm a goal, and Tell acknowledgments do not count as clean approval evidence.
 - Outbound checks honor registered project tiers and caps when only the project's spelling case differs.
