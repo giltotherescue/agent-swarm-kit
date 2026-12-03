@@ -316,6 +316,10 @@ def work_log_lines(task, now_ts=None):
             line = "Got an answer"
         elif typ == "message":
             line = "Got a new message from its bot"
+        elif typ == "progress" and e.get("actor") == "promises":  # docs/siblings.md
+            line = text[:520]
+        elif typ == "peer_note":
+            line = text if meta.get("kind") == "peer_note_sent" else f"Got a note from {e.get('actor') or 'a sibling task'}"
         if line:
             out.append((e.get("at") or 0, line))
     return out

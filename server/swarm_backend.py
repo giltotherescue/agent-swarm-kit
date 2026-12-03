@@ -59,6 +59,7 @@ import swarm_bus
 import swarm_gitlink
 import swarm_health
 import swarm_review
+import swarm_siblings
 
 VERSION = "0.8.2"
 MAX_FILE = 25 * 1024 * 1024
@@ -191,6 +192,10 @@ CREATE TABLE IF NOT EXISTS review_items(
   revision INTEGER NOT NULL DEFAULT 1, previous_item_id TEXT, close_reason TEXT,
   decision TEXT, decided_at INTEGER, delivery TEXT, bus_message_id INTEGER, delivery_error TEXT, acked_at INTEGER,
   created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+-- Sibling coordination (docs/siblings.md): promises and notes a task's runner already delivered, by the task-siblings
+-- note id, so a resent note is not applied twice and a new claim resumes the spool after the last one.
+CREATE TABLE IF NOT EXISTS sibling_outbox(
+  task_id TEXT NOT NULL, note_id TEXT NOT NULL, at INTEGER, PRIMARY KEY(task_id, note_id));
 """
 
 # Columns added after 0.1.0. Added in place on an existing database.
@@ -207,7 +212,11 @@ MIGRATE_COLUMNS = {
               # 0.8.1 (agent-control PR 63): opt-in for pin bumps; submodule pins the auto-commit left uncommitted (JSON list)
               ("allow_gitlink", "INTEGER DEFAULT 0"), ("gitlink_skipped", "TEXT"), ("gitlink_skipped_count", "INTEGER"),
               # 0.9.0 (agent-control: every card says who asked, the original ask, and what it serves)
-              ("requester", "TEXT"), ("original_ask", "TEXT"), ("serves", "TEXT")],
+              ("requester", "TEXT"), ("original_ask", "TEXT"), ("serves", "TEXT"),
+              # sibling coordination (docs/siblings.md): what this task promises other tasks on its project
+              ("promises", "TEXT"), ("promises_at", "INTEGER")],
+    # sibling coordination: 'peer_note' marks a note from a sibling task; owner-message reads exclude it
+    "messages": [("kind", "TEXT")],
     "items": [("requester", "TEXT"), ("original_ask", "TEXT"), ("serves", "TEXT")],
     "review_items": [("requester", "TEXT"), ("original_ask", "TEXT"), ("serves", "TEXT")],
     "bots": [("notify_auth_fp", "TEXT"), ("notify_version", "INTEGER DEFAULT 0")],
@@ -640,6 +649,7 @@ class Backend:
         self.bus = swarm_bus.Bus(self, {"valid_notify_url": valid_notify_url, "post_json": post_json, "fingerprint": fingerprint,
                                         "VERSION": VERSION})
         self.review = swarm_review.Review(self)
+        self.siblings = swarm_siblings.Siblings(self)
 
     # ---------- auth ----------
     def who(self, header):
@@ -733,7 +743,8 @@ class Backend:
 
     def payload(self, task, event_id, reason):
         title = next((ln.strip() for ln in (task.get("title") or task["prompt"]).splitlines() if ln.strip()), "")
-        unread = self.s.one("SELECT COUNT(*) AS n FROM messages WHERE task_id = ? AND delivered = 0", task["id"])["n"]
+        unread = self.s.one("SELECT COUNT(*) AS n FROM messages WHERE task_id = ? AND delivered = 0"
+                            " AND coalesce(kind, '') != 'peer_note'", task["id"])["n"]
         p = {
             "event": "task", "event_id": event_id, "idempotency_key": event_id, "reason": reason,
             "task_id": task["id"], "owner": task.get("owner"), "project": task.get("project"),
@@ -1410,6 +1421,7 @@ class Backend:
                                                    "session_id", "pushed_branch", "branch", "unpushed", "repo", "pr_url", "base")}
             out["parent"]["has_bundle"] = bool(self.s.one("SELECT 1 FROM files WHERE task_id = ? AND kind = 'bundle'", t["parent_id"]))
             out["parent"]["report"] = bytes(rep["data"]).decode(errors="replace")[:300_000] if rep else None
+        self.siblings.attach_to_claim(t, out)  # docs/siblings.md; never fails the claim
         return out
 
     def task_states(self, who, qs):
@@ -1426,8 +1438,11 @@ class Backend:
             if not isinstance(ack, list) or not all(isinstance(i, int) for i in ack):
                 raise ApiError(400, "ack must be a list of message ids")
             if ack:
-                self.s.run(f"UPDATE messages SET delivered = 1 WHERE task_id = ? AND id IN ({','.join('?' * len(ack))})", task_id, *ack)
-            msgs = self.s.q("SELECT id, at, sender, text FROM messages WHERE task_id = ? AND delivered = 0 ORDER BY id", task_id)
+                self.s.run(f"UPDATE messages SET delivered = 1 WHERE task_id = ? AND coalesce(kind, '') != 'peer_note'"
+                           f" AND id IN ({','.join('?' * len(ack))})", task_id, *ack)
+            # Peer notes from sibling tasks are never owner messages (docs/siblings.md): the runner reads /peer-notes.
+            msgs = self.s.q("SELECT id, at, sender, text FROM messages WHERE task_id = ? AND delivered = 0"
+                            " AND coalesce(kind, '') != 'peer_note' ORDER BY id", task_id)
             if b.get("note"):
                 self.event(task_id, "progress", t["lease_worker"] or "worker", clean_text(b["note"], 2000, "note"))
             # A note the backend already has (same id: a resumed claim, a repeated heartbeat) is dropped first, so repeats
@@ -3573,6 +3588,44 @@ def r_bus_rotate(api, who, m, qs, body, h):
 @route("GET", r"/bus", ("admin",), "Plain HTML view of agents and the last 100 messages. Read only; admin token only (a reverse proxy makes every request look like loopback, so there is no loopback exception)")
 def r_bus_page(api, who, m, qs, body, h):
     return ("text/html; charset=utf-8", api.bus.page().encode())
+
+
+# ---- Sibling coordination (docs/siblings.md) ----
+def sibling_call(fn, *args):
+    try:
+        return fn(*args)
+    except swarm_siblings.SiblingError as e:
+        raise ApiError(e.status, e.message)
+
+
+@route("GET", r"/tasks/([^/]+)/siblings", ("admin", "task"), "Other tasks on the same project with the same owner: "
+       "`{siblings, more, as_of}`. Task token: own task, live claim only")
+def r_siblings(api, who, m, qs, body, h):
+    return sibling_call(api.siblings.get, who, m[0])
+
+
+@route("POST", r"/tasks/([^/]+)/promises", ("admin", "task"), "Set what this task promises its siblings (`body`, up to 500 "
+       "characters, empty clears). Task token: own task, live claim only")
+def r_promises(api, who, m, qs, body, h):
+    return sibling_call(api.siblings.promise, who, m[0], body)
+
+
+@route("POST", r"/tasks/([^/]+)/sibling-message", ("admin", "task"), "Send a note (`to`, `text`) to a queued or running "
+       "sibling: same project and owner, both trusted, at most 20 unread. Task token: own task, live claim only")
+def r_sibling_message(api, who, m, qs, body, h):
+    return sibling_call(api.siblings.message, who, m[0], body)
+
+
+@route("GET", r"/tasks/([^/]+)/peer-notes", ("admin", "task"), "Notes from sibling tasks only (`pending=1`: unacknowledged). "
+       "Task token: own task, live claim only")
+def r_peer_notes(api, who, m, qs, body, h):
+    return sibling_call(api.siblings.notes, who, m[0], qs)
+
+
+@route("POST", r"/tasks/([^/]+)/peer-notes/ack", ("admin", "task"), "Acknowledge filed sibling notes (`ids`). Task token: "
+       "own task, live claim only")
+def r_peer_notes_ack(api, who, m, qs, body, h):
+    return sibling_call(api.siblings.ack, who, m[0], body)
 
 
 # ---- Review queue (docs/review-queue.md) ----
