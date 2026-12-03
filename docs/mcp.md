@@ -13,7 +13,7 @@ server, with the same eight tool names and argument names, so one client config 
 - **Auth is a bus agent token only** (`Authorization: Bearer ab_<name>.<gen>.<hmac>`, see [agent-bus.md](agent-bus.md)). The admin
   token, the worker token, bot and chief keys and task tokens get 403: never put them in an MCP client. A missing or bad token
   gets 401. Rotate a leaked token with `swarmctl bus token NAME --rotate`.
-- A request with an `Origin` header from another site is refused (403). Desktop clients send none.
+- A request with an `Origin` header from another site is refused (403): only the backend's public URL (`SWARM_PUBLIC_URL`) and loopback count, never the request's own `Host`. Desktop clients send none.
 - Checking the token does not update the agent's `last_seen_at`, so a person's client never makes a bot look reachable.
 
 ## Who the client acts as
@@ -132,4 +132,4 @@ curl -s https://swarm.example.ts.net:8787/mcp -H "Authorization: Bearer $SWARM_A
 
 - Comments on Review cards (the kit's queue has none), dashboard links (the kit has no dashboard) and short card refs.
 - OAuth, file attachments, and progress notifications during `wait_for_task`.
-- Each `wait_for_task` holds one of the backend's connection slots (`SWARM_MAX_CONNECTIONS`, default 32) for up to 50 s.
+- Each `wait_for_task` holds one of the backend's connection slots (`SWARM_MAX_CONNECTIONS`, default 32) for up to 50 s. One agent holds at most 3 waits at once; further calls return at once.

@@ -1154,7 +1154,9 @@ class Backend:
         if base:
             canon["base"] = base
         if needs:
-            canon["needs"] = needs
+            canon["needs"] = sorted(needs)
+        if not_before:
+            canon["run_after_minutes"] = int(b["run_after_minutes"])
         canon.update({key: value for key, value in provenance.items() if value})
         phash = hashlib.sha256(json.dumps(canon, sort_keys=True, default=str).encode()).hexdigest()
         scope = (owner or "").lower()
@@ -1914,7 +1916,9 @@ class Backend:
         """Requeue running tasks whose worker stopped heartbeating; release snoozed items."""
         with self.s.tx():
             for t in self.s.q("SELECT * FROM tasks WHERE state = 'running' AND lease_until < ?", now()):
-                if t["attempts"] < t["max_attempts"]:
+                # A task that has been checking back may use the check-back claim budget, here as in finish.
+                cap = max(t["max_attempts"], CHECK_BACK_CLAIMS) if t["outcome"] == "check_back" else t["max_attempts"]
+                if t["attempts"] < cap:
                     self.set_state(t, "queued", "reaper", outcome="lost", not_before=now() + 60)
                 else:
                     self.set_state(t, "failed", "reaper", outcome="lost", error="worker stopped responding too many times")

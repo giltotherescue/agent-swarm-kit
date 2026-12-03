@@ -37,6 +37,14 @@ class NeedsTest(unittest.TestCase):
         self.b.finish(got, "done", summary="ok")
         self.assertEqual(self.b.claim()["id"], w["id"])
 
+    def test_duplicate_check_ignores_needs_order_but_not_a_later_start(self):
+        a, c = self.queue("first"), self.queue("second")
+        w = self.queue("join", needs=[a["id"], c["id"]])
+        again = self.b.req("POST", "/tasks", {"prompt": "join", "project": "site", "needs": [c["id"], a["id"]]}, tok=self.site)
+        self.assertEqual((again["duplicate"], again["task"]["id"]), (True, w["id"]))
+        later = self.b.req("POST", "/tasks", {"prompt": "first", "project": "site", "run_after_minutes": 60}, tok=self.site)
+        self.assertFalse(later["duplicate"])
+
     def test_needs_must_be_readable_and_in_the_same_project(self):
         other = self.b.req("POST", "/tasks", {"prompt": "shop work", "project": "shop"}, tok=self.shop)["task"]
         self.b.req("POST", "/tasks", {"prompt": "x", "project": "site", "needs": [other["id"]]}, tok=self.site, expect=404)
@@ -83,6 +91,16 @@ class CheckBackTest(unittest.TestCase):
         self.b.api.s.run("UPDATE tasks SET not_before = ? WHERE id = ?", int(time.time()) - 1, t["id"])
         again = self.b.claim()
         self.assertEqual((again["id"], again["attempts"]), (t["id"], 2))
+
+    def test_reaper_keeps_the_check_back_claim_budget(self):
+        t = self.b.req("POST", "/tasks", {"prompt": "watch it", "project": "site"}, tok=self.site)["task"]
+        got = self.b.claim()
+        self.b.finish(got, "next", next_step="check-back: 1m look again")
+        self.b.api.s.run("UPDATE tasks SET not_before = 0, attempts = 6 WHERE id = ?", t["id"])
+        self.b.claim()
+        self.b.api.s.run("UPDATE tasks SET lease_until = 1, outcome = 'check_back' WHERE id = ?", t["id"])
+        self.b.api.reap()
+        self.assertEqual(self.b.req("GET", f"/tasks/{t['id']}", tok=self.site)["task"]["state"], "queued")
 
     def test_delay_parsing(self):
         d = self.b.api.check_back_delay

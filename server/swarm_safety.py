@@ -243,6 +243,9 @@ class Safety:
                          {"request": rowid, "kind": kind, "count": count, "cap": cap, "used": used, "tier": tier, "what": what})
                 if state == "held":
                     self.file_card(self.row(rowid), t)
+            elif prior["state"] == "held" and not prior["card_id"]:
+                self.file_card(prior, t)   # the first card failed to file: try again, so someone is asked
+                prior = self.row(prior["id"])
         r = self.settle(prior or self.row(rowid))
         if prior:
             self.log("gate_repeat", t["project"], t["id"], {"request": r["id"], "state": r["state"]})

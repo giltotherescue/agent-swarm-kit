@@ -17,6 +17,7 @@ Responses carry a compact task shape: never tokens, notify URLs, meta or lease f
 import hashlib
 import json
 import sys
+import threading
 import time
 import urllib.parse
 
@@ -24,6 +25,8 @@ VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05")
 SERVER_INFO = {"name": "agent-swarm-kit", "title": "agent-swarm-kit", "version": "1.0.0"}
 TERMINAL = ("done", "failed", "cancelled")
 WAIT_DEFAULT, WAIT_MAX, POLL_S = 25, 50, 1.0
+WAITS_PER_AGENT = 3   # long-polls one agent may hold at once; more return at once, so waits cannot use up server slots
+_waits, _waits_lock = {}, threading.Lock()
 EVENT_MAX, REPORT_MAX, EVENTS_PER_READ, BATCH_MAX = 2000, 40_000, 50, 20
 SLEEP = time.sleep      # tests replace these
 CLOCK = time.monotonic
@@ -167,10 +170,12 @@ def check_origin(api, headers):
     origin = headers.get("Origin")
     if origin is None:
         return
-    ok = set()
-    host = headers.get("Host")
-    if host:
-        ok |= {f"https://{host}".lower(), f"http://{host}".lower()}
+    # Only the configured public URL and loopback count: the Host header is the caller's, so a DNS-rebinding page
+    # could make it match its own Origin.
+    ok = {"http://127.0.0.1", "http://localhost"}
+    port = (headers.get("Host") or "").rpartition(":")[2]
+    if port.isdigit():
+        ok |= {f"http://127.0.0.1:{port}", f"http://localhost:{port}"}
     if api.public_url:
         p = urllib.parse.urlparse(api.public_url)
         ok.add(f"{p.scheme}://{p.netloc}".lower())
@@ -392,6 +397,23 @@ def wait_for_task(caller, a):
     t = caller.task(a.get("task_id"))
     until = "finished" if a.get("until") == "finished" else "change"
     timeout = int_arg(a.get("timeout_seconds"), WAIT_DEFAULT, 0, WAIT_MAX, "timeout_seconds")
+    name = caller.agent["name"]
+    with _waits_lock:
+        busy = _waits.get(name, 0) >= WAITS_PER_AGENT
+        if not busy:
+            _waits[name] = _waits.get(name, 0) + 1
+    if busy:
+        timeout = 0
+    try:
+        return _wait(caller, a, t, until, timeout)
+    finally:
+        if not busy:
+            with _waits_lock:
+                _waits[name] -= 1
+
+
+def _wait(caller, a, t, until, timeout):
+    api = caller.api
     intro = []
     if a.get("cursor") not in (None, ""):
         cur = str(a["cursor"])
