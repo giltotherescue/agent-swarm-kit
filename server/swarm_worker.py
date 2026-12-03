@@ -638,7 +638,8 @@ class Runner(threading.Thread):
     def _beat(self):
         with self.ack_lock:
             ack = list(self.pending_ack)
-        notes, last, more, self.progress_truncated = self.progress_notes()
+        notes, last, more, truncated = self.progress_notes()
+        self.progress_truncated = self.progress_truncated or truncated
         body = {"claim_id": self.claim_id, "ack": ack}
         if notes and self.task.get("progress_protocol") == 1:
             body["notes"] = notes

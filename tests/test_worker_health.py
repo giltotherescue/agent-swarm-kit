@@ -430,12 +430,18 @@ class WorkerHealthEndToEnd(unittest.TestCase):
                 self.assertEqual(bool(runner.warnings), not delivered)
 
     def test_an_incomplete_progress_read_warns_at_finish(self):
-        runner = self.w.Runner({"id": "t1", "progress_protocol": 1}, None)
-        runner.progress_notes = mock.Mock(return_value=([], None, False, True))
-        runner.tapi = mock.Mock(return_value={})
-        runner.flush_progress()
-        self.assertEqual(len(runner.warnings), 1)
-        self.assertIn("truncated", runner.warnings[0])
+        for truncated_before_finish in (False, True):
+            with self.subTest(truncated_before_finish=truncated_before_finish):
+                runner = self.w.Runner({"id": "t1", "progress_protocol": 1}, None)
+                truncated = ([], None, False, True)
+                clean = ([], None, False, False)
+                runner.progress_notes = mock.Mock(side_effect=[truncated, clean] if truncated_before_finish else [truncated])
+                runner.tapi = mock.Mock(return_value={})
+                if truncated_before_finish:
+                    runner.beat()
+                runner.flush_progress()
+                self.assertEqual(len(runner.warnings), 1)
+                self.assertIn("truncated", runner.warnings[0])
 
     def test_a_resumed_task_does_not_replay_its_old_notes(self):
         self.agent(RESUME_AGENT)
