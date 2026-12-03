@@ -158,13 +158,28 @@ Other ways a run ends:
 - **Waiting.** `AGENT_STATUS` says `blocked` with a question. Finish with `waiting`. The owner bot gets
   the question (and the Chief of Staff too if it waits on the human). An answer puts the task back in
   `queued`, and the next claim resumes the same folder and session.
-- **Next.** `AGENT_STATUS` says `next`. The task goes back to `queued` at once and resumes.
+- **Next.** `AGENT_STATUS` says `next`. The task goes back to `queued` at once and resumes. With a second line
+  `check-back: 15m ...` it is queued with `not_before` that far ahead instead ([task-dependencies.md](task-dependencies.md)).
 - **Limit.** A usage limit. The worker tries the fallback provider; if there is none, the task waits one
   hour, doubling up to a day.
 - **Cancel.** Cancelling a running task is immediate. The claim ends, the next heartbeat gets
   `409 claim_ended`, the runner stops the agent (TERM, then KILL after 20 seconds) and publishes nothing.
 - **Reap.** If heartbeats stop for 10 minutes, the backend requeues the task (or fails it after
   `max_attempts`). The old claim is dead, so a late runner cannot finish or upload.
+
+## Around the claim (0.9)
+
+- **Gates.** The claim query skips a queued task until its `not_before` has passed, the follow-up it is held behind has
+  ended, and every task in its `needs` is `done`. A sweep fails or cancels a waiter whose prerequisite ended for good.
+- **Wakes.** Between claims the runner long-polls `GET /worker/wake`; the backend bumps an in-memory counter whenever a
+  task is queued or finishes, so the next claim happens at once. On any error it sleeps for the poll interval.
+- **What the claim carries.** Besides the task and its token: up to 6 `siblings`, the project's trust `autonomy` levels
+  and `rules`, and `progress_last_id`. The runner renders the prompt as brief + autonomy block + siblings block +
+  [worker card](worker-card.md) with the project overlay.
+- **During the run.** The heartbeat relays work-log notes, sibling promises and notes, and `outbound check`
+  declarations ([safety.md](safety.md)), all under the runner's `beat_lock`.
+- **Before a push.** `publish-check` also refuses while the kill switch is on for the task's project; the task then
+  waits instead of finishing.
 
 ## Where results go
 

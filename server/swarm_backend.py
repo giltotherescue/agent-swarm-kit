@@ -1596,7 +1596,10 @@ class Backend:
         out["attachments"] = [r["name"] for r in self.s.q("SELECT name FROM files WHERE task_id = ? AND kind = 'attachment'", t["id"])]
         out["answers"] = self.s.q("SELECT at, actor, text FROM events WHERE task_id = ? AND type = 'answer' ORDER BY id", t["id"])
         out["has_bundle"] = bool(self.s.one("SELECT 1 FROM files WHERE task_id = ? AND kind = 'bundle'", t["id"]))
-        out.update(self.autonomy.claim_extra(t))   # earned autonomy: levels and note (brief block), rules.md text
+        try:
+            out.update(self.autonomy.claim_extra(t))   # earned autonomy: levels and note (brief block), rules.md text
+        except Exception as e:  # a read error must never fail the claim (the task already runs)
+            print("autonomy claim extras skipped:", repr(e), file=sys.stderr, flush=True)
         if t["parent_id"] and t["follow_up"]:
             p = self.s.one("SELECT * FROM tasks WHERE id = ?", t["parent_id"]) or {}
             rep = self.s.one("SELECT data FROM files WHERE task_id = ? AND kind = 'report' ORDER BY at DESC LIMIT 1", t["parent_id"])

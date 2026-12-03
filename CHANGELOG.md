@@ -4,6 +4,81 @@ All notable changes to this kit. Versions follow semantic versioning (MAJOR.MINO
 MAJOR breaks something you set up, MINOR adds something, PATCH fixes something.
 See docs/updating-the-kit.md for how to update.
 
+## Unreleased: agent-control 2026-12-03 port (worker card, siblings, needs, wakes, MCP, guardrails, earned autonomy)
+
+Port of the generic engine work merged on agent-control `main` between 08e3d0e and b9aeae1 (2026-12-03), where the kit has
+a surface. New database tables and columns are added in place (schema version 9). **Upgrade the backend before the
+workers**, then re-run worker setup to install the new in-task helpers (`task-siblings`, `outbound`).
+
+- **Worker card and project overlays** (agent-control `server/worker-card.md`): the inline worker rules are now a standing,
+  versioned card (`server/worker-card.md`, "Worker card v1": how to work, when to stop and ask, hard rules, other tasks,
+  the REPORT/AGENT_STATUS contract), rendered by `render_rules` in the worker. A project can add rules in
+  `server/projects/<name>.md`, chosen by the task's project, then its repo name; `server/projects/example.md` shows the
+  shape with fictional rules. A missing card fails the prompt build; the worker log names the card and overlay of each run.
+  `SWARM_WORKER_CARD` and `SWARM_PROJECT_OVERLAYS` point elsewhere. See docs/worker-card.md.
+- **Task dependencies and check-backs** (agent-control 0073): `swarmctl enqueue --needs ID[,ID]` (up to 10 tasks in the
+  same project) keeps a task queued until they are all done; a needed task that fails fails the waiter, one that is
+  cancelled cancels it quietly. `check-back: 15m <what>` on a `next` status re-queues the same task after the delay (1
+  minute to 24 hours, up to 12 claims) without holding a worker; `--after-minutes N` starts a task later. Task reads show
+  `blocked_on` and `check_back_at`; `swarmctl list` shows "waiting on" and "checks back at". Not ported: following a
+  failed prerequisite to its replacement (the kit has no replacement link). See docs/task-dependencies.md.
+- **Event-driven wakes** (agent-control 0074): `GET /worker/wake` long-polls until work may be claimable (a task queued,
+  answered, re-queued or finished, or a check-back due); the worker claims at once instead of on its next poll. Polls stay
+  as the fallback (older backend, any error, or `SWARM_WAKE=0`). `/health` lists `features`. Not ported: GitHub webhooks
+  as a wake source and a wake for messages to a running task. See docs/event-wakes.md.
+- **Sibling coordination** (agent-control 0075): a claimed task gets up to 6 other tasks on the same project and owner
+  (title, short plan, what they touch, promises) and a short "Others working on this project" section. Inside a task,
+  `task-siblings` lists them, `promise "..."` posts what others may rely on, `message ID "..."` sends a peer note. Notes
+  are filed in `.task-context/sibling-notes.md` as information, never as owner instructions, and never hold a finish.
+  Untrusted, review and script tasks take no part; only display-written titles are shared. New routes under
+  `/tasks/ID/siblings|promises|sibling-message|peer-notes`. See docs/siblings.md.
+- **MCP front door** (agent-control PR 408): `POST /mcp`, stateless Streamable HTTP JSON-RPC with the same eight tools
+  as agent-control (`file_task`, `get_task_status`, `list_tasks`, `wait_for_task`, `answer_task`, `list_review_cards`,
+  `open_review_card`, `reply_review_card`). Agent Bus tokens only; admin, worker, bot and task tokens get 403, and
+  cross-site `Origin` headers are refused. `file_task` is report-only unless asked for a PR and never merges, deploys,
+  pushes to main or pins a worker. `reply_review_card` withdraws a card with a reason (the kit's queue has no comments).
+  See docs/mcp.md.
+- **Safety limits and kill switch** (agent-control 0079, docs/safety.md): each project has a tier, `client` (strict, the
+  default for unknown projects) or `own`, with per-task caps on people reached, live publishes and production records.
+  In-task `outbound check --kind send|publish|data --count N --what "..."` asks before acting (allowed, held, denied or
+  stopped; a resumed task reuses its earlier answer). Over the cap, one review card asks you; only your approve on that
+  card releases it. `swarmctl safety stop|resume [--project P]` refuses every check, holds pushes (the task waits) and
+  pauses claims in scope. Append-only ledger and `swarmctl safety selftest`. Not ported: the other-family judge task
+  (the kit has no review chain), the `destroy` kind, and canary/rollback (the kit does not deploy).
+- **Earned autonomy, nightly learning and layered rules** (agent-control 0076-0081): per project and decision kind, Ask,
+  Tell or Silent (no row means Ask; spend, public sends and direction move only when you set them). Every human review
+  decision writes a ledger row (kind, outcome, card id, never the human's words) in the same transaction; a reject or an
+  undo drops a level. The server decides which kinds are eligible; level-up cards use a reserved `autonomy:` key and apply
+  only the exact step they name. A nightly Chief of Staff routine (routine 11) reads `/autonomy/P/nightly-input` and posts
+  a 15-line note, rules and proposals; it is refused when built from older inputs or when it copies the human's review
+  text. Rules have a `core` set and tag sets; the human's retire or restore wins. Workers get levels and matching rules at
+  claim time (`.task-context/rules.md`). Outcome goal per project, confirmed only by the human. New `swarmctl autonomy`,
+  `rules`, `goal`, and `rq file --kind --tell --undo` for Tell (FYI) cards. Not ported: dashboard, shared word list,
+  cross-project lessons, undo-rate gate, triage sort, IMPOSSIBLE log, weekly plan card. See docs/earned-autonomy.md.
+- **No morning call or morning meeting.** The voice "morning review call" and the morning meeting are removed from the
+  docs, templates and diagrams. The Chief of Staff's morning batch is now a daily decision digest: one short message at
+  a time you pick, only when something new waits on you, pointing to the review queue.
+- **Neutral names.** Examples, tests and one default no longer use private project or person names:
+  `SWARM_TASK_BASE_ENV` now defaults to `shopbot=SHOPBOT_TEST_BASE` (set your own), and a long bus outage escalates to
+  your registered agent of kind `human` (not one with a fixed name).
+- **README and diagrams.** The README now tells the whole story end to end: why the coordinator stays cheap, a task's
+  life, the review loop, how work ships (draft PR, you merge), trust levels, the learning loop, guardrails and MCP. New
+  codex-image diagrams for each; the "Where decisions land" and "Who does what" figures are rebuilt around the review
+  queue. No Mermaid was added.
+
+Skipped, and why:
+
+- **Review-then-ship chain, auto-merge and auto-deploy** (agent-control `src/chain.js`): not ported. It needs a CI poller,
+  merge rights and deploy credentials that the kit keeps off workers, and half-enabled auto-merge would be worse than
+  none. Kit tasks with `--pr` still open a draft PR that you merge. Impact-based review policy (stale kit draft PR 31) is
+  part of that chain and is not revived.
+- **Quality / design review gate**: depends on the ship chain; deferred with it.
+- **Canceled tasks filing Review cards; keyed answers** (agent-control PRs 439, 444): the kit files no report cards for
+  tasks and has no keyed answers, so there is nothing to fix. A cancel already closes the task's Waiting on you items.
+- **Work-log duplicate-request and recipient-label fixes** (agent-control PRs 421, 424): the kit's work log already
+  dedupes by note id and has no recipient label.
+- **Dashboard, review app (PWA), push notifications, audits library, Now page**: the kit has no dashboard.
+
 ## Unreleased: agent-control 2026-12-02 port (health guard, problem reasons, work log, review search, /huh)
 
 Port of the agent-control changes merged on 2026-12-02 (main at 08e3d0e), where the kit has a matching surface.
