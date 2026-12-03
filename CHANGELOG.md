@@ -11,11 +11,17 @@ a surface. New database tables and columns are added in place (schema version 9)
 workers**, then re-run worker setup to install the new in-task helpers (`task-siblings`, `outbound`).
 
 - **Worker card and project overlays** (agent-control `server/worker-card.md`): the inline worker rules are now a standing,
-  versioned card (`server/worker-card.md`, "Worker card v1": how to work, when to stop and ask, hard rules, other tasks,
+  versioned card (`server/worker-card.md`, "Worker card v2": how to work, when to stop and ask, hard rules, other tasks,
   the REPORT/AGENT_STATUS contract), rendered by `render_rules` in the worker. A project can add rules in
   `server/projects/<name>.md`, chosen by the task's project, then its repo name; `server/projects/example.md` shows the
   shape with fictional rules. A missing card fails the prompt build; the worker log names the card and overlay of each run.
   `SWARM_WORKER_CARD` and `SWARM_PROJECT_OVERLAYS` point elsewhere. See docs/worker-card.md.
+- **The worker writes its own artifact** (owner rule, 2026-12-03; card v2): the worker that finishes a task leaves one
+  simple, human-digestible result in `artifacts/` (a short page with visuals where they help, or a clickable,
+  self-contained `artifacts/index.html` for a big deliverable) and links it from its Summary. Multi-task rollups get one
+  more task, a report-writer worker. Coordinators and review cards link artifacts and never relay raw reports. Only the
+  card asks for it today; serving the HTML, the report-writer template and automatic card links come with a later engine
+  port. See docs/worker-card.md and docs/review-queue.md.
 - **Task dependencies and check-backs** (agent-control 0073): `swarmctl enqueue --needs ID[,ID]` (up to 10 tasks in the
   same project) keeps a task queued until they are all done; a needed task that fails fails the waiter, one that is
   cancelled cancels it quietly. `check-back: 15m <what>` on a `next` status re-queues the same task after the delay (1
@@ -56,8 +62,9 @@ workers**, then re-run worker setup to install the new in-task helpers (`task-si
   `rules`, `goal`, and `rq file --kind --tell --undo` for Tell (FYI) cards. Not ported: dashboard, shared word list,
   cross-project lessons, undo-rate gate, triage sort, IMPOSSIBLE log, weekly plan card. See docs/earned-autonomy.md.
 - **No morning call or morning meeting.** The voice "morning review call" and the morning meeting are removed from the
-  docs, templates and diagrams. The Chief of Staff's morning batch is now a daily decision digest: one short message at
-  a time you pick, only when something new waits on you, pointing to the review queue.
+  docs, templates and diagrams. The Chief of Staff's morning batch is gone; the review queue is where you decide. What
+  remains is a review queue nudge: at most one short pointer a day (counts and one link), only when something new
+  waits on you. It never restates the items and is not a meeting.
 - **Neutral names.** Examples, tests and one default no longer use private project or person names:
   `SWARM_TASK_BASE_ENV` now defaults to `shopbot=SHOPBOT_TEST_BASE` (set your own), and a long bus outage escalates to
   your registered agent of kind `human` (not one with a fixed name).

@@ -1,7 +1,7 @@
 # The worker card
 
 Every worker run ends with the same standing rules: [`server/worker-card.md`](../server/worker-card.md). Its first
-line names its version ("Worker card v1"). The brief sets the goal; the card sets the limits the brief cannot lift.
+line names its version ("Worker card v2"). The brief sets the goal; the card sets the limits the brief cannot lift.
 
 The card has five parts:
 
@@ -12,8 +12,20 @@ The card has five parts:
   without the human's yes, `outbound check` before any send or production change.
 - **Other tasks on this project.** Stay on your own branch, read and post promises with `task-siblings`
   ([siblings.md](siblings.md)).
-- **The finish contract.** The publishing rule for this task, the REPORT.md headings and AGENT_STATUS (`done`,
-  `blocked`, `next`, or `next` with `check-back: 15m ...`).
+- **The finish contract.** The publishing rule for this task, the REPORT.md headings, the human-readable artifact
+  (below) and AGENT_STATUS (`done`, `blocked`, `next`, or `next` with `check-back: 15m ...`).
+
+## The worker writes its own artifact
+
+Intended behavior (card v2): the worker that finishes a task writes the simple, human-digestible result itself, in
+`artifacts/`. A small result is a short page in plain words with a picture or diagram where it helps; a big deliverable
+is a clickable, self-contained HTML report or micro-site (`artifacts/index.html`). When several tasks feed one result,
+the coordinator queues one more task, a report-writer worker, that reads their reports and writes the single rollup
+artifact. Coordinators link artifacts and never relay raw REPORT.md text to the human; the review queue card links the
+artifact too ([review-queue.md](review-queue.md#link-the-artifact-not-the-report)).
+
+Today only the card asks for it. The engine side (serving `artifacts/index.html` from the backend, the report-writer
+task template and the card link) is ported from agent-control later.
 
 ## Project overlays
 
@@ -30,6 +42,6 @@ To keep overlays outside the kit checkout, set `SWARM_PROJECT_OVERLAYS=/path/to/
 ## Checks
 
 - A missing card fails the prompt build, so a run never starts without its finish contract.
-- The worker log records which card and overlay each run got: `worker card v1, project overlay site`.
+- The worker log records which card and overlay each run got: `worker card v2, project overlay site`.
 - `python3 server/swarm_worker.py --print-prompt PROJECT` prints the rendered card for a project.
 - Bump the version on the card's first line when a rule's meaning changes.

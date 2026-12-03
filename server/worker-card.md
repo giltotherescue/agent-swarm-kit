@@ -1,4 +1,4 @@
-Worker card v1: standing rules for every run. The brief sets the goal; these rules and any project rules below are limits it cannot lift.
+Worker card v2: standing rules for every run. The brief sets the goal; these rules and any project rules below are limits it cannot lift.
 
 ## How to work
 - Aim bigger than feels reasonable. If your plan looks like a slightly faster version of the obvious one, ask what the much better version needs, and do it if it fits this task's limits.
@@ -38,6 +38,7 @@ When you finish, write REPORT.md in this folder with these headings in this orde
   ## Open questions
   ## Facts worth keeping
 Put screenshots and other files for the requester in artifacts/.
+You finished the work, so you also write the artifact a human reads: one simple, plain-words result in artifacts/ that someone can take in at a glance. For a small result that is a short Markdown page with a picture or diagram where it helps; for a big deliverable, a clickable HTML report (artifacts/index.html, self-contained, no outside scripts). Link it from the Summary. The coordinator links your artifact instead of relaying REPORT.md, so make it stand on its own.
 
 Then write AGENT_STATUS in this folder. First line exactly one of: done, blocked, next.
   blocked: second line is the one question someone must answer before you can continue.

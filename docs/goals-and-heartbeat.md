@@ -107,11 +107,11 @@ little each day, so keep it tight.
   good" messages.
 - **Blocked by something it can fix:** fix it or queue a follow-up task. Send nothing.
 - **A goal is at risk, or it needs a decision:** file one item on the Waiting on you list, with a
-  recommendation and a stable key (`goal-PROJECT-WEEK-N`), so it shows up in the next daily digest
+  recommendation and a stable key (`goal-PROJECT-WEEK-N`), so it shows up in the next review queue nudge
   and is never filed twice. It does not message you separately unless it is urgent.
 
-So on a normal day you hear nothing at all, and on a bad day you get one clear decision in the daily
-digest.
+So on a normal day you hear nothing at all, and on a bad day one clear decision waits for you in the
+review queue.
 
 ## Chief of Staff heartbeat: missed questions
 
@@ -121,7 +121,7 @@ finds a change, stop without a message or a log entry.
 
 Skip questions already answered, delegated, listed or dropped. Answer new small questions under the
 [delegation rule](delegated-decisions.md). Tell the project bot, log a delegated decision, and put the
-call in the next daily digest once. File the rest once on Waiting on you with a stable question key
+call in the next review queue nudge once. File the rest once on Waiting on you with a stable question key
 and a recommendation. Save the sweep position after handling what you found, so a retry can pick up
 missed work. If chat search is not available, check only new unread threads or ask project bots to
 route questions to your inbox. Do not claim you checked a source you could not read.

@@ -184,9 +184,9 @@ class TokenTest(BusCase):
         out = self.send("chief", expect=201, to="quiet", body="hi", **{"from": "owner1"})
         self.assertEqual(out["from"], "chief")
         out = self.send(ADMIN, expect=201, to="chief", body="as alias", **{"from": "@Shopbot-Old"})
-        self.send(ADMIN, expect=201, to="chief", body="free", **{"from": "Gil <3>"})
+        self.send(ADMIN, expect=201, to="chief", body="free", **{"from": "Owner <3>"})
         self.assertEqual(out["from"], "shopbot")
-        self.assertEqual([r["sender"] for r in self.rows("SELECT sender FROM bus_messages WHERE body IN ('as alias','free') ORDER BY id")], ["shopbot", "Gil 3"])
+        self.assertEqual([r["sender"] for r in self.rows("SELECT sender FROM bus_messages WHERE body IN ('as alias','free') ORDER BY id")], ["shopbot", "Owner 3"])
 
     def test_worker_token_only_for_pinned_orchestrator_agent(self):
         w = self.b.req("GET", "/bus/agents/polisher/token?worker=w1", tok=WORKER)

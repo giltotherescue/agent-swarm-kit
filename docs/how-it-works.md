@@ -33,7 +33,7 @@ or asks you if only you can decide. More in [results-routing.md](results-routing
 ![Where decisions land in swimlanes: cards are filed during the day, you decide on the review queue, and the answer goes back to the bot or task that asked; the weekly goals check runs once a week.](images/decisions-and-goals-steps.png)
 
 Anything that needs you goes on one "Waiting on you" list or the [review queue](review-queue.md). Once a
-day, at a time you pick, the Chief of Staff sends one short digest only when something new waits on you
+day, at a time you pick, the Chief of Staff sends one short nudge only when something new waits on you
 (new asks and [delegated calls](delegated-decisions.md) you can overrule). It points you to the list,
 where you decide: answer, approve, request changes, reject, snooze or drop. No change means no message.
 Once a week the Chief of Staff runs a goals meeting: what each

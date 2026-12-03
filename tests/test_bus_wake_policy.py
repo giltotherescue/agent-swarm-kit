@@ -462,7 +462,7 @@ class UnreachableAlertsTest(WakeBase):
             os.environ.pop("SWARM_BUS_ALERT_AGENT", None)
             self.assertEqual(swarm_bus.Bus(self.api, {}).alert_agent, "chief")
 
-    def test_after_15_minutes_once_an_hour_then_gil_after_3_hours(self):
+    def test_after_15_minutes_once_an_hour_then_the_human_after_3_hours(self):
         chief_bot = self.b.bot("chief-bot", role="chief", url="http://127.0.0.1:9/chief")
         self.assertTrue(chief_bot)
         r = self.send({"body": "x", "urgent": True})

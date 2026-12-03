@@ -130,6 +130,15 @@ Plain words; keep the numbers; spell out acronyms; no paths, ids, code or placeh
 technical reader needs goes lower in `body`. Give your bots the skill: copy `skills/huh/` into the bot's skills folder
 (for Claude Code, `~/.claude/skills/huh/`), or paste its rules into the bot's brief.
 
+## Link the artifact, not the report
+
+Intended behavior: a card about finished work links the artifact the worker wrote (a short page with visuals, or a
+clickable HTML report for a big deliverable) in `links`, and keeps `body` to the decision. The worker that did the work
+writes that artifact ([worker-card.md](worker-card.md#the-worker-writes-its-own-artifact)); when several tasks feed one
+result, a report-writer worker writes one rollup artifact. Coordinators never paste a raw REPORT.md into a card or a
+message to the human. The kit's card already asks workers for the artifact; serving it and linking it automatically
+come with a later engine port.
+
 ## Poll-only bots
 
 A bot that cannot take a webhook can register as a poll agent and check in on its own schedule: `swarmctl bus register NAME --kind bot --wake poll --poll-window 1500` (`PUT /bus/agents/NAME {"kind":"bot","wake":"poll","poll_window_minutes":1500}`). It is then not reported unreachable between daily check-ins. See [agent-bus.md](agent-bus.md).

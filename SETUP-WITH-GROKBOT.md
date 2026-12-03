@@ -86,7 +86,7 @@ If **without**, skip Steps 9 to 12.
 Explain:
 
 > The Chief of Staff is the one bot you talk to about everything. It keeps your "Waiting on you" list,
-> sends you one short daily digest when something new waits on you, and runs a weekly goals meeting.
+> sends you one short review queue nudge when something new waits on you, and runs a weekly goals meeting.
 
 Ask: **"Should I be your Chief of Staff, or do you want a separate bot for it?"** Recommend: this bot,
 if they are already chatting with it.
@@ -165,7 +165,7 @@ touches" line.
 
 Do not add more approval steps than this. Approvals that get in the way make the whole team slow.
 
-## Step 8. Decide the rhythm: goals meeting, heartbeat and daily digest
+## Step 8. Decide the rhythm: goals meeting, heartbeat and review queue nudge
 
 Explain:
 
@@ -176,10 +176,10 @@ Explain:
 
 Ask:
 1. **"Which day and time suits a 10 minute goals meeting?"** Recommend: Monday at 9:00 in their time zone.
-2. **"What time of day should the daily decision digest arrive?"** Recommend: a time they already check messages.
+2. **"What time of day should the review queue nudge arrive?"** Recommend: a time they already check messages.
 
 Then set up the routines from `templates/routine-prompts.md`:
-- Chief of Staff: daily decision digest, missed-question sweep at each heartbeat, nightly memory
+- Chief of Staff: review queue nudge, missed-question sweep at each heartbeat, nightly memory
   cleanup, weekly goals meeting. With a worker, also set up the fallback handler and nightly activity export.
 - Each project bot: nightly memory cleanup, daily work heartbeat, task result handler (only with a
   worker).
@@ -318,7 +318,7 @@ Send one short message:
 
 - Which bots exist and what each one owns.
 - The goals for this week, per project.
-- When the daily digest and the goals meeting happen.
+- When the review queue nudge and the goals meeting happen.
 - What still needs them, if anything (filed on the Waiting on you list, not in the message).
 
 Turn your setup note into the "Setup choices" part of the Chief of Staff brief: each decision, the
@@ -347,4 +347,4 @@ Then go quiet. From now on you only message them when something changed.
 | treg | Yes for marketing and SEO, with a monthly cap | No if no paid data is ever needed |
 | Approvals | Light default: ask only for outside messages, deletions and money | Loosen per project as trust grows |
 | Goals meeting | Monday 9:00, about 10 minutes | Any fixed weekly slot they will keep |
-| Daily digest | A time they pick | Any time they already check messages |
+| Review queue nudge | A time they pick | Any time they already check messages |

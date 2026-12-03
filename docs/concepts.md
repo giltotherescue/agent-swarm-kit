@@ -6,7 +6,7 @@ This page explains the parts of the swarm and the words the other docs use. Read
 
 **The human.** That is you. You set goals, say what good looks like, and make the calls. Bots and workers work toward that. You should only hear from the swarm when something needs your judgment or a deliverable is ready.
 
-**Chief of Staff bot.** One Grok Bot that coordinates across all your projects. It owns cross-project questions, shared setup, your daily decision digest, and anything nobody else owns. It is not a hub for results. Each project bot gets its own results directly (see [results routing](results-routing.md)).
+**Chief of Staff bot.** One Grok Bot that coordinates across all your projects. It owns cross-project questions, shared setup, your review queue nudge, and anything nobody else owns. It is not a hub for results. Each project bot gets its own results directly (see [results routing](results-routing.md)).
 
 **Project bots.** One Grok Bot per project or company. A project bot owns its project end to end: it watches channels, drafts, triages, plans, and writes tasks for the worker. It brings project decisions to you and cross-project questions to the Chief of Staff.
 
@@ -89,7 +89,7 @@ A waiting task waits on one of two people:
 
 ## The Waiting on you list
 
-One list of everything that needs you: decisions and deliverables to review. Bots file items with `swarmctl waiting add` (every new item says who asked, the original ask and what it serves: `--requester`, `--original-ask`, `--serves`), and tasks waiting on the human show up there too. You can answer, snooze, or drop an item ("don't need it"). Dropping means stop work on it, and the bot cannot file the same ask again unless you ask for it. It is meant to make saying no easy and guilt-free. See [routines](routines.md) for the daily decision digest that points you to this list.
+One list of everything that needs you: decisions and deliverables to review. Bots file items with `swarmctl waiting add` (every new item says who asked, the original ask and what it serves: `--requester`, `--original-ask`, `--serves`), and tasks waiting on the human show up there too. You can answer, snooze, or drop an item ("don't need it"). Dropping means stop work on it, and the bot cannot file the same ask again unless you ask for it. It is meant to make saying no easy and guilt-free. See [routines](routines.md) for the review queue nudge that points you to this list.
 
 ## Script tasks
 

@@ -45,24 +45,30 @@ decisions in one place, the review queue, instead of in chat.
 ## Why it stays cheap
 
 A chat bot is a costly place to run a swarm from: every status check, every review round and every
-handoff wakes it and spends a turn. The kit keeps the chat bot (your coordinator) out of the loop wherever
-it can:
+handoff wakes it and spends a turn. The biggest saving comes from moving you out of the chat. The kit
+keeps the chat bot (your coordinator) out of the loop wherever it can:
 
+- **You decide on the review queue, not in chat.** This is the main reason the coordinator gets cheaper.
+  Approvals, answers and taste calls happen in one place, and the bot that asked is told directly, with no
+  coordinator turn in between. A bot asks you only about money, public sends, direction and taste; it
+  decides merges, fixes and small product calls itself.
 - **Workers carry the work.** Tasks can wait on other tasks and check back on their own schedule, so no bot
   has to babysit them. A long job runs as a chain of short cycles on the worker.
 - **Instant wakes, not polling.** A worker claims new or answered work the moment it is queued. Bus messages
   wake a bot only when they need a reply; status-only notes wait for a digest.
 - **Status from the CLI, not from bot turns.** `swarmctl status`, `swarmctl worklog` and the bus digests
   answer "where are we?" without waking anyone.
-- **You decide on the review queue, not in chat.** Approvals, answers and taste calls happen in one place;
-  the bot that asked is told directly. A bot asks you only about money, public sends, direction and taste.
-- **Messages to you are short.** At most five lines with one link, and one daily digest only when something
-  new waits on you.
+- **The worker writes the result you read.** The worker that finishes a task leaves one simple artifact (a
+  short page with pictures, or a clickable HTML report for a big deliverable); the coordinator links it and
+  never relays raw reports ([worker card](docs/worker-card.md#the-worker-writes-its-own-artifact)).
+- **Messages to you are short.** At most five lines with one link. Besides the queue itself, the most you
+  get is one short nudge a day pointing to it, and only when something new waits on you.
 
-The private deployment this kit comes from (agent-control) goes further: a review-then-ship chain that
-merges and deploys after a passing cross-model review and green CI, and an installable review app (a PWA
-for computer or phone) with push notifications. The kit ships the engine behind it: the review queue API
-and CLI, the bus, wakes, guardrails and trust levels.
+The private deployment this kit comes from (agent-control) goes further: its review queue is an
+installable app (a PWA for computer or phone) with push notifications, which is the human's main surface
+there, and a review-then-ship chain merges and deploys after a passing cross-model review and green CI.
+The kit ships the engine behind it: the review queue API and CLI, the bus, wakes, guardrails and trust
+levels.
 
 ## How it works, end to end
 
@@ -260,8 +266,8 @@ to be redone.
    instructions.
 2. Create one project bot. Fill in [templates/project-bot-brief.md](templates/project-bot-brief.md) as its
    brief.
-3. Add the routines from [templates/routine-prompts.md](templates/routine-prompts.md): the daily
-   decision digest, the nightly cleanup, the weekly goals meeting and the daily work heartbeat.
+3. Add the routines from [templates/routine-prompts.md](templates/routine-prompts.md): the review
+   queue nudge, the nightly cleanup, the weekly goals meeting and the daily work heartbeat.
 4. Read [docs/grokbot-only.md](docs/grokbot-only.md) for what works, what does not, and how to add a
    worker later.
 

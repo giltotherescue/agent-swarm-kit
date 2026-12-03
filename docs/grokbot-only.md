@@ -7,7 +7,7 @@ This path is for people who do not want to run a server, or who want to start sm
 1. **A Chief of Staff bot.** Paste in [the Chief of Staff instructions](../templates/chief-of-staff.md). Skip the parts about the backend and the worker for now; they are marked.
 2. **One bot per project.** Fill in [the project bot brief](../templates/project-bot-brief.md) for each one and paste it into the bot. Leave "Repos" and "Tests" empty if you have none.
 3. **Connectors.** Connect the apps each bot needs (email, calendar, chat, payments, docs). Give each bot only what its project needs.
-4. **Routines.** Set up the daily decision digest and the nightly memory cleanup from [routine prompts](../templates/routine-prompts.md).
+4. **Routines.** Set up the review queue nudge and the nightly memory cleanup from [routine prompts](../templates/routine-prompts.md).
 5. **A Waiting on you note.** See below.
 
 ## What still works
@@ -23,7 +23,7 @@ This path is for people who do not want to run a server, or who want to start sm
 - **Activity and decisions.** Keep [short activity lines](activity-and-decisions.md) in a memory note.
   The Chief of Staff still checks for missed questions and can [delegate small calls](delegated-decisions.md).
   The backend feed and nightly memory repo export need a worker.
-- **Routines.** Scheduled prompts run inside Grok Bot: the daily decision digest, the nightly memory cleanup, and any pass/fail checks you add (for example "the site homepage loads").
+- **Routines.** Scheduled prompts run inside Grok Bot: the review queue nudge, the nightly memory cleanup, and any pass/fail checks you add (for example "the site homepage loads").
 - **A Waiting on you list.** Without a backend, keep it as a pinned note or a memory file the Chief of Staff owns. Each line: project, the ask, the recommended answer, a link, and the date filed. Bots add a line whenever they hand you a decision or deliverable. You answer, snooze, or write "drop". A dropped line means stop work on it, and nobody files it again unless you ask.
 
 A simple format for that note:
