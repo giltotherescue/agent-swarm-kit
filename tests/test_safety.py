@@ -112,7 +112,9 @@ class SafetyBackendTest(unittest.TestCase):
         chief = self.b.bot("cos", role="chief")
         self.queue()
         c = self.claim()
-        cases = (("reject", {}, None), ("approve", {"option": swarm_safety.KEEP_OPTION}, None), ("approve", {}, chief), ("edited", {}, None))
+        cases = (("reject", {}, None), ("approve", {"option": swarm_safety.KEEP_OPTION}, None), ("approve", {}, chief), ("edited", {}, None),
+                 # the human approves with replacement text: the edit is not what was declared, so nothing is released
+                 ("approve", {"edited_text": "Post to one group only"}, None))
         for i, (action, extra, tok) in enumerate(cases):
             with self.subTest(action=action, extra=extra, chief=bool(tok)):
                 held = self.check(c, count=3, what=f"Post to three groups, batch {i}")

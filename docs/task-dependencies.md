@@ -16,6 +16,7 @@ swarmctl enqueue brief.md -p site --owner site-bot --needs t2026...-aaaaaa,t2026
   question keeps it waiting.
 - Task reads show `blocked_on: [{id, title, state}]` instead of the raw list; `swarmctl list` shows
   `[waiting on <title> and N more]`. A prerequisite with another owner or project shows only as "another task".
+  The task's "queued" event records only how many tasks it waits on, never their ids.
 
 ## Check-backs: "look at this again in N minutes"
 

@@ -62,6 +62,8 @@ decision reaches that bot like any other, and the bot resumes the task (`swarmct
 - Only **your approve** (admin token) on **that card, exactly as filed**, with no option or "Let it go ahead", releases it.
 - Reject, request changes, "Keep it stopped", a decision by the Chief of Staff, or a card the bot edited or closed before
   you decided, denies it.
+- An approve **with edited text** denies it too: the card covers what was declared, not your edit. The agent must declare
+  the revised action with a new `outbound check` and get that card approved as filed.
 - Approving any other card never releases a held request: the gate reads only the card it filed.
 
 ## Kill switch

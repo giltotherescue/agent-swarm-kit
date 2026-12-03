@@ -1,5 +1,6 @@
 """Task dependencies (needs), check-backs, event-driven wakes and the worker card (docs/task-dependencies.md,
 docs/event-wakes.md, docs/worker-card.md). Ported from agent-control 0073/0074 and the worker card. Only fake values are used."""
+import json
 import os
 import sys
 import tempfile
@@ -36,6 +37,16 @@ class NeedsTest(unittest.TestCase):
         self.assertIsNone(self.b.claim())   # the waiter still needs c
         self.b.finish(got, "done", summary="ok")
         self.assertEqual(self.b.claim()["id"], w["id"])
+
+    def test_owner_visible_events_carry_no_prerequisite_ids(self):
+        # the admin attaches a prerequisite the site bot cannot read; the bot's own event log must not reveal its id
+        hidden = self.b.req("POST", "/tasks", {"prompt": "private prep", "project": "site", "owner": "shop-bot"}, tok=ADMIN)["task"]
+        mine = self.b.req("POST", "/tasks", {"prompt": "after prep", "project": "site", "owner": "site-bot",
+                                             "needs": [hidden["id"]]}, tok=ADMIN)["task"]
+        got = self.b.req("GET", f"/tasks/{mine['id']}?events=1", tok=self.site)["task"]
+        queued = [e for e in got["events"] if e["type"] == "state" and e["text"] == "queued"]
+        self.assertEqual(queued[0]["meta"], {"needs": 1})
+        self.assertNotIn(hidden["id"], json.dumps(got["events"]))
 
     def test_duplicate_check_ignores_needs_order_but_not_a_later_start(self):
         a, c = self.queue("first"), self.queue("second")

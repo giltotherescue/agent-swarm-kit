@@ -31,10 +31,10 @@ and may file in any project. An agent with no bot can read its own tasks and car
 | `get_task_status` | State, outcome, the question it waits on, PR link, the last 10 events and, with `include_report`, the report (clipped at 40,000 characters). |
 | `list_tasks` | Your recent tasks, newest first, filtered by `project` and `state` (`limit` up to 50). |
 | `wait_for_task` | Long-poll, default 25 s, at most 50 s, checking about once a second. `until: change` returns on new events or a state change; `until: finished` on done, failed, cancelled or waiting. Returns a `cursor`; call again with it to keep following. |
-| `answer_task` | Answer a task waiting on your bot and resume it. Refused for a question waiting on the human and for any task that may push to main. The check and the answer share one write. |
+| `answer_task` | Answer a task waiting on your bot and resume it. Refused for a question waiting on the human, for any task that may push to main, and for a script task (an answer would run its command again). The check and the answer share one write. |
 | `list_review_cards` | Your Review cards, newest first. `status`: open (default), changes_requested, answered, closed, current (open or changes requested), all; plus `project` and `q` (search). |
 | `open_review_card` | One card in full, by id. |
-| `reply_review_card` | The kit's review queue has no comments. With `outcome` (held, declined, deferred) it withdraws your open card, with `body` as the reason. Without `outcome` it returns a "not supported in the kit" tool error. |
+| `reply_review_card` | The kit's review queue has no comments. With `outcome` (held, declined, deferred) it withdraws your own open card, with `body` as the reason. Only cards you filed: a Chief agent reads every card but withdraws only its own. Without `outcome` it returns a "not supported in the kit" tool error. |
 
 You see tasks owned by your bot, your agent name or an alias, and cards filed as them. Another bot's task reads as "no task ...
 that your token may read".
@@ -46,7 +46,7 @@ that your token may read".
 - Never available: `merge`, `auto_merge`, `deploy`, `push_main`, `branch`, `push_pr`, `pr_number`, `worker`, `target_worker`,
   `admin_lane`, `command` (script tasks), `owner`, `assignee`, `notify_url`, `meta`, `parent_id`, `priority`, `catalog`,
   `ask_human`. Passing one returns a tool error naming it; unknown options are refused too.
-- `follow_up` must name a task you may read. It stays in that task's project and repo, and a task that may push to main cannot
+- `follow_up` must name a task you may read. It stays in that task's project and repo, and a task that may push to main or a script task (its command would run again) cannot
   be continued here. A follow-up of a waiting task answers it in place, with the same refusals as `answer_task`.
 - `idempotency_key` is turned into a key derived from your agent name and the key, so a retry returns the same task and two
   agents sharing a bot never collide.

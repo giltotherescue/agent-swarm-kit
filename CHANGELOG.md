@@ -46,13 +46,14 @@ workers**, then re-run worker setup to install the new in-task helpers (`task-si
   as agent-control (`file_task`, `get_task_status`, `list_tasks`, `wait_for_task`, `answer_task`, `list_review_cards`,
   `open_review_card`, `reply_review_card`). Agent Bus tokens only; admin, worker, bot and task tokens get 403, and
   cross-site `Origin` headers are refused. `file_task` is report-only unless asked for a PR and never merges, deploys,
-  pushes to main or pins a worker. `reply_review_card` withdraws a card with a reason (the kit's queue has no comments).
+  pushes to main or pins a worker, and never continues or answers a script task. `reply_review_card` withdraws only the
+  caller's own card, with a reason (the kit's queue has no comments).
   See docs/mcp.md.
 - **Safety limits and kill switch** (agent-control 0079, docs/safety.md): each project has a tier, `client` (strict, the
   default for unknown projects) or `own`, with per-task caps on people reached, live publishes and production records.
   In-task `outbound check --kind send|publish|data --count N --what "..."` asks before acting (allowed, held, denied or
   stopped; a resumed task reuses its earlier answer). Over the cap, one review card asks you; only your approve on that
-  card releases it. `swarmctl safety stop|resume [--project P]` refuses every check, holds pushes (the task waits) and
+  card, exactly as filed and without edited text, releases it. `swarmctl safety stop|resume [--project P]` refuses every check, holds pushes (the task waits) and
   pauses claims in scope. Append-only ledger and `swarmctl safety selftest`. Not ported: the other-family judge task
   (the kit has no review chain), the `destroy` kind, and canary/rollback (the kit does not deploy).
 - **Earned autonomy, nightly learning and layered rules** (agent-control 0076-0081): per project and decision kind, Ask,

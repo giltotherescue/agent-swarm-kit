@@ -163,6 +163,19 @@ class McpCase(unittest.TestCase):
         o = self.task(owner="other-bot", project="other", prompt="theirs")
         self.assertIn("may read", self.tool("file_task", {"prompt": "x", "follow_up": o}, error=True)["error"])
 
+    def test_script_tasks_are_not_continued_over_mcp(self):
+        # a follow-up or an answer would run the parent's command again, so both are refused like a new script
+        done = self.task(command="echo hi", prompt="run it")
+        self.api.s.run("UPDATE tasks SET state = 'done' WHERE id = ?", done)
+        self.assertIn("script", self.tool("file_task", {"prompt": "again", "follow_up": done}, error=True)["error"])
+        waiting = self.task(command="echo hi", prompt="run it too")
+        self.wait_task(waiting)
+        self.assertIn("script", self.tool("file_task", {"prompt": "yes", "follow_up": waiting}, error=True)["error"])
+        self.assertIn("script", self.tool("answer_task", {"task_id": waiting, "answer": "yes"}, error=True)["error"])
+        self.assertIn("script", self.tool("answer_task", {"task_id": waiting, "answer": "yes"}, tok=self.tok["chief"], error=True)["error"])
+        self.assertEqual(self.api.s.one("SELECT state FROM tasks WHERE id = ?", waiting)["state"], "waiting")
+        self.assertEqual(self.api.s.one("SELECT COUNT(*) AS n FROM tasks WHERE parent_id IN (?, ?)", done, waiting)["n"], 0)
+
     # ---- reads ----
     def test_get_task_status_scope(self):
         mine = self.task()
@@ -226,13 +239,20 @@ class McpCase(unittest.TestCase):
     def test_review_tools(self):
         card = {"project": "acme", "key": "hero-copy", "type": "copy", "title": "Hero copy", "ask": "Pick a headline"}
         item = self.b.req("PUT", "/review/items", card, tok=self.tok["acme"], expect=201)["item"]
-        self.b.req("PUT", "/review/items", dict(card, key="theirs"), tok=self.tok["other"], expect=201)
+        theirs = self.b.req("PUT", "/review/items", dict(card, key="theirs"), tok=self.tok["other"], expect=201)["item"]
         cards = self.tool("list_review_cards")["cards"]
         self.assertEqual([c["id"] for c in cards], [item["id"]])
         self.assertEqual(len(self.tool("list_review_cards", tok=self.tok["chief"])["cards"]), 2)
         self.assertEqual(self.tool("open_review_card", {"id": item["id"]})["item"]["title"], "Hero copy")
         self.assertIn("not found", self.tool("open_review_card", {"id": item["id"]}, tok=self.tok["other"], error=True)["error"])
         self.assertIn("not supported", self.tool("reply_review_card", {"id": item["id"], "body": "hi"}, error=True)["error"])
+        # withdrawing is for your own cards: not another bot's, and not by a Chief agent that may read every card
+        for tok in (self.tok["other"], self.tok["chief"]):
+            self.assertIn("of yours", self.tool("reply_review_card", {"id": item["id"], "body": "x", "outcome": "held"},
+                                                tok=tok, error=True)["error"])
+        self.assertIn("of yours", self.tool("reply_review_card", {"id": theirs["id"], "body": "x", "outcome": "held"},
+                                            error=True)["error"])
+        self.assertEqual(self.api.s.one("SELECT status FROM review_items WHERE id = ?", theirs["id"])["status"], "open")
         out = self.tool("reply_review_card", {"id": item["id"], "body": "no longer needed", "outcome": "declined"})
         self.assertEqual(out["card"]["status"], "closed")
         self.assertIn("declined: no longer needed", out["card"]["close_reason"])

@@ -286,7 +286,8 @@ class Safety:
                 "ask": one_line(f"An agent (task {r['task_id']}) wants to {action}: {r['what']}. This is over the {r['tier']} "
                                 f"cap ({r['cap'] if r['cap'] is not None else 'none'} per task; {r['used']} used). Let it go ahead once?", 4000),
                 "body": ("Only your approve on this card releases it (with no option, or the option \"" + ALLOW_OPTION + "\"). "
-                         "Reject, request changes, \"" + KEEP_OPTION + "\" or a decision by anyone else denies it. "
+                         "Reject, request changes, \"" + KEEP_OPTION + "\", an approve with edited text or a decision by anyone else "
+                         "denies it (an edit asks the agent to declare the revised action and file it again). "
                          "Approvals of other cards never release it."),
                 "recommendation": KEEP_OPTION,
                 "options": [{"label": ALLOW_OPTION, "reason": "The agent may do it once, exactly as described."},
@@ -314,11 +315,13 @@ class Safety:
         d = json.loads(c["decision"]) if c and c["decision"] else {}
         allow = bool(c and c["key"] == f"safety:{r['id']}" and c["status"] == "approved" and d.get("by") == "admin"
                      and d.get("content_hash") == r["card_hash"] and d.get("revision") == 1
-                     and d.get("option") in (None, ALLOW_OPTION))
+                     and d.get("option") in (None, ALLOW_OPTION) and not d.get("edited_text"))
         state = "released" if allow else "denied"
         why = "the human approved it" if allow else (
             "the card was " + (c["status"].replace("_", " ") if c else "removed") +
-            ("" if not c or c["status"] != "approved" else " but not as an explicit release by the human"))
+            ("" if not c or c["status"] != "approved" else
+             " with edited text; the agent must declare the revised action and get it approved as filed"
+             if d.get("edited_text") else " but not as an explicit release by the human"))
         n = self.s.run("UPDATE safety_requests SET state = ?, reason = ?, decided_at = ? WHERE id = ? AND state = 'held'",
                        state, why, now(), r["id"]).rowcount
         if n:

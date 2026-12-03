@@ -1203,7 +1203,9 @@ class Backend:
                            tid, "attachment", name, data, len(data), t)
             self.event(tid, "brief", owner or who["role"], prompt[:4000])
             self.autonomy.record_start(tid, who, project, kind, b)   # tags; a task the human starts is a signal
-            gates = {k: v for k, v in (("held_behind", held_behind), ("needs", needs), ("run_after", not_before or None)) if v}
+            # Only a count of prerequisites: the owner reads this event, and a prerequisite may be one it cannot see
+            # (blocked_on masks those the same way).
+            gates = {k: v for k, v in (("held_behind", held_behind), ("needs", len(needs or [])), ("run_after", not_before or None)) if v}
             self.event(tid, "state", "backend", "queued", gates or None)
         self.wake.bump()
         out = {"task": self.public_task(self.s.one("SELECT * FROM tasks WHERE id = ?", tid)), "duplicate": False}

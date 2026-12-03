@@ -263,7 +263,14 @@ def answer_refusal(t):
         return "this question waits on the human; the operator (or the Chief of Staff) answers it, not an MCP client"
     if t.get("push_main"):
         return "this task may push to main; the operator answers it with the admin token, not over MCP"
+    if script_task(t):
+        return "this is a script task; scripts are admin-only, so the operator continues it with the admin token, not over MCP"
     return None
+
+
+def script_task(t):
+    """A task that runs a command. A follow-up or answer would run that command again, so MCP refuses it like a new script."""
+    return bool(t.get("command")) or str(t.get("kind") or "").lower() == "script"
 
 
 def resume(caller, task_id, text):
@@ -301,6 +308,9 @@ def file_task(caller, a):
         prev = caller.task(a["follow_up"])
         if prev.get("push_main"):
             raise ToolError(f"task {prev['id']} may push to main; continue it with the admin token, not over MCP")
+        if script_task(prev):
+            raise ToolError(f"task {prev['id']} is a script task; scripts are admin-only, so continue it with the admin "
+                            "token, not over MCP")
         if prev["state"] == "waiting":
             extra = [k for k in ("open_pr", "push", "repo", "project", "model", "kind", "idempotency_key", "base")
                      if a.get(k) not in (None, False, "")]
@@ -489,7 +499,13 @@ def reply_review_card(caller, a):
     for k in ("unblock", "waiting_on"):
         if a.get(k):
             reason += f" ({k.replace('_', ' ')}: {a[k]})"
-    out = caller.api.review.close(caller.read_who, str(a.get("id") or ""), {"reason": reason})
+    # Withdrawing is for the caller's own cards only, even for a Chief agent that may read every card.
+    item_id = str(a.get("id") or "")
+    with caller.api.s.tx():
+        card = caller.api.s.one("SELECT bot FROM review_items WHERE id = ?", item_id)
+        if not card or (card["bot"] or "").lower() not in caller.owners:
+            raise ToolError(f"no card {item_id} of yours to withdraw; you can only withdraw cards you filed")
+        out = caller.api.review.close(caller.read_who, item_id, {"reason": reason})
     return {"replied": True, "closed": True, "id": out["item"]["id"], "outcome": a["outcome"], "card": card_shape(out["item"])}
 
 
