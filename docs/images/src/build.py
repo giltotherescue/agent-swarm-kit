@@ -724,7 +724,7 @@ def trust_levels():
           ["No card. It shows up in the log."], False),
          ("You stay in charge", "every step up is yours", None,
           ["You approve each step up. An undo or reject drops a level.",
-           "Spending, public sends and direction stay Ask."], True)], arrows=False), "trust-levels")
+           "Spending, public sends and direction move only when you set them."], True)], arrows=False), "trust-levels")
 
 
 def learning_loop():
@@ -736,7 +736,7 @@ def learning_loop():
            "No model call."], False),
          ("Nightly pass", "one per project", None,
           ["One strong-model run for each project with new signals."], False),
-         ("Rules and goals", "you approve level-ups", None,
+         ("Note and rules", "you approve level-ups", None,
           ["A short note and scoped rules.",
            "Level-up proposals wait for your yes."], True),
          ("Next task", "rules at the start", None,
@@ -758,8 +758,8 @@ def guardrails():
 
 
 if __name__ == "__main__":
-    # the short-only topics (lifecycle ... guardrails, coordinator) need their strips/*.webp first
-    which = sys.argv[1:] or ["who", "journey", "decisions", "which"]
+    which = sys.argv[1:] or ["who", "journey", "decisions", "which", "coordinator", "lifecycle", "review", "ship",
+                             "trust", "learning", "guardrails"]
     fns = {"who": who_does_what, "journey": request_journey, "decisions": decisions_and_goals,
            "which": which_tool_when, "lifecycle": task_lifecycle, "review": review_loop,
            "ship": ship_path, "trust": trust_levels, "learning": learning_loop, "guardrails": guardrails,
