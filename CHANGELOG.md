@@ -21,8 +21,10 @@ Port of the agent-control changes merged on 2026-12-02 (main at 08e3d0e), where 
   Web Push copy, push burst control, the infrastructure-incident table and the automatic retry on another worker (the kit
   has no push layer, and its finish rules already retry a lost worker).
 - **Live work log** (agent-control `task-update progress` and the work log): agents run `task-update progress [--percent N]
-  "plain line"`; the worker reads new notes through the new `agent-exec progress` and sends them with its heartbeat (new
-  `notes` field, at most 10 per heartbeat and 500 per task, one line of 280 characters, secrets replaced), stored as `progress` events from `agent`.
+  "plain line"`; notes go to a spool named by task id, each with a note id. The worker reads new notes through the new
+  `agent-exec progress --after-id` and sends them with its heartbeat (new `notes` field, at most 10 per heartbeat and 500
+  per task, one line of 280 characters, secrets replaced), flushes every waiting note when the run ends, and resumes after
+  `progress_last_id` (new claim field) on a later claim; the backend drops note ids it already has, stored as `progress` events from `agent`.
   `swarmctl worklog TASK_ID` prints the plain story. The worker prompt mentions the helper. Not ported: the dashboard panel
   and its polling. Re-run the worker setup to install `task-update` (`/usr/local/bin`, or `~/.local/bin` on a Mac); an older
   backend ignores the new heartbeat field.

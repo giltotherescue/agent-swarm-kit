@@ -1397,6 +1397,7 @@ class Backend:
             self.event(t["id"], "state", worker, "running", {"attempt": attempts, "claim_id": claim_id})
             t = self.s.one("SELECT * FROM tasks WHERE id = ?", t["id"])
         out = {k: v for k, v in t.items() if k != "prompt_hash"}
+        out["progress_last_id"] = self.progress_last_id(t["id"])
         out["task_token"] = tok
         out["attachments"] = [r["name"] for r in self.s.q("SELECT name FROM files WHERE task_id = ? AND kind = 'attachment'", t["id"])]
         out["answers"] = self.s.q("SELECT at, actor, text FROM events WHERE task_id = ? AND type = 'answer' ORDER BY id", t["id"])
@@ -1428,9 +1429,13 @@ class Backend:
             msgs = self.s.q("SELECT id, at, sender, text FROM messages WHERE task_id = ? AND delivered = 0 ORDER BY id", task_id)
             if b.get("note"):
                 self.event(task_id, "progress", t["lease_worker"] or "worker", clean_text(b["note"], 2000, "note"))
-            notes = self.progress_notes(b.get("notes"))
+            # A note the backend already has (same id: a resumed claim, a repeated heartbeat) is dropped first, so repeats
+            # never use up the cap. A work log, not a transcript: past PROGRESS_CAP notes per task the rest are dropped.
+            notes = [(text, meta) for text, meta in self.progress_notes(b.get("notes"))
+                     if not meta.get("id") or not self.s.one(
+                         "SELECT 1 FROM events WHERE task_id = ? AND type = 'progress' AND actor = 'agent' AND meta LIKE ?",
+                         task_id, f'%"id": "{meta["id"]}"%')]
             if notes:
-                # A work log, not a transcript: past PROGRESS_CAP notes per task the rest are dropped.
                 have = self.s.one("SELECT COUNT(*) AS n FROM events WHERE task_id = ? AND type = 'progress' AND actor = 'agent'",
                                   task_id)["n"]
                 for text, meta in notes[:max(0, PROGRESS_CAP - have)]:
@@ -1438,6 +1443,16 @@ class Backend:
             if t["lease_worker"]:
                 self.seen(t["lease_worker"])
         return {"cancel": False, "messages": msgs, "claim_id": who["claim"]}
+
+    def progress_last_id(self, task_id):
+        """The id of the newest task-update note stored for this task, or None: a new claim resumes the spool after it."""
+        e = self.s.one("SELECT meta FROM events WHERE task_id = ? AND type = 'progress' AND actor = 'agent' ORDER BY id DESC LIMIT 1",
+                       task_id)
+        try:
+            nid = (json.loads(e["meta"]) or {}).get("id") if e and e["meta"] else None
+        except (TypeError, ValueError):
+            return None
+        return nid if isinstance(nid, str) else None
 
     def progress_notes(self, notes):
         """The agent's task-update notes from a heartbeat: [(text, meta)]. One plain line each (280 characters), at most 10,
@@ -1455,7 +1470,9 @@ class Backend:
                 text = "[note hidden: it looks like a secret]"
             pct = n.get("percent")
             ok = isinstance(pct, int) and not isinstance(pct, bool) and 0 <= pct <= 100
-            out.append((text, {"source": "task-update", **({"percent": pct} if ok else {})}))
+            nid = n.get("id")
+            nid = nid if isinstance(nid, str) and re.fullmatch(r"[0-9a-f]{16}", nid) else None
+            out.append((text, {"source": "task-update", **({"id": nid} if nid else {}), **({"percent": pct} if ok else {})}))
         return out
 
     def publish_check(self, who, task_id, b):

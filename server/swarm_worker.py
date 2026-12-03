@@ -581,7 +581,10 @@ class Runner(threading.Thread):
         self.ran_seconds = None  # how long the last launch ran
         self.stderr_tail = ""    # the end of the AI CLI's stderr from the last collect (health check only, never uploaded)
         self.launched = False    # the agent has started at least once, so its folder may hold progress notes
-        self.progress_next = 0   # progress notes up to this line number reached the backend
+        # The id of the last progress note the backend has: set by the claim, so a resumed task never replays old notes.
+        last = self.task.get("progress_last_id")
+        self.progress_after = last if isinstance(last, str) and re.fullmatch(r"[0-9a-f]{16}", last) else None
+        self.progress_more = False  # the last read left more notes in the spool
         self.progress_warned = False
 
     # ---------- backend calls with the task token ----------
@@ -589,22 +592,37 @@ class Runner(threading.Thread):
         return http(method, f"/tasks/{self.task['id']}{path}", self.tok, body, raw, timeout, headers)
 
     def progress_notes(self):
-        """New task-update progress notes from the task folder: (notes, next line number). Never raises."""
+        """New task-update notes from the task's own spool: (notes, id of the last note read, more waiting). Never raises."""
+        none = ([], self.progress_after, False)
         if not self.launched or self.task.get("command"):
-            return [], self.progress_next
+            return none
         try:
-            r = self.agent("progress", self.task["id"], self.workname, "--after", str(self.progress_next), check=False, timeout=30)
+            r = self.agent("progress", self.task["id"], self.workname,
+                           *(["--after-id", self.progress_after] if self.progress_after else []), check=False, timeout=30)
             if r.returncode != 0 and not self.progress_warned:
                 # Usually an agent-exec older than this worker (re-run the setup script); notes wait until it is updated.
                 self.progress_warned = True
                 log("progress read", self.task["id"], "agent-exec progress failed:", diag(r.stderr or r.stdout, 200))
             data = json.loads(r.stdout or "{}") if r.returncode == 0 else {}
-            notes = [{k: n[k] for k in ("text", "percent") if k in n} for n in data.get("lines") or [] if isinstance(n, dict)]
-            nxt = data.get("next")
-            return notes, nxt if isinstance(nxt, int) and nxt >= self.progress_next else self.progress_next
+            notes = [{k: n[k] for k in ("id", "text", "percent") if k in n} for n in data.get("lines") or [] if isinstance(n, dict)]
+            last = data.get("last")
+            return notes, last if isinstance(last, str) else self.progress_after, bool(data.get("more"))
         except (OSError, subprocess.SubprocessError, ValueError, RuntimeError) as e:
             log("progress read", self.task["id"], str(e)[:200])
-            return [], self.progress_next
+            return none
+
+    def flush_progress(self):
+        """Send every note the agent wrote before it stopped, 10 per heartbeat. A heartbeat that fails leaves the rest in
+        the spool: the next claim of this task resumes after the last note the backend has, and the finish says so."""
+        for _ in range(60):  # the backend keeps 500 notes per task: 50 batches, plus slack
+            before = self.progress_after
+            self.progress_more = True
+            self.beat()
+            if self.lost or not self.progress_more:
+                return
+            if self.progress_after == before:  # the heartbeat failed: the cursor did not move
+                break
+        self.warnings.append("some progress notes were not delivered before the run ended; they stay in the task folder")
 
     def beat(self):
         # One heartbeat at a time: the heartbeat thread and collect() both beat, and each sends the notes it read.
@@ -614,7 +632,7 @@ class Runner(threading.Thread):
     def _beat(self):
         with self.ack_lock:
             ack = list(self.pending_ack)
-        notes, nxt = self.progress_notes()
+        notes, last, more = self.progress_notes()
         body = {"claim_id": self.claim_id, "ack": ack}
         if notes:
             body["notes"] = notes
@@ -629,7 +647,7 @@ class Runner(threading.Thread):
         except Exception as e:
             log("heartbeat", self.task["id"], e)
             return
-        self.progress_next = max(self.progress_next, nxt)
+        self.progress_after, self.progress_more = last, more
         with self.ack_lock:
             self.pending_ack = [i for i in self.pending_ack if i not in ack]
         new = [m for m in r.get("messages") or [] if m["id"] not in self.seen_msgs]
@@ -969,7 +987,7 @@ class Runner(threading.Thread):
 
     def collect(self):
         if getattr(self, "launched", False):  # only a run that started can have written progress notes
-            self.beat()  # send the notes the agent wrote just before it stopped
+            self.flush_progress()
             if self.lost:
                 raise ClaimLost("claim ended")
         self.collected = True

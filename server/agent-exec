@@ -15,7 +15,7 @@ Usage (all paths are passed by the runner; sudo removes the caller's environment
   agent-exec --work DIR --handoff DIR stop TASK [--grace 20]
   agent-exec --work DIR --handoff DIR stop-all
   agent-exec --work DIR --handoff DIR collect TASK WORKNAME
-  agent-exec --work DIR --handoff DIR progress TASK WORKNAME [--after N]   (JSON: the task's task-update progress notes after N)
+  agent-exec --work DIR --handoff DIR progress TASK WORKNAME [--after-id ID]   (JSON: the task's task-update notes after note ID)
   agent-exec --work DIR --handoff DIR cleanup TASK
   agent-exec --work DIR --handoff DIR exists WORKNAME
   agent-exec --work DIR --handoff DIR exec WORKNAME [--agent-env FILE] -- COMMAND ARGS...
@@ -367,48 +367,57 @@ def read_tail(path, limit):
         os.close(fd)
 
 
-PROGRESS_FILE = ".task-context/progress.jsonl"   # written by task-update inside the task folder
-PROGRESS_MAX_BYTES = 256 * 1024
-PROGRESS_BATCH = 10
+PROGRESS_MAX_BYTES = 1024 * 1024   # task-update notes are at most ~400 bytes each; the backend keeps 500 per task
+PROGRESS_BATCH = 10                # the backend takes at most 10 notes per heartbeat
+NOTE_ID_RE = re.compile(r"^[0-9a-f]{16}$")
 
 
-def cmd_progress(p, task, name, after):
-    """Print the task's progress notes after line number `after` (at most 10) as JSON, for the runner's heartbeat:
-    {"lines": [{"n": 3, "text": "...", "percent": 60}], "next": 4}. Bad lines are skipped, never fatal."""
-    check_name(task, "task id")
-    path = os.path.join(p.wd(name), PROGRESS_FILE)
-    out, n, nxt = [], 0, after
+def progress_file(task):
+    """The task's own spool, written by task-update inside the task folder. Named by task id, so a follow-up that reuses
+    its parent's folder never reads the parent's notes."""
+    return os.path.join(".task-context", f"progress-{check_name(task, 'task id')}.jsonl")
+
+
+def cmd_progress(p, task, name, after_id):
+    """Print the task's progress notes after the note `after_id` (at most 10) as JSON, for the runner's heartbeat:
+    {"lines": [{"id": "...", "text": "...", "percent": 60}], "last": "<id of the last line read>", "more": false}.
+    No after_id, or one that is not in the file (a fresh folder after a move), starts at the top; the backend drops notes
+    it already has. Lines without a note id and unreadable lines are skipped, never fatal."""
+    path = os.path.join(p.wd(name), progress_file(task))
+    empty = {"lines": [], "last": after_id, "more": False}
     try:
         fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
     except OSError:
-        print(json.dumps({"lines": [], "next": after}))
+        print(json.dumps(empty))
         return
     try:
         st = os.fstat(fd)
         data = os.read(fd, PROGRESS_MAX_BYTES) if stat.S_ISREG(st.st_mode) else b""
     finally:
         os.close(fd)
+    notes = []
     for raw in data.split(b"\n"):
-        if not raw.strip():
-            continue
-        n += 1
-        if n <= after:
-            continue
-        if len(out) >= PROGRESS_BATCH:
-            break
-        nxt = n
         try:
-            e = json.loads(raw.decode("utf-8"))
+            e = json.loads(raw.decode("utf-8")) if raw.strip() else None
         except ValueError:
             continue
-        if not isinstance(e, dict) or not isinstance(e.get("text"), str) or not e["text"].strip():
+        if not isinstance(e, dict) or not isinstance(e.get("id"), str) or not NOTE_ID_RE.match(e["id"]):
             continue
-        line = {"n": n, "text": " ".join(e["text"].split())[:280]}
+        notes.append(e)
+    ids = [e["id"] for e in notes]
+    if after_id in ids:
+        notes = notes[ids.index(after_id) + 1:]
+    out, last = [], after_id
+    for e in notes[:PROGRESS_BATCH]:
+        last = e["id"]
+        if not isinstance(e.get("text"), str) or not e["text"].strip():
+            continue
+        line = {"id": e["id"], "text": " ".join(e["text"].split())[:280]}
         pct = e.get("percent")
         if isinstance(pct, int) and not isinstance(pct, bool) and 0 <= pct <= 100:
             line["percent"] = pct
         out.append(line)
-    print(json.dumps({"lines": out, "next": nxt}))
+    print(json.dumps({"lines": out, "last": last, "more": len(notes) > PROGRESS_BATCH}))
 
 
 def cmd_collect(p, task, name):
@@ -1120,8 +1129,8 @@ def main(argv):
     elif cmd == "stop-all":
         cmd_stop_all(p)
     elif cmd == "progress" and len(positional) == 2 and not command:
-        after = opts.get("--after") or "0"
-        cmd_progress(p, positional[0], positional[1], int(after) if after.isdigit() and len(after) < 10 else 0)
+        after = opts.get("--after-id") or ""
+        cmd_progress(p, positional[0], positional[1], after if NOTE_ID_RE.match(after) else None)
     elif cmd == "collect" and len(positional) == 2:
         cmd_collect(p, positional[0], positional[1])
     elif cmd == "cleanup" and len(positional) == 1 and not opts and not command:
