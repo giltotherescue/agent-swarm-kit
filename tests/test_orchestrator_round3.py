@@ -1,4 +1,4 @@
-"""0.8.1 fix round 3 (Astra recheck t20261121054844-8c76f8), kept after fix round 4 replaced pasting with one typed pointer
+"""0.8.1 fix round 3 (second-review recheck), kept after fix round 4 replaced pasting with one typed pointer
 line (agent-control PR 67's delivery design):
 
 1. One pane parser: agent-exec defines it, swarm_orchestrator.py loads that file; paired contract tests below.

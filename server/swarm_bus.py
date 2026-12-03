@@ -99,7 +99,7 @@ class Bus:
         self.poster = poster              # tests inject a fake; None = the backend's post_json
         self.wake = threading.Event()     # set at write time: wakes the delivery loop at once
         self._secret = None
-        self.alert_agent = os.environ.get("SWARM_BUS_ALERT_AGENT") or "chief"
+        self.alert_agent = norm_name(os.environ.get("SWARM_BUS_ALERT_AGENT")) or "chief"
         self.inline_delays = self._delays()
 
     @staticmethod
@@ -178,6 +178,34 @@ class Bus:
             return a
         al = self.s.one("SELECT name FROM agent_aliases WHERE alias = ?", n)
         return self.s.one("SELECT * FROM agents WHERE name = ?", al["name"]) if al else None
+
+    def manager_reason(self, a):
+        """Why a worker token may never hold this agent's token, or None. A human's agent, the alert agent, or an agent any
+        of whose identities (bot_id, name, aliases) is a chief bot: every identity counts, because MCP reads and the review
+        queue match on all of them, not only on the first bot found."""
+        if a.get("kind") == "human":
+            return "a human's agent"
+        names = {a["name"]} | {r["alias"] for r in self.s.q("SELECT alias FROM agent_aliases WHERE name = ?", a["name"])}
+        if self.alert_agent in names:
+            return "the alert agent"
+        for n in [a.get("bot_id")] + sorted(names):
+            b = self.be.bot(n) if n else None
+            if b and b["role"] == "chief":
+                return f"a manager (chief bot {b['id']})"
+        return None
+
+    def revoke_new_managers(self, names):
+        """Bump token_gen of the named agents, so a token handed out before they became manager-level stops working."""
+        t = self.now()
+        for n in names:
+            self.s.run("UPDATE agents SET token_gen = token_gen + 1, updated_at = ? WHERE name = ?", t, n)
+
+    def agents_for_bot(self, bot_id):
+        """Agents tied to a bot id by bot_id, name or alias (the identities manager_reason checks)."""
+        k = str(bot_id or "").lower()
+        return [r["name"] for r in self.s.q(
+            "SELECT name FROM agents WHERE lower(bot_id) = ? OR name = ? OR name IN (SELECT name FROM agent_aliases WHERE alias = ?)"
+            " ORDER BY name", k, k, k)]
 
     def did_you_mean(self, raw):
         q = norm_name(raw)
@@ -940,6 +968,7 @@ class Bus:
         t = self.now()
         desc = str(b["description"] if b.get("description") is not None else (cur or {}).get("description") or "")[:500] or None
         with self.s.tx():
+            was_manager = bool(cur and self.manager_reason(cur))
             self.s.run("INSERT INTO agents(name, kind, wake, bot_id, orchestrator, description, notices, digest_minutes, created_at, updated_at)"
                        " VALUES(?,?,?,?,?,?,?,?,?,?) ON CONFLICT(name) DO UPDATE SET kind = excluded.kind, wake = excluded.wake,"
                        " bot_id = excluded.bot_id, orchestrator = excluded.orchestrator, description = excluded.description,"
@@ -950,7 +979,15 @@ class Bus:
                 for al in aliases:
                     self.s.run("INSERT INTO agent_aliases(alias, name, created_at) VALUES(?,?,?)", al, name, t)
             self.s.run("UPDATE agents SET poll_window_minutes = ? WHERE name = ?", pw, name)
-        return (200 if cur else 201), self.shape_agent(self.s.one("SELECT * FROM agents WHERE name = ?", name))
+            # An existing agent that now counts as a manager (new kind, bot_id or alias) loses every token handed out before,
+            # including one a worker fetched while it was an ordinary pinned agent.
+            revoked = bool(cur and not was_manager and self.manager_reason(self.s.one("SELECT * FROM agents WHERE name = ?", name)))
+            if revoked:
+                self.revoke_new_managers([name])
+        out = self.shape_agent(self.s.one("SELECT * FROM agents WHERE name = ?", name))
+        if revoked:
+            out["tokens_revoked"] = True
+        return (200 if cur else 201), out
 
     # ---------------- human page ----------------
     def page(self):

@@ -2045,6 +2045,13 @@ class Backend:
         t = now()
         with self.s.tx():
             prior = self.s.one("SELECT * FROM bots WHERE id = ?", bot_id)
+            revoked = []
+            same = self.bot(bot_id)  # any spelling: agents and MCP match bot ids without case
+            if role == "chief" and not (same and same["role"] == "chief"):
+                # A new chief: every agent tied to this id becomes a manager, so tokens handed out before (a worker may
+                # hold one for a pinned agent) stop working. The admin fetches fresh ones.
+                revoked = self.bus.agents_for_bot(bot_id)
+                self.bus.revoke_new_managers(revoked)
             if not prior:
                 self.s.run("INSERT INTO bots(id, role, created_at, updated_at) VALUES(?,?,?,?)", bot_id, role or "project", t, t)
                 prior = self.s.one("SELECT * FROM bots WHERE id = ?", bot_id)
@@ -2069,7 +2076,10 @@ class Backend:
                 self.s.run("UPDATE notices SET url = ?, notify_version = ? WHERE target = ? AND state = 'pending'",
                            cur["notify_url"], cur["notify_version"], bot_id)
             self.s.run("UPDATE bots SET updated_at = ? WHERE id = ?", t, bot_id)
-        return {"bot": self.public_bot(self.s.one("SELECT * FROM bots WHERE id = ?", bot_id), who)}
+        out = {"bot": self.public_bot(self.s.one("SELECT * FROM bots WHERE id = ?", bot_id), who)}
+        if revoked:
+            out["tokens_revoked"] = revoked  # agent names whose earlier tokens no longer work
+        return out
 
     def public_bot(self, b, who=None):
         full = who is not None and who["role"] == "admin"
@@ -3798,7 +3808,7 @@ def r_bus_retire(api, who, m, qs, body, h):
     return {"ok": True, "name": n}
 
 
-@route("GET", r"/bus/agents/([^/]+)/token", ("admin", "worker"), "The agent's token. Admin: any. Worker token: no Chief agents; the `worker` query is required and the agent's orchestrator must be pinned to that worker name (the name is self-declared: the kit has one shared worker token)")
+@route("GET", r"/bus/agents/([^/]+)/token", ("admin", "worker"), "The agent's token. Admin: any. Worker token: never a manager (any bot_id, name or alias that is a chief bot), the alert agent or a human's agent; the `worker` query is required and the agent's orchestrator must be pinned to that worker name (the name is self-declared: the kit has one shared worker token)")
 def r_bus_token(api, who, m, qs, body, h):
     a = api.bus.resolve(swarm_bus.norm_name(urllib.parse.unquote(m[0])))
     if not a:
@@ -3807,7 +3817,7 @@ def r_bus_token(api, who, m, qs, body, h):
         raise ApiError(410, f"agent {a['name']} is retired")
     if who["role"] != "admin":
         o = api.orch_row(a["orchestrator"]) if a["orchestrator"] else None
-        if not o or swarm_mcp.Caller(api, {"role": "agent", "bot": None, "agent": a}).manager:
+        if not o or api.bus.manager_reason(a):
             raise ApiError(404, "not found")
         if not qs.get("worker"):
             raise ApiError(400, "the worker query (your worker name) is required")

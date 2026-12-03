@@ -1,4 +1,4 @@
-"""Authorization fixes (must-fix 2): Astra 2, 3, 4, 7, plus the HTTP protections from must-fix 4."""
+"""Authorization fixes (must-fix 2): review 2, 3, 4, 7, plus the HTTP protections from must-fix 4."""
 import os
 import re
 import socket
@@ -22,7 +22,7 @@ class AuthzTest(unittest.TestCase):
     def tearDownClass(cls):
         cls.b.close()
 
-    # ---- Astra 2: duplicate detection never shows another bot's task ----
+    # ---- review 2: duplicate detection never shows another bot's task ----
     def test_dedupe_is_per_owner(self):
         a = self.b.req("POST", "/tasks", {"prompt": "Private plan for site", "title": "alice secret title",
                                           "idempotency_key": "k1"}, tok=self.alice)
@@ -49,7 +49,7 @@ class AuthzTest(unittest.TestCase):
                                           "attachments": [{"name": "a.txt", "content_base64": "aGk="}]}, tok=self.alice)
         self.assertFalse(c["duplicate"])
 
-    # ---- Astra 3: projects and repos are bound per bot ----
+    # ---- review 3: projects and repos are bound per bot ----
     def test_project_and_repo_binding(self):
         self.assertEqual(self.b.call("POST", "/tasks", {"prompt": "x", "project": "shop"}, tok=self.alice)[0], 403)
         self.assertEqual(self.b.call("POST", "/tasks", {"prompt": "x", "repo": "acme/shop"}, tok=self.alice)[0], 403)
@@ -74,7 +74,7 @@ class AuthzTest(unittest.TestCase):
         self.assertEqual((t["push"], t["push_main"], t["open_pr"]), (1, 1, 0))
         self.b.req("PUT", "/projects/site", {"allow_push_main": False})
 
-    # ---- Astra 4: waiting items act only on the filer's own tasks ----
+    # ---- review 4: waiting items act only on the filer's own tasks ----
     def test_waiting_item_cannot_link_or_act_on_another_bots_task(self):
         bob_task = self.b.req("POST", "/tasks", {"prompt": "bob work"}, tok=self.bob)["task"]["id"]
         st, _ = self.b.call("POST", "/waiting", {"project": "site", "kind": "decision", "ask": "Harmless?", "dedupe_key": "trap",
@@ -111,7 +111,7 @@ class AuthzTest(unittest.TestCase):
         self.assertIn("secret-path", self.b.req("GET", "/bots/alice")["bot"]["notify_url"])
         self.b.req("PUT", "/bots/alice", {"notify_url": ""}, tok=self.alice)
 
-    # ---- Astra 7: the permission matrix is enforced and published ----
+    # ---- review 7: the permission matrix is enforced and published ----
     def test_route_matrix(self):
         self.b.req("POST", "/tasks", {"prompt": "matrix task", "allow_duplicate": True, "owner": "alice"})
         claimed = None
@@ -124,7 +124,11 @@ class AuthzTest(unittest.TestCase):
                 break
             self.b.finish(c, "done")
         task_tok = claimed["task_token"]
-        tokens = {"admin": ADMIN, "chief": self.chief, "bot": self.alice, "worker": WORKER, "task": task_tok}
+        # The agent token is one a worker token fetched itself, for an ordinary agent pinned to its orchestrator.
+        self.b.req("POST", "/orchestrators", {"name": "matrix-orch", "worker_id": "w1", "project": "site", "brief": "x"})
+        self.b.req("PUT", "/bus/agents/matrix-agent", {"kind": "orchestrator", "wake": "tmux", "orchestrator": "matrix-orch"}, expect=201)
+        agent_tok = self.b.req("GET", "/bus/agents/matrix-agent/token?worker=w1", tok=WORKER)["token"]
+        tokens = {"admin": ADMIN, "chief": self.chief, "bot": self.alice, "worker": WORKER, "task": task_tok, "agent": agent_tok}
         for r in sb.ROUTES:
             path = r["pattern"].replace("([^/]+)", "zz-none").replace("(artifacts|attachments)", "artifacts") \
                 .replace("(report|artifact|bundle)", "report").replace("(start|stop|restart|delete)", "start").replace("\\", "")
@@ -143,6 +147,101 @@ class AuthzTest(unittest.TestCase):
     def test_docs_publish_the_same_matrix(self):
         with open(DOCS) as fh:
             self.assertIn(sb.permission_table(), fh.read(), "docs/backend.md is out of date: python3 server/swarm_backend.py --permissions")
+
+
+class WorkerIsNotManagerTest(unittest.TestCase):
+    """A worker token, and every token a worker can obtain (task tokens, pinned agent tokens), never does manager actions."""
+
+    # Every route the shared worker token may call. Adding one is a deliberate change: update this list in the same PR.
+    WORKER_ROUTES = {("POST", "/worker/claim"), ("GET", "/worker/task-states"), ("GET", "/worker/wake"), ("POST", "/alerts"),
+                     ("POST", "/worker/orchestrators/([^/]+)/heartbeat"), ("GET", "/bus/agents/([^/]+)/token")}
+
+    def setUp(self):
+        self.b = Backend()
+        self.addCleanup(self.b.close)
+        self.chief = self.b.bot("chief-bot", role="chief", url="http://127.0.0.1:9/hook")
+        self.b.bot("acme-bot", projects=["acme"], url="http://127.0.0.1:9/hook")
+        self.b.claim()  # worker w1 checks in, so an orchestrator may be pinned to it
+        self.b.req("POST", "/orchestrators", {"name": "steward", "worker_id": "w1", "project": "acme", "brief": "Triage work"})
+
+    def pinned(self, name, **extra):
+        body = dict({"kind": "orchestrator", "wake": "tmux", "orchestrator": "steward"}, **extra)
+        st, out = self.b.call("PUT", f"/bus/agents/{name}", body)
+        self.assertIn(st, (200, 201), out)
+
+    def fetch(self, name):
+        return self.b.call("GET", f"/bus/agents/{name}/token?worker=w1", tok=WORKER)
+
+    def test_worker_routes_are_only_the_worker_surface(self):
+        got = {(r["method"], r["pattern"]) for r in sb.ROUTES if r["roles"] and "worker" in r["roles"]}
+        self.assertEqual(got, self.WORKER_ROUTES)
+        for r in sb.ROUTES:
+            if r["roles"] and set(r["roles"]) <= {"admin", "chief"}:
+                self.assertNotIn("worker", r["roles"], r["pattern"])
+
+    def test_worker_gets_no_manager_agent_token(self):
+        # by name (a bot of that name is chief) and by alias
+        self.pinned("chief-bot")
+        self.b.bot("chief-bot-alias", role="chief")
+        self.pinned("helper", aliases=["chief-bot-alias"])
+        # the alert agent (SWARM_BUS_ALERT_AGENT, default chief) and a human's agent
+        self.pinned("chief")
+        self.pinned("owner-human", kind="human")
+        for name in ("chief-bot", "helper", "chief", "owner-human"):
+            self.assertEqual(self.fetch(name)[0], 404, name)
+            self.assertIn("token", self.b.req("GET", f"/bus/agents/{name}/token"))  # the admin still can
+        self.pinned("plain")
+        self.assertTrue(self.fetch("plain")[1]["token"].startswith("ab_plain."))
+
+    def test_promotion_revokes_a_token_a_worker_already_holds(self):
+        self.pinned("helper")
+        tok = self.fetch("helper")[1]["token"]
+        self.assertEqual(self.b.call("GET", "/bus/inbox", tok=tok)[0], 200)
+        self.b.req("PUT", "/bots/helper", {"role": "chief"})  # helper becomes a chief bot: the agent is now a manager
+        self.assertEqual(self.b.call("GET", "/bus/inbox", tok=tok)[0], 401)
+        self.assertEqual(self.b.call("POST", "/mcp", {"jsonrpc": "2.0", "id": 1, "method": "ping"}, tok=tok)[0], 401)
+        self.assertEqual(self.fetch("helper")[0], 404)
+
+    def test_new_chief_bot_and_human_kind_revoke_too(self):
+        # a bot registered as chief after its agent (by name), in another spelling, and an agent turned into a human's agent
+        self.pinned("later-boss")
+        tok = self.fetch("later-boss")[1]["token"]
+        out = self.b.req("PUT", "/bots/Later-Boss", {"role": "chief"})
+        self.assertEqual(out["tokens_revoked"], ["later-boss"])
+        self.assertEqual(self.b.call("GET", "/bus/inbox", tok=tok)[0], 401)
+        self.assertNotIn("tokens_revoked", self.b.req("PUT", "/bots/later-boss", {"role": "chief"}))  # already chief
+        self.pinned("person")
+        tok = self.fetch("person")[1]["token"]
+        self.assertTrue(self.b.req("PUT", "/bus/agents/person", {"kind": "human"})["tokens_revoked"])
+        self.assertEqual(self.b.call("GET", "/bus/inbox", tok=tok)[0], 401)
+        self.assertEqual(self.fetch("person")[0], 404)
+
+    def test_new_chief_alias_revokes_a_token_a_worker_already_holds(self):
+        self.pinned("helper")
+        tok = self.fetch("helper")[1]["token"]
+        self.b.bot("boss", role="chief")
+        self.pinned("helper", aliases=["boss"])
+        self.assertEqual(self.b.call("GET", "/bus/inbox", tok=tok)[0], 401)
+        self.assertEqual(self.fetch("helper")[0], 404)
+        # an unrelated change to an ordinary agent keeps its token
+        self.pinned("plain")
+        keep = self.fetch("plain")[1]["token"]
+        self.pinned("plain", description="still ordinary")
+        self.assertEqual(self.b.call("GET", "/bus/inbox", tok=keep)[0], 200)
+
+    def test_worker_obtained_tokens_do_not_read_like_a_manager(self):
+        self.b.req("POST", "/tasks", {"prompt": "chief only work", "owner": "chief-bot", "project": "acme"})
+        self.pinned("plain")
+        tok = self.fetch("plain")[1]["token"]
+        st, out = self.b.call("POST", "/mcp", {"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                               "params": {"name": "list_tasks", "arguments": {}}}, tok=tok)
+        self.assertEqual(st, 200, out)
+        self.assertEqual(out["result"]["structuredContent"]["tasks"], [], out)
+        for method, path in (("GET", "/tasks"), ("GET", "/status"), ("PUT", "/safety/stop"), ("POST", "/review/items/1/decision"),
+                             ("PUT", "/projects/acme"), ("POST", "/autonomy/acme/goal/confirm"), ("GET", "/bots")):
+            for t in (WORKER, tok):
+                st, out = self.b.call(method, path, {}, tok=t)
+                self.assertEqual((st, out.get("error")), (403, "this token cannot do that"), (method, path))
 
 
 class HttpHardeningTest(unittest.TestCase):

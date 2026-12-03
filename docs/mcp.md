@@ -24,8 +24,10 @@ only on that project's repos. An agent whose bot is the Chief of Staff (`role: c
 and may file in any project. An agent with no bot can read its own tasks and cards but cannot file or answer.
 
 Do not pin a Chief agent to a worker. The shared worker token cannot retrieve a Chief agent's bus token, even when the
-Chief role comes from its name or alias. Use an admin-provisioned token on a trusted client. On upgrade, unpin any Chief
-agents and rotate tokens previously issued to workers; the retrieval restriction does not revoke existing tokens.
+Chief role comes from its name or alias, and it cannot retrieve the alert agent's or a human's agent's token either. Use an
+admin-provisioned token on a trusted client. Making a bot `chief` (or adding a Chief alias to an agent) revokes the tokens of
+the agents tied to it, so a token a worker fetched earlier stops working. On upgrade, unpin any Chief agents and rotate tokens
+previously issued to workers: tokens handed out before this change are only revoked by such a later change or a rotation.
 
 ## Tools
 

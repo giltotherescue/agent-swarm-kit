@@ -41,7 +41,7 @@ An agent token is `ab_<name>.<generation>.<hmac>`, derived from a secret in its 
 
 An agent token can send as itself, read and ack its own messages, list agents, read its own threads, and read `GET /tasks/ID` and `/tasks/ID/report` for tasks its bot owns. Nothing else. The admin token may act as anyone (`from`, `agent=`).
 
-**Worker tokens are trusted fleet-wide.** The kit has one shared worker token and no per-worker credential, so the worker name is only self-declared. `GET /bus/agents/NAME/token` therefore requires `?worker=NAME`, and the agent's orchestrator must be pinned to that worker; that stops a stray request, not a malicious runner. The route refuses any agent that MCP resolves to a Chief bot. Treat every runner as trusted for all other pinned orchestrator bus identities. See [MCP](mcp.md#who-the-client-acts-as) for Chief token setup and rotation.
+**Worker tokens are trusted fleet-wide.** The kit has one shared worker token and no per-worker credential, so the worker name is only self-declared. `GET /bus/agents/NAME/token` therefore requires `?worker=NAME`, and the agent's orchestrator must be pinned to that worker; that stops a stray request, not a malicious runner. The route refuses any manager-level agent: one whose `bot_id`, name or any alias is a Chief bot, the alert agent (`SWARM_BUS_ALERT_AGENT`) and a human's agent (kind `human`). Making a bot `chief`, or giving an agent a kind or alias that makes it manager-level, bumps that agent's `token_gen`, so a token a worker fetched earlier stops working. Treat every runner as trusted for all other pinned orchestrator bus identities. See [MCP](mcp.md#who-the-client-acts-as) for Chief token setup and rotation.
 
 ## Routes
 
