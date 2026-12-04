@@ -9,6 +9,9 @@ See docs/updating-the-kit.md for how to update.
 - Upgrade the backend first (schema version 10). Moving a legacy protected agent off worker delivery now quarantines
   its old queue copies while preserving the original bus messages. Worker heartbeats use the same per-message checks
   for delivery and receipts, so old copies cannot leak or be marked delivered by a worker.
+- Retired agents no longer block legacy orchestrator messages. The backend mirrors those messages only to an eligible
+  tmux agent and returns a conflict if the worker cannot deliver the message safely. The tmux repair sweep skips retired
+  and protected recipients before applying its batch limit and counts only copies it actually inserts.
 
 ### Diagram accuracy fixes (PR 64 review follow-ups)
 

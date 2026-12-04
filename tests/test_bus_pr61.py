@@ -7,6 +7,7 @@ import unittest
 
 import test_bus
 import test_bus_notices as tn
+from swarm_bus import SYSTEM
 
 
 @contextlib.contextmanager
@@ -113,12 +114,29 @@ class TmuxDispatch(test_bus.BusCase):
         self.send_failing()
         self.flush(10)
         self.assertEqual(self.om(), [], "inside the 30 s grace")
-        self.flush(180)
+        with fault(self.api.s, r"^INSERT INTO orchestrator_messages", "injected tmux failure"), quiet():
+            self.assertNotIn("tmux_repaired", self.flush(120))
+        self.assertEqual(self.flush(180)["tmux_repaired"], 1)
         om = self.om()
         self.assertEqual(len(om), 1)
         self.assertEqual(om[0]["bus_message_id"], self.rows("SELECT id FROM bus_messages")[0]["id"])
         self.flush(240)
         self.assertEqual(len(self.om()), 1)
+
+    def test_flush_skips_retired_and_alert_alias_rows_before_the_repair_limit(self):
+        for name in ("retired-agent", "alert-route"):
+            aliases = ["alerts"] if name == "alert-route" else []
+            self.b.req("PUT", f"/bus/agents/{name}", {"kind": "orchestrator", "wake": "tmux",
+                                                     "orchestrator": "polisher", "aliases": aliases}, expect=201)
+            self.fill(name, n=50, held=0, sender=SYSTEM)
+        self.b.req("DELETE", "/bus/agents/retired-agent")
+        self.bus.alert_agent = "alerts"
+        _, out = self.send_failing()
+
+        with quiet():
+            self.assertEqual(self.flush(180)["tmux_repaired"], 1)
+            self.assertNotIn("tmux_repaired", self.flush(240))
+        self.assertEqual([row["bus_message_id"] for row in self.om()], [out["id"]])
 
     def test_enqueue_is_idempotent_per_bus_message_id(self):
         self.bus.send({"from": "chief", "to": "polisher", "body": "once"})

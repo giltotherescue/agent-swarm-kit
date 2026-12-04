@@ -3080,16 +3080,22 @@ class Backend:
             r = self.get_orch(who, name)
             if r["desired"] != "running":
                 raise ApiError(409, f"orchestrator {name} is stopped")
+            recipients, allow_unlinked = self.bus.worker_queue_routes(name)
+            if not recipients and not allow_unlinked:
+                raise ApiError(409, "no eligible tmux recipient: move the manager-level agent off worker delivery first")
             if self.s.one("SELECT 1 FROM orchestrator_messages WHERE name = ? AND delivered_at IS NULL AND bus_message_id IS NULL"
                           " AND quarantined_at IS NULL", name):
                 raise ApiError(409, "one message at a time: the last message has not been delivered yet")
             cur = self.s.run("INSERT INTO orchestrator_messages(name, at, sender, text) VALUES(?,?,?,?)", name, now(), sender, text)
             self.orch_event(name, "message", sender, f"message queued ({len(text)} characters)")
             bus_id = None
-            try:
-                bus_id = self.bus.mirror_orchestrator_message(name, sender, text, cur.lastrowid)
-            except Exception as e:  # the bus must never break the old path
-                print("bus mirror failed:", repr(e), file=sys.stderr, flush=True)
+            if recipients:
+                try:
+                    bus_id = self.bus.mirror_orchestrator_message(recipients[0], sender, text, cur.lastrowid)
+                except Exception as e:
+                    if not allow_unlinked:
+                        raise
+                    print("bus mirror failed:", repr(e), file=sys.stderr, flush=True)
         return {"id": cur.lastrowid, "queued": True, **({"bus_id": bus_id} if bus_id else {})}
 
     def orch_release(self, who, name, mid, b):
