@@ -277,7 +277,7 @@ MIGRATE_COLUMNS = {
     # 0.8.0 Agent Bus: links a message typed into an orchestrator pane to its bus row; then the wake policy (agent-control 0027).
     "orchestrator_messages": [("bus_message_id", "INTEGER"),
                               # 0.8.1: an admin released a delivery-unknown hold for one more typing (counter, see release)
-                              ("release_count", "INTEGER NOT NULL DEFAULT 0"), ("quarantined_at", "INTEGER")],
+                              ("release_count", "INTEGER NOT NULL DEFAULT 0"), ("quarantined_at", "INTEGER"), ("receipt_key", "TEXT")],
     "agents": [("digest_minutes", "INTEGER NOT NULL DEFAULT 60"), ("last_digest_at", "INTEGER"), ("unreachable_since", "INTEGER"),
                ("alerted_at", "INTEGER"), ("escalated_at", "INTEGER"),
                # Review queue port: a poll agent's declared check-in window (minutes); reachability allows that long.
@@ -311,6 +311,7 @@ CREATE INDEX IF NOT EXISTS activity_cursor ON activity_log(project, id);
 CREATE INDEX IF NOT EXISTS activity_dedupe ON activity_log(project, bot, dedupe_key) WHERE dedupe_key IS NOT NULL;
 CREATE INDEX IF NOT EXISTS orch_events_name ON orchestrator_events(name, id);
 CREATE INDEX IF NOT EXISTS orch_messages_name ON orchestrator_messages(name, delivered_at, id);
+CREATE INDEX IF NOT EXISTS orch_messages_bus ON orchestrator_messages(bus_message_id) WHERE bus_message_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_bus_messages_recipient ON bus_messages(recipient, id);
 CREATE INDEX IF NOT EXISTS idx_bus_messages_thread ON bus_messages(thread, id);
 CREATE INDEX IF NOT EXISTS idx_bus_messages_state ON bus_messages(state, next_attempt_at);
@@ -328,8 +329,8 @@ CREATE INDEX IF NOT EXISTS autonomy_rules_project ON autonomy_rules(project, sco
 
 # Bumped when the schema changes. 3 = project log (0.3.0). 4 = typed log records, rules, chains (0.3.0).
 # 7 = orchestrators (0.7.0). 8 = agent bus and wake policy (0.8.0). 9 = needs, siblings, safety, earned autonomy (0.9.0).
-# 10 = quarantine for retired orchestrator message copies; agents.protected_at (the sticky manager-level mark).
-SCHEMA_VERSION = 10
+# 10 = quarantine and sticky manager-level mark. 11 = proof of handoff for late worker receipts.
+SCHEMA_VERSION = 11
 ACTIVITY_KINDS = ("activity", "shipped", "blocked", "decision")
 # Reserved owner for scripts/smoke-test.sh. Finish notices for it are dropped unless a bot with this id is registered.
 HEALTHCHECK_OWNER = "healthcheck"
@@ -3095,6 +3096,22 @@ class Backend:
                         " WHERE name = ? AND delivered_at IS NULL AND quarantined_at IS NOT NULL ORDER BY id", name)
         return {"name": name, "messages": rows}
 
+    def orch_quarantine(self, who, name, before):
+        """Preserve undelivered unlinked legacy messages whose recipient can no longer be established."""
+        self.need(who, "admin")
+        if not ORCH_NAME_RE.fullmatch(name or ""):
+            raise ApiError(404, "no such orchestrator")
+        t = now()
+        if type(before) is not int or not 0 < before <= t:
+            raise ApiError(400, "before must be a positive Unix timestamp in seconds, no later than now")
+        with self.s.tx():
+            count = self.s.run("UPDATE orchestrator_messages SET quarantined_at = ? WHERE name = ? AND at < ?"
+                               " AND delivered_at IS NULL AND quarantined_at IS NULL AND bus_message_id IS NULL",
+                               t, name, before).rowcount
+            if count:
+                self.orch_event(name, "messages-quarantined", "admin", f"{count} legacy message(s) quarantined by an admin")
+        return {"name": name, "quarantined": count}
+
     def orch_discard(self, who, name, mid):
         """Admin only: drop one quarantined message after reading it. Its bus original (if any) is not touched."""
         self.need(who, "admin")
@@ -3169,7 +3186,7 @@ class Backend:
             if m["quarantined_at"] is not None:
                 raise ApiError(409, f"message {mid} has been quarantined from worker delivery")
             if resend:
-                self.s.run("UPDATE orchestrator_messages SET release_count = release_count + 1 WHERE id = ?", mid)
+                self.s.run("UPDATE orchestrator_messages SET release_count = release_count + 1, receipt_key = NULL WHERE id = ?", mid)
                 self.orch_event(name, "message-released", "admin", f"message {mid} released: it is typed once more")
             else:
                 self.s.run("UPDATE orchestrator_messages SET delivered_at = ? WHERE id = ?", now(), mid)
@@ -3237,7 +3254,8 @@ class Backend:
                                                       f"Last exit: {fresh['last_exit'] or 'unknown'}. Restart it with: "
                                                       f"swarmctl orchestrator restart {name}")
             ack = b.get("delivered_message_id")
-            if not r["deleted_at"] and isinstance(ack, int) and not isinstance(ack, bool) and self.bus.worker_queue_message(name, ack):
+            valid_ack_id = not r["deleted_at"] and type(ack) is int and 0 < ack <= 2**63 - 1
+            if valid_ack_id and self.bus.worker_queue_message(name, ack):
                 try:
                     self.bus.on_orchestrator_delivered(ack)
                 except Exception as e:
@@ -3250,9 +3268,13 @@ class Backend:
                         # In the same first-delivery branch, so a replayed receipt never records it twice.
                         self.orch_event(name, "message-delivered-busy", worker,
                                         f"message {ack} typed while the session was busy, after {waited}s (queued by Claude Code)")
+            elif valid_ack_id and self.bus.accept_late_worker_receipt(name, ack, b.get("delivered_receipt_key")):
+                self.orch_event(name, "message-delivered", worker, f"message {ack} typed before its route changed")
             msg = None
             if not r["deleted_at"] and r["desired"] == "running":
                 msg = self.bus.worker_queue_message(name)
+                if msg and b.get("worker_receipt_keys") is True:
+                    self.bus.offer_worker_receipt(msg)
         return {"desired": "stopped" if r["deleted_at"] else r["desired"], "deleted": bool(r["deleted_at"]),
                 "generation": r["generation"], "restart_generation": r["restart_generation"], "message": msg,
                 "config": {k: r[k] for k in ("project", "repo", "provider", "model", "brief", "relay_agent_name", "session_id")}
@@ -3793,10 +3815,15 @@ def r_orch_release(api, who, m, qs, body, h):
     return api.orch_release(who, m[0], int(m[1]), body)
 
 
-@route("GET", r"/orchestrators/([^/]+)/quarantined", ("admin",), "Messages taken off worker delivery when a protected agent "
-       "moved, retired or was demoted (unlinked ones exist nowhere else). Also after the orchestrator is deleted")
+@route("GET", r"/orchestrators/([^/]+)/quarantined", ("admin",), "Messages taken off worker delivery (unlinked ones exist nowhere else). "
+       "Also after the orchestrator is deleted")
 def r_orch_quarantined(api, who, m, qs, body, h):
     return api.orch_quarantined(who, m[0])
+
+
+@route("POST", r"/orchestrators/([^/]+)/quarantine", ("admin",), "Preserve pending unlinked messages before a Unix timestamp, off worker delivery")
+def r_orch_quarantine(api, who, m, qs, body, h):
+    return api.orch_quarantine(who, m[0], body.get("before"))
 
 
 @route("POST", r"/orchestrators/([^/]+)/quarantined/([^/]+)/discard", ("admin",), "Drop one quarantined message after reading it")

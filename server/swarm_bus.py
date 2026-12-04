@@ -29,6 +29,7 @@ TMUX_TOTAL_MAX = 4000
 META_MAX = 8 * 1024
 MAX_QUEUED = 100
 LEASE = 60
+TMUX_RECEIPT_GRACE = 90
 SEEN_REFRESH = 60
 URGENT_ALERT = 5 * 60
 EXPIRE = 2 * 3600
@@ -199,7 +200,8 @@ class Bus:
         if a.get("protected_at"):
             # Sticky: demotion does not wipe history. A worker that could fetch this token, or a tmux route that rebuilt
             # copies of still-queued mail, would expose messages sent while it was a manager. Worker delivery needs a new name.
-            return "a former manager-level agent (its history stays off worker delivery: register a new agent name for that)"
+            return ("a former manager-level agent (including former alert agents: its history stays off worker delivery; "
+                    "register a new agent name for worker delivery)")
         return None
 
     def current_manager(self, a):
@@ -266,9 +268,10 @@ class Bus:
         """On a route change, keep old copies out of the worker queue without changing the original bus messages. Unlinked
         rows have no bus original: they stay readable by an admin (GET /orchestrators/NAME/quarantined) and survive an
         orchestrator delete. Returns how many rows were quarantined; the orchestrator's events record the count."""
-        n = self.s.run("UPDATE orchestrator_messages SET quarantined_at = ? WHERE delivered_at IS NULL AND quarantined_at IS NULL"
+        n = self.s.run("UPDATE orchestrator_messages SET quarantined_at = ?, receipt_key = CASE WHEN ? THEN NULL ELSE receipt_key END"
+                   " WHERE delivered_at IS NULL AND quarantined_at IS NULL"
                    " AND (bus_message_id IN (SELECT id FROM bus_messages WHERE recipient = ?)"
-                   " OR (bus_message_id IS NULL AND name = ? AND ?))", t, agent["name"], agent["orchestrator"], protected).rowcount
+                   " OR (bus_message_id IS NULL AND name = ? AND ?))", t, protected, agent["name"], agent["orchestrator"], protected).rowcount
         if n and agent["orchestrator"]:
             self.be.orch_event(agent["orchestrator"], "messages-quarantined", "admin",
                                f"{n} pending message(s) taken off worker delivery after an agent route change; "
@@ -609,9 +612,12 @@ class Bus:
                 print(f"bus: no tmux copy of message {m['id']} for manager-level agent {live['name']}; it waits in its inbox",
                       file=sys.stderr, flush=True)
                 return False
-            copy = self.s.run("INSERT INTO orchestrator_messages(name, at, sender, text, bus_message_id) SELECT ?,?,?,?,? WHERE NOT EXISTS"
-                              " (SELECT 1 FROM orchestrator_messages WHERE bus_message_id = ? AND quarantined_at IS NULL)",
-                              live["orchestrator"], self.now(), str(m["sender"])[:80], f"{head}\n\n{m['body']}", m["id"], m["id"])
+            t = self.now()
+            copy = self.s.run("INSERT INTO orchestrator_messages(name, at, sender, text, bus_message_id)"
+                              " SELECT ?,?,?,?,id FROM bus_messages WHERE id = ? AND state = 'queued' AND NOT EXISTS"
+                              " (SELECT 1 FROM orchestrator_messages WHERE bus_message_id = bus_messages.id AND"
+                              " (quarantined_at IS NULL OR (receipt_key IS NOT NULL AND quarantined_at > ?)))",
+                              live["orchestrator"], t, str(m["sender"])[:80], f"{head}\n\n{m['body']}", m["id"], t - TMUX_RECEIPT_GRACE)
             return copy.rowcount == 1
 
     def repair_tmux(self, m, a):
@@ -629,6 +635,32 @@ class Bus:
             self.repair_tmux(dup, self.s.one("SELECT * FROM agents WHERE name = ?", dup["recipient"]))
         except Exception as e:
             self.log("bus tmux repair failed", dup["id"], e)
+
+    def offer_worker_receipt(self, message):
+        """Record proof that an eligible linked copy was handed out, in the selecting heartbeat transaction."""
+        row = self.s.one("SELECT bus_message_id, receipt_key FROM orchestrator_messages WHERE id = ?", message["id"])
+        if row["bus_message_id"] is not None:
+            key = row["receipt_key"] or secrets.token_hex(16)
+            if row["receipt_key"] is None:
+                self.s.run("UPDATE orchestrator_messages SET receipt_key = ? WHERE id = ?", key, message["id"])
+            message["receipt_key"] = key
+
+    def accept_late_worker_receipt(self, orch, mid, key):
+        """Confirm an offered copy without making its quarantined row readable or authorizing a protected recipient."""
+        if not isinstance(key, str) or not re.fullmatch(r"[0-9a-f]{32}", key):
+            return False
+        row = self.s.one("SELECT om.receipt_key, m.recipient FROM orchestrator_messages om"
+                         " JOIN bus_messages m ON m.id = om.bus_message_id WHERE om.id = ? AND om.name = ?"
+                         " AND om.delivered_at IS NULL AND om.quarantined_at > ? AND m.state = 'queued'",
+                         mid, orch, self.now() - TMUX_RECEIPT_GRACE)
+        if not row or not hmac.compare_digest(row["receipt_key"] or "", key):
+            return False
+        agent = self.s.one("SELECT * FROM agents WHERE name = ? AND wake = 'tmux' AND retired_at IS NULL", row["recipient"])
+        if not agent or self.manager_reason(agent) or not self.be.orch_row(agent["orchestrator"]):
+            return False
+        self.on_orchestrator_delivered(mid)
+        self.s.run("UPDATE orchestrator_messages SET receipt_key = NULL WHERE id = ?", mid)
+        return True
 
     def on_orchestrator_delivered(self, om_id):
         """The supervisor typed an orchestrator message into the pane: mark its bus row delivered."""
@@ -934,9 +966,10 @@ class Bus:
                           " (lower(b.id) = a.name OR lower(b.id) = lower(a.bot_id) OR lower(b.id) IN"
                           " (SELECT alias FROM agent_aliases WHERE name = a.name)))"
                           " WHERE m.state = 'queued' AND m.noop = 0 AND m.created_at <= ? AND NOT EXISTS"
-                          " (SELECT 1 FROM orchestrator_messages o WHERE o.bus_message_id = m.id AND o.quarantined_at IS NULL)"
+                          " (SELECT 1 FROM orchestrator_messages o WHERE o.bus_message_id = m.id AND"
+                          " (o.quarantined_at IS NULL OR (o.receipt_key IS NOT NULL AND o.quarantined_at > ?)))"
                           " ORDER BY m.id LIMIT 50",
-                          self.alert_agent, self.alert_agent, n - 30):
+                          self.alert_agent, self.alert_agent, n - 30, n - TMUX_RECEIPT_GRACE):
             if self.repair_tmux(m, self.s.one("SELECT * FROM agents WHERE name = ?", m["recipient"])):
                 stats["tmux_repaired"] = stats.get("tmux_repaired", 0) + 1
         # Episode discovery: queued mail from a non-system sender and no open episode (the write at send time failed). Webhook agents are

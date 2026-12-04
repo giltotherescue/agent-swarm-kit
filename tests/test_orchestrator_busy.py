@@ -286,6 +286,7 @@ class FakeBackend:
         ack = body.get("delivered_message_id")
         for m in self.msgs:
             if m["id"] == ack and not m["delivered"]:
+                assert body.get("delivered_receipt_key") == m.get("receipt_key")
                 m["delivered"] = True
                 self.events.append(("message-delivered", ack))
                 if isinstance(body.get("delivered_busy_seconds"), int):
@@ -301,7 +302,7 @@ class FakeBackend:
         if self.lose_reply:
             self.lose_reply -= 1
             raise urllib.error.URLError("reply lost")
-        head = next(({k: m[k] for k in ("id", "at", "sender", "text", "release") if k in m} for m in self.msgs
+        head = next(({k: m[k] for k in ("id", "at", "sender", "text", "release", "receipt_key") if k in m} for m in self.msgs
                      if not m["delivered"]), None)
         return {"desired": "running", "deleted": False, "generation": 1, "restart_generation": self.restart_generation,
                 "message": head, "config": {}}
@@ -590,6 +591,18 @@ class BusyDeliveryTest(LoopCase):
         self.run_loop(85)
         self.be.fail = 3
         self.run_loop(80)
+        self.assertEqual((len(self.typed), self.enters, self.be.delivered()), (1, 1, [1]))
+
+    def test_receipt_key_survives_a_restart_after_submission(self):
+        self.idle_at(cap("idle"))
+        self.be.add("bus #%d hello")
+        self.be.msgs[0]["receipt_key"] = "a" * 32
+        self.sup.beat()
+        self.be.fail = 100
+        self.run_loop(25)
+        self.assertEqual((len(self.typed), self.enters, self.be.delivered()), (1, 1, []))
+        self.be.fail = 0
+        self.restart_supervisor()
         self.assertEqual((len(self.typed), self.enters, self.be.delivered()), (1, 1, [1]))
 
     def test_pane_changes_during_the_message_poll(self):

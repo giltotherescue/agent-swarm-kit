@@ -4,11 +4,14 @@ Kit differences: whole-second timestamps, no cron (`api.bus.flush(now=...)` is t
 `api.bus.poster`. Only fake values are used: 127.0.0.1, example.com and a made-up token string.
 """
 import json
+import os
 import re
+import subprocess
+import sys
 import time
 import unittest
 
-from helpers import ADMIN, WORKER, Backend, sb
+from helpers import ADMIN, SERVER, WORKER, Backend, sb
 
 FAKE_SECRET = "sk-ant-" + "x" * 30   # matches the sk- pattern in config/secret-patterns.txt; not a real key
 HOOK = "http://127.0.0.1:9/shopbot"
@@ -737,6 +740,67 @@ class TmuxTest(BusCase):
         self._worker_token("polisher", expect=404)
         self.assertIsNone(beat(self.b, "polisher")["message"])
 
+    def test_former_alert_agent_still_needs_a_new_worker_name(self):
+        self.bus.alert_agent = "polisher"
+        self.bus.mark_existing_managers()
+        self.bus.alert_agent = "chief"
+        self._worker_token("polisher", expect=404)
+        error = self.b.req("PUT", "/bus/agents/polisher", {"wake": "tmux", "orchestrator": "polisher"}, expect=409)
+        self.assertIn("former alert agents", error["error"])
+        self.assertIn("register a new agent name", error["error"])
+
+    def test_late_receipt_stops_repair_only_for_the_copy_offered_on_that_route(self):
+        self.add_orch("helper")
+        message = self.send("chief", 201, to="polisher", body="route change")
+        self.age(message["id"], 60)
+        legacy_reply = beat(self.b, "polisher")["message"]
+        self.assertNotIn("receipt_key", legacy_reply)
+        offered = beat(self.b, "polisher", worker_receipt_keys=True)["message"]
+        self.assertEqual(legacy_reply["id"], offered["id"])
+        self.assertEqual(beat(self.b, "polisher", worker_receipt_keys=True)["message"]["receipt_key"], offered["receipt_key"])
+        self.b.req("PUT", "/bus/agents/polisher", {"orchestrator": "helper"})
+        self.assertNotIn("tmux_repaired", self.flush(1))
+        self.assertFalse(self.bus.tmux_enqueue(self.msg(message["id"]), self.agent("polisher")))
+        self.assertIsNone(beat(self.b, "polisher")["message"])
+        for route, key in (("helper", offered["receipt_key"]), ("polisher", None), ("polisher", "0" * 32)):
+            self.assertIsNone(beat(self.b, route, delivered_message_id=offered["id"], delivered_receipt_key=key)["message"])
+            self.assertEqual(self.msg(message["id"])["state"], "queued")
+        for _ in range(2):
+            beat(self.b, "polisher", delivered_message_id=offered["id"], delivered_receipt_key=offered["receipt_key"])
+        self.assertEqual(self.msg(message["id"])["state"], "delivered")
+        self.assertEqual(len(self.rows("SELECT id FROM bus_attempts WHERE message_id = ?", message["id"])), 1)
+        self.assertNotIn("tmux_repaired", self.flush(180))
+        self.assertIsNone(beat(self.b, "helper")["message"])
+        self.assertEqual(len(self.get("/orchestrators/polisher/quarantined")["messages"]), 1)
+
+    def test_unoffered_and_expired_copies_do_not_stop_repair(self):
+        self.add_orch("helper")
+        first = self.send("chief", 201, to="polisher", body="offered")
+        second = self.send("chief", 201, to="polisher", body="not offered")
+        offered = beat(self.b, "polisher", worker_receipt_keys=True)["message"]
+        unoffered = self.rows("SELECT id FROM orchestrator_messages WHERE bus_message_id = ?", second["id"])[0]["id"]
+        self.b.req("PUT", "/bus/agents/polisher", {"orchestrator": "helper"})
+        beat(self.b, "polisher", delivered_message_id=unoffered, delivered_receipt_key=offered["receipt_key"])
+        self.assertEqual(self.msg(second["id"])["state"], "queued")
+        self.assertTrue(self.bus.tmux_enqueue(self.msg(second["id"]), self.agent("polisher")))
+        self.api.s.run("UPDATE orchestrator_messages SET quarantined_at = ? WHERE id = ?", self.t0 - 90, offered["id"])
+        self.age(first["id"], 60)
+        self.assertEqual(self.flush(1)["tmux_repaired"], 1)
+        beat(self.b, "polisher", delivered_message_id=offered["id"], delivered_receipt_key=offered["receipt_key"])
+        self.assertEqual(self.msg(first["id"])["state"], "queued")
+        copies = self.rows("SELECT name FROM orchestrator_messages WHERE bus_message_id = ? AND quarantined_at IS NULL", first["id"])
+        self.assertEqual(copies, [{"name": "helper"}])
+
+    def test_late_receipt_cannot_mark_a_now_protected_recipient_delivered(self):
+        self.add_orch("helper")
+        message = self.send("chief", 201, to="polisher", body="route change")
+        offered = beat(self.b, "polisher", worker_receipt_keys=True)["message"]
+        self.b.req("PUT", "/bus/agents/polisher", {"orchestrator": "helper"})
+        self.bus.alert_agent = "polisher"
+        beat(self.b, "polisher", delivered_message_id=offered["id"], delivered_receipt_key=offered["receipt_key"])
+        self.assertEqual(self.msg(message["id"])["state"], "queued")
+        self.assertIsNone(beat(self.b, "helper", worker_receipt_keys=True)["message"])
+
     def test_startup_quarantines_legacy_unlinked_messages_on_retired_protected_routes(self):
         store = self.api.s
         store.run("DELETE FROM meta WHERE key = 'bus_retired_route_quarantine_v1'")
@@ -797,6 +861,38 @@ class TmuxTest(BusCase):
         self.b.req("POST", f"/orchestrators/polisher/quarantined/{unlinked}/discard", expect=404)
         self.assertEqual([x["id"] for x in self.b.req("GET", "/orchestrators/polisher/quarantined")["messages"]], [copy])
         self.assertEqual(self.msg(private)["state"], "queued")
+
+    def test_manual_sweep_preserves_legacy_rows_from_an_unrecognizable_retired_route(self):
+        store = self.api.s
+        cutoff = self.t0 - 10
+        store.run("UPDATE agents SET retired_at = ? WHERE name = 'polisher'", cutoff - 1)
+
+        def queue(name, at, text, delivered=None):
+            return store.run("INSERT INTO orchestrator_messages(name, at, sender, text, delivered_at) VALUES(?,?,?,?,?)",
+                             name, at, "admin", text, delivered).lastrowid
+
+        old = queue("polisher", cutoff - 1, "older unlinked message")
+        newer = queue("polisher", cutoff, "at the cutoff")
+        queue("polisher", cutoff - 2, "already typed", delivered=cutoff - 1)
+        queue("helper", cutoff - 2, "another route")
+        self.b.req("PUT", "/bus/agents/replacement", {"kind": "orchestrator", "wake": "tmux", "orchestrator": "polisher"}, expect=201)
+        linked = self.send("chief", 201, to="replacement", body="linked")
+        store.run("UPDATE orchestrator_messages SET at = ? WHERE bus_message_id = ?", cutoff - 2, linked["id"])
+        path = "/orchestrators/polisher/quarantine"
+        for before in (None, True, str(cutoff), 0, self.t0 + 100, 10**40):
+            self.b.req("POST", path, {"before": before}, expect=400)
+        for tok in (self.tok["chief"], WORKER):
+            self.assertIn(self.b.call("POST", path, {"before": cutoff}, tok=tok)[0], (401, 403, 404))
+        result = subprocess.run([sys.executable, os.path.join(SERVER, "swarmctl"), "orchestrator", "quarantine", "polisher",
+                                 "--before", str(cutoff), "--json"], capture_output=True, text=True, timeout=10,
+                                env={**os.environ, "SWARM_URL": self.b.base, "SWARM_TOKEN_FILE": os.path.join(self.b.tmp, "admin")})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), {"name": "polisher", "quarantined": 1})
+        self.assertEqual(self.b.req("POST", path, {"before": cutoff})["quarantined"], 0)
+        self.assertEqual(beat(self.b, "polisher")["message"]["id"], newer)
+        self.assertIn("linked", beat(self.b, "polisher", delivered_message_id=newer)["message"]["text"])
+        rows = self.get("/orchestrators/polisher/quarantined")["messages"]
+        self.assertEqual([(row["id"], row["text"]) for row in rows], [(old, "older unlinked message")])
 
     def test_deleting_an_orchestrator_keeps_rows_a_protected_agent_holds_back(self):
         _, _, unlinked = self._held_rows()

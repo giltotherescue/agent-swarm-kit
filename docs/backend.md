@@ -110,7 +110,8 @@ The table below is generated from the code (`python3 server/swarm_backend.py --p
 | GET | `/orchestrators/ID/logs` | yes | yes | yes | no | no | no | The last lines of its terminal (`lines`, up to 500), secret-scanned. Bot: own only |
 | POST | `/orchestrators/ID/messages` | yes | yes | yes | no | no | no | Queue one message (`text`, up to 4000 characters); typed into the session when the agent is idle. One at a time. Bot: own only |
 | POST | `/orchestrators/ID/messages/ID/release` | yes | no | no | no | no | no | After a delivery-unknown event: mark the message delivered (default), or `resend: true` to have the supervisor type it once more |
-| GET | `/orchestrators/ID/quarantined` | yes | no | no | no | no | no | Messages taken off worker delivery when a protected agent moved, retired or was demoted (unlinked ones exist nowhere else). Also after the orchestrator is deleted |
+| GET | `/orchestrators/ID/quarantined` | yes | no | no | no | no | no | Messages taken off worker delivery (unlinked ones exist nowhere else). Also after the orchestrator is deleted |
+| POST | `/orchestrators/ID/quarantine` | yes | no | no | no | no | no | Preserve pending unlinked messages before a Unix timestamp, off worker delivery |
 | POST | `/orchestrators/ID/quarantined/ID/discard` | yes | no | no | no | no | no | Drop one quarantined message after reading it |
 | POST | `/worker/orchestrators/ID/heartbeat` | no | no | no | yes | no | no | Supervisor on the pinned worker only: report state and the terminal tail, get the desired state, settings and one pending message |
 | GET | `/notices` | yes | yes | no | no | no | no | The last 100 deliveries with state and last error |
