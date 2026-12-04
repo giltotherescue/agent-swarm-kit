@@ -36,6 +36,7 @@ Examples:
   swarmctl orchestrator list | status NAME | logs NAME | start | stop | restart NAME   (see docs/orchestrators.md)
   swarmctl orchestrator message app-steward "Look at the signup page next"
   swarmctl orchestrator release app-steward 12 [--resend]   (after a delivery-unknown event: it arrived, or type it once more)
+  swarmctl orchestrator quarantined app-steward ; swarmctl orchestrator discard app-steward 12   (admin: held-back messages)
   swarmctl bus send chief "Deploy done" --no-reply ; swarmctl bus inbox ; swarmctl bus ack 7   (BUS_AGENT=NAME)
   swarmctl project set website --tier own --cap send=200    safety tier and per-task caps (see docs/safety.md)
   swarmctl safety stop [--project P] --reason "..." ; swarmctl safety resume [--project P] ; swarmctl safety ledger
@@ -278,6 +279,25 @@ def cmd_orchestrator(a):
         print(f"message {a.text}: " + ("released; the supervisor types it once more" if a.resend else
                                        "marked delivered; the supervisor drops its hold and types nothing"))
         return
+    if a.action == "quarantined":
+        r = call("GET", f"{path}/quarantined")
+        if a.json:
+            return show(r)
+        if not r["messages"]:
+            print(f"{a.name}: no quarantined messages")
+        for x in r["messages"]:
+            when = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(x["at"]))
+            link = f" (bus #{x['bus_message_id']}, still in the agent's inbox)" if x["bus_message_id"] else " (no other copy)"
+            body = "\n".join(work_log_printable(line) for line in str(x["text"]).split("\n"))
+            print(f"--- message {x['id']} from {work_log_printable(str(x['sender']))}, {when}{link}")
+            print(body)
+        return
+    if a.action == "discard":
+        if not ((a.text or "").isascii() and (a.text or "").isdigit()):
+            sys.exit("swarmctl: orchestrator discard needs NAME and a quarantined message ID")
+        call("POST", f"{path}/quarantined/{a.text}/discard", {})
+        print(f"message {a.text}: discarded")
+        return
     if a.action == "logs":
         r = call("GET", f"{path}/logs?lines={a.lines}")
         if a.json:
@@ -300,6 +320,8 @@ def cmd_orchestrator(a):
         print(f"  {label:15} {value}")
     if r.get("pending_message"):
         print(f"  {'message':15} one waiting from {r['pending_message']['sender']}")
+    if r.get("quarantined_messages"):
+        print(f"  {'quarantined':15} {r['quarantined_messages']} (admin: swarmctl orchestrator quarantined {a.name})")
     print("  last events:")
     for e in r["events"][:10]:
         print(f"    {time.strftime('%m-%d %H:%M', time.gmtime(e['at']))}  {e['type']:18} {e['text'] or ''}")
@@ -1148,8 +1170,8 @@ def bus_register(a, creds):
 
 
 def bus_retire(a, creds):
-    bus_call(f"/bus/agents/{urllib.parse.quote(a.name, safe='')}", creds, "DELETE")
-    print(f"retired {a.name}")
+    _, r = bus_call(f"/bus/agents/{urllib.parse.quote(a.name, safe='')}", creds, "DELETE")
+    print(f"retired {a.name}" + (f"; {r['quarantined']} worker-queue message(s) quarantined" if r.get("quarantined") else ""))
     return 0
 
 
@@ -1475,7 +1497,8 @@ def main():
     apply.set_defaults(fn=apply_activity)
 
     orc = sub.add_parser("orchestrator", help="long-running orchestrators: one agent session kept up for days on one worker")
-    orc.add_argument("action", choices=["list", "status", "create", "set", "start", "stop", "restart", "delete", "logs", "message", "release"])
+    orc.add_argument("action", choices=["list", "status", "create", "set", "start", "stop", "restart", "delete", "logs", "message", "release",
+                                        "quarantined", "discard"])
     orc.add_argument("name", nargs="?"); orc.add_argument("text", nargs="?", help="message: the text, or - for stdin")
     orc.add_argument("--worker", help="create: the one worker that runs it (its SWARM_WORKER_NAME)")
     orc.add_argument("-p", "--project"); orc.add_argument("-r", "--repo"); orc.add_argument("--owner", help="owner bot id (gets notices)")

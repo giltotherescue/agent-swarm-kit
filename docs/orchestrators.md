@@ -159,6 +159,7 @@ could not get past; see above), and `unreachable` (set by the backend when the h
 | `swarmctl orchestrator status NAME` | Settings, pid, tmux session, session id, uptime, last exit and the last events |
 | `swarmctl orchestrator logs NAME --lines 200` | The last lines of its terminal (up to 500), uploaded with each heartbeat |
 | `swarmctl orchestrator message NAME "text"` | One message, typed into the session when the agent is idle |
+| `swarmctl orchestrator quarantined NAME` / `discard NAME ID` | Admin: messages taken off worker delivery when a protected agent moved, retired or was demoted (kept after a delete); drop one after reading |
 | `swarmctl orchestrator release NAME ID [--resend]` | After a `delivery-unknown` event: the message arrived (marked delivered), or `--resend` to type it once more (0.8.1) |
 | `swarmctl orchestrator stop NAME` | Graceful stop: a wrap-up message, then the session ends when the agent goes quiet, or after 2 minutes |
 | `swarmctl orchestrator start NAME` | Set it to run. Also clears a crash loop and `needs-login` |

@@ -138,6 +138,34 @@ class TmuxDispatch(test_bus.BusCase):
             self.assertNotIn("tmux_repaired", self.flush(240))
         self.assertEqual([row["bus_message_id"] for row in self.om()], [out["id"]])
 
+    def test_half_failed_legacy_mirror_leaves_no_orphan_bus_row(self):
+        """The bus row is stored, linking it fails: roll the mirror back, so the repair sweep cannot type a second copy."""
+        with fault(self.api.s, r"^UPDATE orchestrator_messages SET bus_message_id", "injected link failure"), quiet():
+            out = self.b.req("POST", "/orchestrators/polisher/messages", {"text": "once only"})
+        self.assertNotIn("bus_id", out)
+        self.assertEqual(self.count(), 0)
+        with quiet():
+            self.assertNotIn("tmux_repaired", self.flush(180))
+        self.assertEqual(test_bus.beat(self.b, "polisher")["message"]["id"], out["id"])
+        self.assertEqual(len(self.rows("SELECT * FROM orchestrator_messages")), 1)
+
+    def test_flush_skips_agents_on_a_deleted_orchestrator_before_the_repair_limit(self):
+        self.add_orch("gone")
+        self.b.req("PUT", "/bus/agents/stale", {"kind": "orchestrator", "wake": "tmux", "orchestrator": "gone"}, expect=201)
+        self.fill("stale", n=50, held=0, sender=SYSTEM)
+        self.b.req("POST", "/orchestrators/gone/stop")
+        test_bus.beat(self.b, "gone", state="stopped")
+        self.b.req("POST", "/orchestrators/gone/delete")
+        _, out = self.send_failing()
+        with quiet():
+            self.assertEqual(self.flush(180)["tmux_repaired"], 1)
+        self.assertEqual([row["bus_message_id"] for row in self.om()], [out["id"]])
+        self.assertEqual(self.rows("SELECT * FROM orchestrator_messages WHERE name = 'gone'"), [])
+        # Direct callers (send, the duplicate path) hit the same guard in tmux_enqueue.
+        stale = self.rows("SELECT * FROM bus_messages WHERE recipient = 'stale' ORDER BY id")[0]
+        self.assertFalse(self.bus.tmux_enqueue(stale, self.agent("stale")))
+        self.assertEqual(self.rows("SELECT * FROM orchestrator_messages WHERE name = 'gone'"), [])
+
     def test_enqueue_is_idempotent_per_bus_message_id(self):
         self.bus.send({"from": "chief", "to": "polisher", "body": "once"})
         m = self.rows("SELECT * FROM bus_messages")[0]
