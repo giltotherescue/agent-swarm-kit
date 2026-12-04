@@ -369,7 +369,9 @@ class Supervisor:
         self.stop_reason = None
         self.after_stop = None          # "start" for an admin restart
         self.message = None             # {id, sender, text} waiting to be typed
-        self.delivered = None           # message id typed, not yet acknowledged
+        receipt = self.saved.get("pending_receipt") or {}
+        self.delivered = receipt.get("id")
+        self.delivered_key = receipt.get("key")
         self.tail = ""
         self.screen = ""
         self.tail_changed = time.time()
@@ -422,6 +424,8 @@ class Supervisor:
         data["needs_login"] = self.state == "needs-login"
         data.update(held={str(k): v for k, v in self.held.items()}, sending={str(k): v for k, v in self.sending.items()},
                     submitted_ids=sorted(self.submitted_ids))
+        if self.delivered_key:
+            data["pending_receipt"] = {"id": self.delivered, "key": self.delivered_key}
         tmp = self.state_file + ".tmp"
         with open(tmp, "w") as fh:
             json.dump(data, fh)
@@ -477,12 +481,14 @@ class Supervisor:
     def beat(self, release=False):
         body = {"release": release, "worker": sw.NAME, "supervisor_id": self.id, "state": self.state, "pid": self.pid,
                 "tmux_session": f"orch-{self.name}", "restart_count": self.restart_count, "started_at": self.started_at,
-                "last_exit": self.last_exit, "events": self.events,
+                "last_exit": self.last_exit, "events": self.events, "worker_receipt_keys": True,
                 "log_tail": scrub(self.tail, self.patterns)[-TAIL_MAX:]}
         if self.session_id:
             body["session_id"] = self.session_id
         if self.delivered is not None:
             body["delivered_message_id"] = self.delivered
+            if self.delivered_key:
+                body["delivered_receipt_key"] = self.delivered_key
             if self.delivered_busy is not None:
                 body["delivered_busy_seconds"] = self.delivered_busy
         sent = len(self.events)
@@ -514,7 +520,7 @@ class Supervisor:
         self.blocked = self.blocked_code = None
         self.events = self.events[sent:]
         if self.delivered is not None:
-            self.delivered = self.delivered_busy = None
+            self.delivered = self.delivered_busy = self.delivered_key = None
         self.desired, self.deleted = r.get("desired"), bool(r.get("deleted"))
         self.config = r.get("config") or {}
         if not self.session_id and self.config.get("session_id"):
@@ -955,7 +961,7 @@ class Supervisor:
 
     def submitted(self, mid, busy, now):
         """The pane shows Claude Code took the line: send the receipt (never typed again)."""
-        self.sending.pop(mid, None)
+        self.delivered_key = (self.sending.pop(mid, None) or {}).get("receipt_key")
         self.held.pop(mid, None)
         self.submitted_ids.add(mid)
         self.undefer(mid)
@@ -1004,6 +1010,7 @@ class Supervisor:
         mid = m["id"]
         if mid in self.submitted_ids:
             # Submitted already, only the receipt failed (or was not stored): retry the receipt, never type again.
+            self.delivered_key = m.get("receipt_key")
             self.delivered, self.message = mid, None
             self.beat()
             return
@@ -1050,6 +1057,8 @@ class Supervisor:
                     return self.defer(mid, "not_landed")   # did not verify, our text removed again: next poll
                 return self.hold(mid, "not_landed", release)   # keys may be somewhere, or the release's typing is spent
         self.sending[mid] = {"line": line, "enters": 0, "before": before, "busy": busy, "release": release}
+        if m.get("receipt_key"):
+            self.sending[mid]["receipt_key"] = m["receipt_key"]
         self.held.pop(mid, None)
         self.save()   # durable before Enter
         self.submit(mid, pane)

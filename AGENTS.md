@@ -1,5 +1,7 @@
 # Review lessons
 
+- A quarantined worker copy stays unreadable even when its old supervisor can prove it was handed that copy. Bound late receipts and delay replacement during the same window; never let a late receipt mark protected mail delivered.
+
 - When adding fields to a persisted dedupe key, normalize them before checking for duplicates and keep the old key when the new fields are absent.
 - When tightening a payload used by saved routines, test their real payloads without fixture defaults and document the pre-switch steps for existing installations.
 - Keep an upsert's live-row lookup and insert-only validation in the same write transaction so both use the state being changed.

@@ -6,9 +6,11 @@ See docs/updating-the-kit.md for how to update.
 
 ## Unreleased
 
-- Upgrade the backend first (schema version 10). Moving a legacy protected agent off worker delivery now quarantines
-  its old queue copies while preserving the original bus messages. Worker heartbeats use the same per-message checks
-  for delivery and receipts, so old copies cannot leak or be marked delivered by a worker.
+- Upgrade the backend first (schema version 11). Moving a legacy protected agent off worker delivery now quarantines
+  its old queue copies while preserving the original bus messages. Worker heartbeats withhold and reject receipts for
+  protected copies. Upgraded supervisors can still confirm a copy handed out on an ordinary route for 90 seconds after
+  a route change, with proof of that handoff and an eligible current recipient. The backend waits before rebuilding
+  such a copy. Old supervisors and lost or expired receipts still permit redelivery.
 - Retired agents no longer block legacy orchestrator messages. The backend mirrors those messages only to an eligible
   tmux agent and returns a conflict if the worker cannot deliver the message safely. The tmux repair sweep skips retired
   and protected recipients before applying its batch limit and counts only copies it actually inserts.
@@ -18,7 +20,9 @@ See docs/updating-the-kit.md for how to update.
   counts them (`quarantined`), and the orchestrator's events record the count.
 - Before accepting worker heartbeats, the upgraded backend quarantines pending unlinked messages left behind by
   identifiable retired manager-level tmux agents. This one-time repair includes messages from the retirement second
-  (the old timestamps cannot distinguish order within that second) and leaves later messages alone.
+  (the old timestamps cannot distinguish order within that second) and leaves later messages alone. For a retired
+  route no longer identifiable as protected, admins can run `swarmctl orchestrator quarantine NAME --before UNIX_SECONDS`
+  before resuming worker delivery. The command preserves undelivered, unlinked messages strictly older than the cutoff.
 - Quarantined messages are recoverable: `swarmctl orchestrator quarantined NAME` (admin, `GET
   /orchestrators/NAME/quarantined`) shows them, including unlinked legacy rows that exist nowhere else, and
   `swarmctl orchestrator discard NAME ID` drops one after reading. `swarmctl orchestrator status` shows the count.
@@ -28,7 +32,8 @@ See docs/updating-the-kit.md for how to update.
   off `wake tmux` and keep refusing the worker token fetch, because that token reads the whole inbox history and the
   repair sweep would rebuild copies of mail sent while it was protected. A Chief demotion quarantines what a legacy tmux
   route held back. Changing such an agent in place on `wake tmux` is refused (409). To give an orchestrator worker
-  delivery again, register a new agent name.
+  delivery again, register a new agent name. This also applies to former alert agents, including agents protected
+  solely by `SWARM_BUS_ALERT_AGENT`, after it points elsewhere.
   The mark covers agents that are manager-level when the upgraded backend first starts, and every change after that.
   An agent demoted on an older version is not marked: rotate its token and move it to a new name if it ever was a Chief.
 - Deleting or re-creating an orchestrator first quarantines the unlinked rows a protected tmux agent is holding back,

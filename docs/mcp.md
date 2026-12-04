@@ -34,19 +34,26 @@ to it, so a token a worker fetched earlier stops working. Every agent-token requ
 identities after reading the body, so a change in between cannot lend it the new identity.
 
 Upgrade checklist:
-- Upgrade the backend first (schema version 10), then move every Chief, alert (`SWARM_BUS_ALERT_AGENT`) and human agent
+- Upgrade the backend first (schema version 11), then move every Chief, alert (`SWARM_BUS_ALERT_AGENT`) and human agent
   off `wake tmux` (to `webhook` or `poll`). Heartbeats neither return nor acknowledge those agents' worker queue copies.
   Moving an agent off the old route, or retiring it (`DELETE /bus/agents/NAME`), quarantines pending copies without marking the original bus messages delivered;
   use the agent's trusted inbox or webhook to pick them up. Unlinked legacy messages on a protected agent's old
   orchestrator are also quarantined because their recipient cannot be verified. Read those with
   `swarmctl orchestrator quarantined NAME` (admin; they survive an orchestrator delete) and drop each with
   `swarmctl orchestrator discard NAME ID`.
-- Manager-level stays recorded (`protected_at`): a demoted Chief or a former human agent never gets `wake tmux` or a
-  worker-fetched token again. Register a new agent name for worker delivery. The backend marks today's manager-level
-  agents when it starts, so start the upgraded backend once before you change `SWARM_BUS_ALERT_AGENT`.
+- Manager-level stays recorded (`protected_at`): a demoted Chief, a former human agent, or a former alert agent never gets
+  `wake tmux` or a worker-fetched token again. This includes agents protected solely by `SWARM_BUS_ALERT_AGENT` (default
+  `chief`) after that setting points elsewhere. Register a new agent name for worker delivery. The backend marks current
+  manager-level agents when it starts, so start the upgraded backend once before you change `SWARM_BUS_ALERT_AGENT`.
+- If a legacy Chief was demoted and retired before the backend could mark it, the startup sweep cannot identify that
+  route. Before bringing its orchestrator back into use, run `swarmctl orchestrator quarantine NAME --before UNIX_SECONDS`
+  as admin with the first timestamp to keep. Use the next second after the old retirement to include the retirement
+  second if you cannot distinguish messages within it. The command preserves pending, unlinked older messages for
+  admin review and does not change linked messages. It cannot recall anything already handed to a supervisor.
 - Rotate (`swarmctl bus token NAME --rotate`) every Chief, alert and human agent that was ever pinned to a worker: tokens
   handed out before this change are only revoked by a later promotion or alias change, or by a rotation.
 - When you change `SWARM_BUS_ALERT_AGENT`, rotate the new alert agent's token at the same time.
+- Upgrade orchestrator supervisors as well as the backend to enable the bounded late-receipt window for tmux route changes.
 
 ## Tools
 
