@@ -2069,6 +2069,10 @@ class Backend:
                     raise ApiError(409, f"agents {', '.join(tmux)} get their messages through a worker (wake tmux); a chief "
                                         "bot's agent may not. Change their wake to webhook or poll first")
                 self.bus.revoke_new_managers(revoked)
+            elif role and role != "chief" and same and same["role"] == "chief":
+                # A demotion makes a legacy tmux agent ordinary without a route change: quarantine what it held back first,
+                # or the heartbeat would hand manager-era copies and unlinked rows to the worker.
+                self.bus.quarantine_protected(self.bus.agents_for_bot(bot_id), t)
             if not prior:
                 self.s.run("INSERT INTO bots(id, role, created_at, updated_at) VALUES(?,?,?,?)", bot_id, role or "project", t, t)
                 prior = self.s.one("SELECT * FROM bots WHERE id = ?", bot_id)
@@ -3090,9 +3094,15 @@ class Backend:
             self.orch_event(name, "message", sender, f"message queued ({len(text)} characters)")
             bus_id = None
             if recipients:
+                # A savepoint: a mirror that fails halfway (bus row stored, link not) must leave no orphan bus row, or the
+                # repair sweep would queue a second copy of a message the unlinked row already delivers.
+                self.s.run("SAVEPOINT orch_mirror")
                 try:
                     bus_id = self.bus.mirror_orchestrator_message(recipients[0], sender, text, cur.lastrowid)
+                    self.s.run("RELEASE orch_mirror")
                 except Exception as e:
+                    self.s.run("ROLLBACK TO orch_mirror")
+                    self.s.run("RELEASE orch_mirror")
                     if not allow_unlinked:
                         raise
                     print("bus mirror failed:", repr(e), file=sys.stderr, flush=True)
@@ -3828,8 +3838,7 @@ def r_bus_put_agent(api, who, m, qs, body, h):
 @route("DELETE", r"/bus/agents/([^/]+)", ("admin",), "Retire an agent. Its history stays")
 def r_bus_retire(api, who, m, qs, body, h):
     n = swarm_bus.norm_name(urllib.parse.unquote(m[0]))
-    t = now()
-    if not api.s.run("UPDATE agents SET retired_at = ?, updated_at = ? WHERE name = ? AND retired_at IS NULL", t, t, n).rowcount:
+    if not api.bus.retire(n):
         raise ApiError(404, "not found")
     return {"ok": True, "name": n}
 

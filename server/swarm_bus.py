@@ -231,6 +231,30 @@ class Bus:
                    " AND (bus_message_id IN (SELECT id FROM bus_messages WHERE recipient = ?)"
                    " OR (bus_message_id IS NULL AND name = ? AND ?))", t, agent["name"], agent["orchestrator"], protected)
 
+    def retire(self, name):
+        """Retire an agent (history stays). One write transaction: a tmux agent leaves the worker queue the same way a route
+        change does, so its old copies are quarantined, and, when it was manager-level, so are the unlinked legacy rows it
+        held back (without it, the orchestrator would allow unlinked rows again and serve them to the worker)."""
+        with self.s.tx():
+            a = self.s.one("SELECT * FROM agents WHERE name = ? AND retired_at IS NULL", name)
+            if not a:
+                return False
+            t = self.now()
+            if a["wake"] == "tmux" and a["orchestrator"]:
+                self.quarantine_tmux(a, bool(self.manager_reason(a)), t)
+            self.s.run("UPDATE agents SET retired_at = ?, updated_at = ? WHERE name = ?", t, t, name)
+            return True
+
+    def quarantine_protected(self, names, t):
+        """Before an agent stops being manager-level in place (a demotion, a dropped alias or kind), quarantine what its
+        tmux route held back: its old copies and the orchestrator's unlinked legacy rows. Call it inside the write
+        transaction, while the agent still counts as protected. An agent that stays manager-level for another reason is
+        quarantined too: that only withholds copies the heartbeat already refuses."""
+        for n in names:
+            a = self.s.one("SELECT * FROM agents WHERE name = ? AND wake = 'tmux' AND retired_at IS NULL", n)
+            if a and a["orchestrator"] and self.manager_reason(a):
+                self.quarantine_tmux(a, True, t)
+
     def revoke_new_managers(self, names):
         """Bump token_gen of the named agents, so a token handed out before they became manager-level stops working."""
         t = self.now()
@@ -534,7 +558,7 @@ class Bus:
         with self.s.tx():
             live = self.s.one("SELECT * FROM agents WHERE name = ? AND wake = 'tmux' AND orchestrator = ? AND retired_at IS NULL",
                               m["recipient"], a["orchestrator"])
-            if not live:
+            if not live or not self.be.orch_row(live["orchestrator"]):   # a deleted orchestrator never delivers
                 return False
             if self.manager_reason(live):
                 print(f"bus: no tmux copy of message {m['id']} for manager-level agent {live['name']}; it waits in its inbox",
@@ -859,6 +883,7 @@ class Bus:
         # Repair: a stored tmux-wake message whose orchestrator message row is missing (dispatch failed after the row committed).
         for m in self.s.q("SELECT m.* FROM bus_messages m JOIN agents a ON a.name = m.recipient AND a.wake = 'tmux' AND a.orchestrator != ''"
                           " AND a.retired_at IS NULL AND a.kind != 'human' AND a.name != ?"
+                          " AND EXISTS (SELECT 1 FROM orchestrators o2 WHERE o2.name = a.orchestrator AND o2.deleted_at IS NULL)"
                           " AND NOT EXISTS (SELECT 1 FROM agent_aliases WHERE name = a.name AND alias = ?)"
                           " AND NOT EXISTS (SELECT 1 FROM bots b WHERE b.role = 'chief' AND"
                           " (lower(b.id) = a.name OR lower(b.id) = lower(a.bot_id) OR lower(b.id) IN"
@@ -1048,7 +1073,9 @@ class Bus:
                 for al in aliases:
                     self.s.run("INSERT INTO agent_aliases(alias, name, created_at) VALUES(?,?,?)", al, name, t)
             self.s.run("UPDATE agents SET poll_window_minutes = ? WHERE name = ?", pw, name)
-            if cur and cur["wake"] == "tmux" and (wake != "tmux" or orch != cur["orchestrator"]):
+            # A route change, or a legacy protected tmux agent that stays on its route but stops being protected (kind,
+            # bot_id or alias change): either way what the old registration held back must not reach the worker.
+            if cur and cur["wake"] == "tmux" and (wake != "tmux" or orch != cur["orchestrator"] or was_manager):
                 self.quarantine_tmux(cur, was_manager, t)
             # An existing agent that now counts as a manager (new kind, bot_id or alias) loses every token handed out before,
             # including one a worker fetched while it was an ordinary pinned agent.

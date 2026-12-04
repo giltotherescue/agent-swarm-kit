@@ -643,6 +643,73 @@ class TmuxTest(BusCase):
         inbox = self.get("/bus/inbox", "polisher")["messages"]
         self.assertEqual([(m["id"], m["body"]) for m in inbox], [(private, "private plan")])
 
+    def test_retiring_a_protected_agent_quarantines_its_held_copies(self):
+        """Retire is a detach too: old rows the protected agent held back must not become deliverable once it is gone."""
+        private = self.send("chief", expect=201, to="polisher", body="private plan")["id"]
+        copy = self.om_rows()[0]["id"]
+        unlinked = self.api.s.run("INSERT INTO orchestrator_messages(name, at, sender, text) VALUES(?,?,?,?)",
+                                  "polisher", self.t0, "admin", "older unlinked message").lastrowid
+        self.api.s.run("UPDATE agents SET kind = 'human' WHERE name = 'polisher'")
+        self.assertIsNone(beat(self.b, "polisher")["message"], "held while the protected agent is on the route")
+
+        self.b.req("DELETE", "/bus/agents/polisher")
+        for mid in (copy, unlinked):
+            self.assertIsNone(beat(self.b, "polisher", delivered_message_id=mid)["message"])
+            row = self.api.s.one("SELECT quarantined_at, delivered_at FROM orchestrator_messages WHERE id = ?", mid)
+            self.assertIsNotNone(row["quarantined_at"])
+            self.assertIsNone(row["delivered_at"])
+        self.assertEqual(self.msg(private)["state"], "queued")
+        self.assertEqual(self.rows("SELECT * FROM bus_attempts WHERE message_id = ?", private), [])
+        self.assertNotIn("tmux_repaired", self.flush(MIN))
+        self.b.req("DELETE", "/bus/agents/polisher", expect=404)
+        # The route itself works again for new messages, which the retired agent never held.
+        out = self.b.req("POST", "/orchestrators/polisher/messages", {"text": "after retire"})
+        self.assertEqual(beat(self.b, "polisher")["message"]["id"], out["id"])
+
+    def _held_rows(self):
+        private = self.send("chief", expect=201, to="polisher", body="private plan")["id"]
+        copy = self.om_rows()[0]["id"]
+        unlinked = self.api.s.run("INSERT INTO orchestrator_messages(name, at, sender, text) VALUES(?,?,?,?)",
+                                  "polisher", self.t0, "admin", "older unlinked message").lastrowid
+        return private, copy, unlinked
+
+    def _assert_quarantined(self, private, *mids):
+        for mid in mids:
+            self.assertIsNone(beat(self.b, "polisher", delivered_message_id=mid)["message"])
+            row = self.api.s.one("SELECT quarantined_at, delivered_at FROM orchestrator_messages WHERE id = ?", mid)
+            self.assertIsNotNone(row["quarantined_at"])
+            self.assertIsNone(row["delivered_at"])
+        self.assertEqual(self.msg(private)["state"], "queued")
+
+    def test_losing_protection_in_place_quarantines_what_the_agent_held(self):
+        """A legacy human tmux agent becomes an ordinary orchestrator agent on the same route: no route change, but the
+        rows it held back are manager-era and must not reach the worker."""
+        private, copy, unlinked = self._held_rows()
+        self.api.s.run("UPDATE agents SET kind = 'human' WHERE name = 'polisher'")
+        self.assertIsNone(beat(self.b, "polisher")["message"])
+        self.b.req("PUT", "/bus/agents/polisher", {"kind": "orchestrator"})
+        self._assert_quarantined(private, copy, unlinked)
+
+    def test_demoting_a_chief_bot_quarantines_its_legacy_tmux_agents_rows(self):
+        self.b.req("PUT", "/bus/agents/polisher", {"aliases": ["boss-bot"]})
+        private, copy, unlinked = self._held_rows()
+        self.b.bot("boss-bot")
+        self.api.s.run("UPDATE bots SET role = 'chief' WHERE id = 'boss-bot'")   # legacy: promoted before the tmux refusal
+        self.assertIsNone(beat(self.b, "polisher")["message"])
+        self.b.req("PUT", "/bots/boss-bot", {"role": "project"})
+        self._assert_quarantined(private, copy, unlinked)
+        out = self.b.req("POST", "/orchestrators/polisher/messages", {"text": "after demotion"})
+        self.assertEqual(beat(self.b, "polisher")["message"]["id"], out["id"])
+
+    def test_retiring_an_ordinary_agent_keeps_unlinked_rows_and_quarantines_its_copies(self):
+        mid = self.send("chief", expect=201, to="polisher", body="for the pane")["id"]
+        copy = self.om_rows()[0]["id"]
+        self.b.req("DELETE", "/bus/agents/polisher")
+        self.assertIsNotNone(self.api.s.one("SELECT quarantined_at FROM orchestrator_messages WHERE id = ?", copy)["quarantined_at"])
+        out = self.b.req("POST", "/orchestrators/polisher/messages", {"text": "unlinked"})
+        self.assertEqual(beat(self.b, "polisher")["message"]["id"], out["id"])
+        self.assertEqual(self.msg(mid)["state"], "queued")
+
     def test_retired_protected_agent_does_not_block_unlinked_admin_messages(self):
         self.api.s.run("UPDATE agents SET kind = 'human' WHERE name = 'polisher'")
         self.b.req("DELETE", "/bus/agents/polisher")

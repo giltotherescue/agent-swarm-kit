@@ -12,6 +12,16 @@ See docs/updating-the-kit.md for how to update.
 - Retired agents no longer block legacy orchestrator messages. The backend mirrors those messages only to an eligible
   tmux agent and returns a conflict if the worker cannot deliver the message safely. The tmux repair sweep skips retired
   and protected recipients before applying its batch limit and counts only copies it actually inserts.
+- Retiring a bus agent (`DELETE /bus/agents/NAME`) is a route change too: in one transaction it quarantines the
+  agent's pending worker queue copies and, for a legacy manager-level agent, the unlinked rows it was holding back, so
+  they never reach the worker once the agent is gone. The original bus messages stay queued in its inbox.
+- A legacy manager-level tmux agent that stops being manager-level in place (its Chief bot is demoted to `project`,
+  or its kind or Chief alias is changed while it stays on `wake tmux`) gets the same quarantine first, so rows it held
+  back while protected are not handed to the worker. After that it is an ordinary agent: still-queued inbox messages get
+  fresh copies on its route, as for any ordinary agent a worker may hold the token of.
+- A legacy `POST /orchestrators/NAME/messages` whose bus mirror fails halfway now rolls the mirror back, so the repair
+  sweep can no longer queue a second copy of the same text. The repair sweep also skips agents whose orchestrator was
+  deleted, before its batch limit, instead of re-creating copies no worker will ever fetch.
 
 ### Diagram accuracy fixes (PR 64 review follow-ups)
 

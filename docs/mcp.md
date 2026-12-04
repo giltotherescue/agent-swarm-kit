@@ -36,7 +36,7 @@ identities after reading the body, so a change in between cannot lend it the new
 Upgrade checklist:
 - Upgrade the backend first (schema version 10), then move every Chief, alert (`SWARM_BUS_ALERT_AGENT`) and human agent
   off `wake tmux` (to `webhook` or `poll`). Heartbeats neither return nor acknowledge those agents' worker queue copies.
-  Moving an agent off the old route quarantines pending copies without marking the original bus messages delivered;
+  Moving an agent off the old route, or retiring it (`DELETE /bus/agents/NAME`), quarantines pending copies without marking the original bus messages delivered;
   use the agent's trusted inbox or webhook to pick them up. Unlinked legacy messages on a protected agent's old
   orchestrator are also quarantined because their recipient cannot be verified.
 - Rotate (`swarmctl bus token NAME --rotate`) every Chief, alert and human agent that was ever pinned to a worker: tokens
