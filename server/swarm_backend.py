@@ -277,7 +277,7 @@ MIGRATE_COLUMNS = {
     # 0.8.0 Agent Bus: links a message typed into an orchestrator pane to its bus row; then the wake policy (agent-control 0027).
     "orchestrator_messages": [("bus_message_id", "INTEGER"),
                               # 0.8.1: an admin released a delivery-unknown hold for one more typing (counter, see release)
-                              ("release_count", "INTEGER NOT NULL DEFAULT 0")],
+                              ("release_count", "INTEGER NOT NULL DEFAULT 0"), ("quarantined_at", "INTEGER")],
     "agents": [("digest_minutes", "INTEGER NOT NULL DEFAULT 60"), ("last_digest_at", "INTEGER"), ("unreachable_since", "INTEGER"),
                ("alerted_at", "INTEGER"), ("escalated_at", "INTEGER"),
                # Review queue port: a poll agent's declared check-in window (minutes); reachability allows that long.
@@ -326,7 +326,8 @@ CREATE INDEX IF NOT EXISTS autonomy_rules_project ON autonomy_rules(project, sco
 
 # Bumped when the schema changes. 3 = project log (0.3.0). 4 = typed log records, rules, chains (0.3.0).
 # 7 = orchestrators (0.7.0). 8 = agent bus and wake policy (0.8.0). 9 = needs, siblings, safety, earned autonomy (0.9.0).
-SCHEMA_VERSION = 9
+# 10 = quarantine for retired orchestrator message copies.
+SCHEMA_VERSION = 10
 ACTIVITY_KINDS = ("activity", "shipped", "blocked", "decision")
 # Reserved owner for scripts/smoke-test.sh. Finish notices for it are dropped unless a bot with this id is registered.
 HEALTHCHECK_OWNER = "healthcheck"
@@ -3052,7 +3053,8 @@ class Backend:
         r = self.get_orch(who, name)
         events = self.s.q("SELECT at, type, actor, text FROM orchestrator_events WHERE name = ? AND at >= ? ORDER BY id DESC LIMIT 20",
                           name, r["created_at"] or 0)
-        pending = self.s.one("SELECT id, at, sender FROM orchestrator_messages WHERE name = ? AND delivered_at IS NULL ORDER BY id LIMIT 1", name)
+        pending = self.s.one("SELECT id, at, sender FROM orchestrator_messages WHERE name = ? AND delivered_at IS NULL"
+                             " AND quarantined_at IS NULL ORDER BY id LIMIT 1", name)
         return {"orchestrator": self.shape_orch(r, full=True), "events": events, "pending_message": pending}
 
     def orch_logs(self, who, name, qs):
@@ -3078,7 +3080,8 @@ class Backend:
             r = self.get_orch(who, name)
             if r["desired"] != "running":
                 raise ApiError(409, f"orchestrator {name} is stopped")
-            if self.s.one("SELECT 1 FROM orchestrator_messages WHERE name = ? AND delivered_at IS NULL AND bus_message_id IS NULL", name):
+            if self.s.one("SELECT 1 FROM orchestrator_messages WHERE name = ? AND delivered_at IS NULL AND bus_message_id IS NULL"
+                          " AND quarantined_at IS NULL", name):
                 raise ApiError(409, "one message at a time: the last message has not been delivered yet")
             cur = self.s.run("INSERT INTO orchestrator_messages(name, at, sender, text) VALUES(?,?,?,?)", name, now(), sender, text)
             self.orch_event(name, "message", sender, f"message queued ({len(text)} characters)")
@@ -3099,11 +3102,13 @@ class Backend:
             raise ApiError(400, "resend must be true or false")
         with self.s.tx():
             self.get_orch(who, name)
-            m = self.s.one("SELECT id, delivered_at FROM orchestrator_messages WHERE id = ? AND name = ?", mid, name)
+            m = self.s.one("SELECT id, delivered_at, quarantined_at FROM orchestrator_messages WHERE id = ? AND name = ?", mid, name)
             if not m:
                 raise ApiError(404, f"orchestrator {name} has no message {mid}")
             if m["delivered_at"]:
                 raise ApiError(409, f"message {mid} is already delivered")
+            if m["quarantined_at"] is not None:
+                raise ApiError(409, f"message {mid} has been quarantined from worker delivery")
             if resend:
                 self.s.run("UPDATE orchestrator_messages SET release_count = release_count + 1 WHERE id = ?", mid)
                 self.orch_event(name, "message-released", "admin", f"message {mid} released: it is typed once more")
@@ -3173,9 +3178,7 @@ class Backend:
                                                       f"Last exit: {fresh['last_exit'] or 'unknown'}. Restart it with: "
                                                       f"swarmctl orchestrator restart {name}")
             ack = b.get("delivered_message_id")
-            # A receipt counts only for this orchestrator's own queue, never another one's (a manager-level agent's included).
-            if isinstance(ack, int) and not isinstance(ack, bool) and \
-                    self.s.one("SELECT 1 FROM orchestrator_messages WHERE id = ? AND name = ?", ack, name):
+            if not r["deleted_at"] and isinstance(ack, int) and not isinstance(ack, bool) and self.bus.worker_queue_message(name, ack):
                 try:
                     self.bus.on_orchestrator_delivered(ack)
                 except Exception as e:
@@ -3189,10 +3192,8 @@ class Backend:
                         self.orch_event(name, "message-delivered-busy", worker,
                                         f"message {ack} typed while the session was busy, after {waited}s (queued by Claude Code)")
             msg = None
-            if not r["deleted_at"] and r["desired"] == "running" and not self.bus.orchestrator_protected(name):
-                # A manager-level agent's queue (older data, or a renamed alert agent) is never handed to the worker token.
-                msg = self.s.one("SELECT id, at, sender, text, release_count AS release FROM orchestrator_messages"
-                                 " WHERE name = ? AND delivered_at IS NULL ORDER BY id LIMIT 1", name)
+            if not r["deleted_at"] and r["desired"] == "running":
+                msg = self.bus.worker_queue_message(name)
         return {"desired": "stopped" if r["deleted_at"] else r["desired"], "deleted": bool(r["deleted_at"]),
                 "generation": r["generation"], "restart_generation": r["restart_generation"], "message": msg,
                 "config": {k: r[k] for k in ("project", "repo", "provider", "model", "brief", "relay_agent_name", "session_id")}

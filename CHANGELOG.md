@@ -6,6 +6,10 @@ See docs/updating-the-kit.md for how to update.
 
 ## Unreleased
 
+- Upgrade the backend first (schema version 10). Moving a legacy protected agent off worker delivery now quarantines
+  its old queue copies while preserving the original bus messages. Worker heartbeats use the same per-message checks
+  for delivery and receipts, so old copies cannot leak or be marked delivered by a worker.
+
 ### Diagram accuracy fixes (PR 64 review follow-ups)
 
 - **Review loop**: the picture, both alt texts and the README no longer say a decision always arrives at once over the

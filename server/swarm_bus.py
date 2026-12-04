@@ -202,13 +202,28 @@ class Bus:
         """Of these agents, the ones whose messages go through a worker (wake tmux, not retired)."""
         return [n for n in names if self.s.one("SELECT 1 FROM agents WHERE name = ? AND wake = 'tmux' AND retired_at IS NULL", n)]
 
-    def orchestrator_protected(self, orch):
-        """Why the orchestrator's queue must not reach the worker, or None: a live tmux agent on it is manager-level."""
-        for a in self.s.q("SELECT * FROM agents WHERE orchestrator = ? AND wake = 'tmux' AND retired_at IS NULL", orch):
-            why = self.manager_reason(a)
-            if why:
-                return f"agent {a['name']} is {why}"
-        return None
+    def worker_queue_message(self, orch, message_id=None):
+        """Select the next deliverable row, or validate a receipt, inside the heartbeat's write transaction."""
+        recipients = []
+        allow_unlinked = True
+        for agent in self.s.q("SELECT * FROM agents WHERE orchestrator = ? AND wake = 'tmux'", orch):
+            if self.manager_reason(agent):
+                allow_unlinked = False
+            elif agent["retired_at"] is None:
+                recipients.append(agent["name"])
+        slots = ",".join("?" for _ in recipients) or "NULL"
+        match_id, ids = (" AND om.id = ?", (message_id,)) if message_id is not None else ("", ())
+        return self.s.one("SELECT om.id, om.at, om.sender, om.text, om.release_count AS release FROM orchestrator_messages om"
+                          " LEFT JOIN bus_messages m ON m.id = om.bus_message_id"
+                          " WHERE om.name = ? AND om.delivered_at IS NULL AND om.quarantined_at IS NULL"
+                          f" AND ((om.bus_message_id IS NULL AND ?) OR m.recipient IN ({slots}))"
+                          f"{match_id} ORDER BY om.id LIMIT 1", orch, allow_unlinked, *recipients, *ids)
+
+    def quarantine_tmux(self, agent, protected, t):
+        """On a route change, keep old copies out of the worker queue without changing the original bus messages."""
+        self.s.run("UPDATE orchestrator_messages SET quarantined_at = ? WHERE delivered_at IS NULL AND quarantined_at IS NULL"
+                   " AND (bus_message_id IN (SELECT id FROM bus_messages WHERE recipient = ?)"
+                   " OR (bus_message_id IS NULL AND name = ? AND ?))", t, agent["name"], agent["orchestrator"], protected)
 
     def revoke_new_managers(self, names):
         """Bump token_gen of the named agents, so a token handed out before they became manager-level stops working."""
@@ -507,16 +522,21 @@ class Bus:
         """Enqueue the tmux copy once: keyed by bus_message_id, so retries, the duplicate path and the flush repair never double up.
         Never for a manager-level agent (registered before the tmux refusal, or the alert agent renamed onto it): the copy would
         be readable with the shared worker token. The message stays in the agent's own inbox."""
-        if self.manager_reason(a):
-            print(f"bus: no tmux copy of message {m['id']} for manager-level agent {a['name']}; it waits in its inbox",
-                  file=sys.stderr, flush=True)
-            return
         head = f'{"URGENT " if m["urgent"] else ""}bus #{m["id"]} thread {m["thread"]} | reply_expected={"true" if m["reply_expected"] else "false"} | reply: swarmctl bus send {m["sender"]} "..." | after acting: swarmctl bus ack {m["id"]}'
         if len(head) + 2 + len(m["body"]) > TMUX_TOTAL_MAX:
             raise ValueError("bus message too long for a tmux paste")  # unreachable: BODY_MAX leaves room
-        self.s.run("INSERT INTO orchestrator_messages(name, at, sender, text, bus_message_id) SELECT ?,?,?,?,? WHERE NOT EXISTS"
-                   " (SELECT 1 FROM orchestrator_messages WHERE bus_message_id = ?)",
-                   a["orchestrator"], self.now(), str(m["sender"])[:80], f"{head}\n\n{m['body']}", m["id"], m["id"])
+        with self.s.tx():
+            live = self.s.one("SELECT * FROM agents WHERE name = ? AND wake = 'tmux' AND orchestrator = ? AND retired_at IS NULL",
+                              m["recipient"], a["orchestrator"])
+            if not live:
+                return
+            if self.manager_reason(live):
+                print(f"bus: no tmux copy of message {m['id']} for manager-level agent {live['name']}; it waits in its inbox",
+                      file=sys.stderr, flush=True)
+                return
+            self.s.run("INSERT INTO orchestrator_messages(name, at, sender, text, bus_message_id) SELECT ?,?,?,?,? WHERE NOT EXISTS"
+                       " (SELECT 1 FROM orchestrator_messages WHERE bus_message_id = ? AND quarantined_at IS NULL)",
+                       live["orchestrator"], self.now(), str(m["sender"])[:80], f"{head}\n\n{m['body']}", m["id"], m["id"])
 
     def repair_tmux(self, m, a):
         """Re-enqueue a stored, still queued tmux-wake message whose orchestrator message row is missing. Never raises."""
@@ -837,7 +857,8 @@ class Bus:
                           " (lower(b.id) = a.name OR lower(b.id) = lower(a.bot_id) OR lower(b.id) IN"
                           " (SELECT alias FROM agent_aliases WHERE name = a.name)))"
                           " WHERE m.state = 'queued' AND m.noop = 0 AND m.created_at <= ? AND NOT EXISTS"
-                          " (SELECT 1 FROM orchestrator_messages o WHERE o.bus_message_id = m.id) ORDER BY m.id LIMIT 50",
+                          " (SELECT 1 FROM orchestrator_messages o WHERE o.bus_message_id = m.id AND o.quarantined_at IS NULL)"
+                          " ORDER BY m.id LIMIT 50",
                           self.alert_agent, n - 30):
             self.repair_tmux(m, self.s.one("SELECT * FROM agents WHERE name = ?", m["recipient"]))
             stats["tmux_repaired"] = stats.get("tmux_repaired", 0) + 1
@@ -1020,6 +1041,8 @@ class Bus:
                 for al in aliases:
                     self.s.run("INSERT INTO agent_aliases(alias, name, created_at) VALUES(?,?,?)", al, name, t)
             self.s.run("UPDATE agents SET poll_window_minutes = ? WHERE name = ?", pw, name)
+            if cur and cur["wake"] == "tmux" and (wake != "tmux" or orch != cur["orchestrator"]):
+                self.quarantine_tmux(cur, was_manager, t)
             # An existing agent that now counts as a manager (new kind, bot_id or alias) loses every token handed out before,
             # including one a worker fetched while it was an ordinary pinned agent.
             revoked = bool(cur and not was_manager and self.manager_reason(self.s.one("SELECT * FROM agents WHERE name = ?", name)))

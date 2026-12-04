@@ -34,8 +34,11 @@ to it, so a token a worker fetched earlier stops working. Every agent-token requ
 identities after reading the body, so a change in between cannot lend it the new identity.
 
 Upgrade checklist:
-- Move every Chief, alert (`SWARM_BUS_ALERT_AGENT`) and human agent off `wake tmux` (to `webhook` or `poll`). Until you do,
-  their messages wait in their own inbox and the worker heartbeat withholds that orchestrator's queue.
+- Upgrade the backend first (schema version 10), then move every Chief, alert (`SWARM_BUS_ALERT_AGENT`) and human agent
+  off `wake tmux` (to `webhook` or `poll`). Heartbeats neither return nor acknowledge those agents' worker queue copies.
+  Moving an agent off the old route quarantines pending copies without marking the original bus messages delivered;
+  use the agent's trusted inbox or webhook to pick them up. Unlinked legacy messages on a protected agent's old
+  orchestrator are also quarantined because their recipient cannot be verified.
 - Rotate (`swarmctl bus token NAME --rotate`) every Chief, alert and human agent that was ever pinned to a worker: tokens
   handed out before this change are only revoked by a later promotion or alias change, or by a rotation.
 - When you change `SWARM_BUS_ALERT_AGENT`, rotate the new alert agent's token at the same time.
