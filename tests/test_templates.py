@@ -104,7 +104,7 @@ def read_report(report, follow_pointer=True):
 
 
 class EveryOwnerQuestionSurfaces(unittest.TestCase):
-    """Review t20261124160625-b67032: a second owner question in Open questions could go unseen."""
+    """Review finding: a second owner question in Open questions could go unseen."""
 
     def test_writer_rule_requires_pointer(self):
         for rel in ("templates/task-brief.md", "docs/concepts.md"):
@@ -165,7 +165,7 @@ def result_handler_step5(report, task_id, owner_only, call):
 
 
 class DoneReportQuestionsGoToWaiting(unittest.TestCase):
-    """Review t20261124211526-930bcc: /tasks/TASK_ID/answer returns 409 for a done task, so the result
+    """Review finding: /tasks/TASK_ID/answer returns 409 for a done task, so the result
     handler must file owner-only questions on a done report as Waiting items, not task answers."""
 
     def test_step5_forbids_task_answer_and_files_items(self):

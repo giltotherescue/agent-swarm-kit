@@ -24,8 +24,24 @@ only on that project's repos. An agent whose bot is the Chief of Staff (`role: c
 and may file in any project. An agent with no bot can read its own tasks and cards but cannot file or answer.
 
 Do not pin a Chief agent to a worker. The shared worker token cannot retrieve a Chief agent's bus token, even when the
-Chief role comes from its name or alias. Use an admin-provisioned token on a trusted client. On upgrade, unpin any Chief
-agents and rotate tokens previously issued to workers; the retrieval restriction does not revoke existing tokens.
+Chief role comes from its name or alias, and it cannot retrieve the alert agent's or a human's agent's token either. A
+manager-level agent (a Chief by name, alias or `bot_id`, the alert agent, or a human's agent) cannot use `wake tmux` at all
+(409), because tmux delivery copies each message into the orchestrator queue that the worker token reads; making a bot `chief`
+while one of its agents is on tmux is refused the same way. Use an admin-provisioned token on a trusted client.
+
+Making a bot `chief` (or adding a Chief alias to an agent, or making it a human's agent) revokes the tokens of the agents tied
+to it, so a token a worker fetched earlier stops working. Every agent-token request re-checks the token and freezes its
+identities after reading the body, so a change in between cannot lend it the new identity.
+
+Upgrade checklist:
+- Upgrade the backend first (schema version 10), then move every Chief, alert (`SWARM_BUS_ALERT_AGENT`) and human agent
+  off `wake tmux` (to `webhook` or `poll`). Heartbeats neither return nor acknowledge those agents' worker queue copies.
+  Moving an agent off the old route quarantines pending copies without marking the original bus messages delivered;
+  use the agent's trusted inbox or webhook to pick them up. Unlinked legacy messages on a protected agent's old
+  orchestrator are also quarantined because their recipient cannot be verified.
+- Rotate (`swarmctl bus token NAME --rotate`) every Chief, alert and human agent that was ever pinned to a worker: tokens
+  handed out before this change are only revoked by a later promotion or alias change, or by a rotation.
+- When you change `SWARM_BUS_ALERT_AGENT`, rotate the new alert agent's token at the same time.
 
 ## Tools
 

@@ -1,4 +1,4 @@
-"""Task-scoped tokens and claim fencing (must-fix 1, Astra 11, 12, 14, CoS 1)."""
+"""Task-scoped tokens and claim fencing (must-fix 1, review 11, 12, 14, CoS 1)."""
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor

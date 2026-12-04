@@ -615,6 +615,55 @@ class TmuxTest(BusCase):
         self.assertTrue(r2["queued"])
         self.assertNotIn("bus_id", r2)
 
+    def test_legacy_protected_agent_detach_quarantines_copies_but_not_bus_message(self):
+        private = self.send("chief", expect=201, to="polisher", body="private plan")["id"]
+        copy = self.om_rows()[0]["id"]
+        unlinked = self.api.s.run("INSERT INTO orchestrator_messages(name, at, sender, text) VALUES(?,?,?,?)",
+                                  "polisher", self.t0, "admin", "older unlinked message").lastrowid
+        self.api.s.run("UPDATE agents SET kind = 'human' WHERE name = 'polisher'")
+        self.b.req("PUT", "/bus/agents/helper", {"kind": "orchestrator", "wake": "tmux", "orchestrator": "polisher"}, expect=201)
+        ordinary = self.send("chief", expect=201, to="helper", body="ordinary")["id"]
+        ordinary_copy = self.om_rows()[-1]["id"]
+        self.add_orch("second")
+        self.b.req("PUT", "/bus/agents/polisher", {"orchestrator": "second"}, expect=409)
+        self.assertIsNone(self.om_rows()[0]["quarantined_at"])
+        self.assertEqual(beat(self.b, "polisher", delivered_message_id=copy)["message"]["id"], ordinary_copy)
+        self.assertEqual(self.msg(private)["state"], "queued")
+
+        self.b.req("PUT", "/bus/agents/polisher", {"wake": "poll"})
+        for mid in (copy, unlinked):
+            self.assertEqual(beat(self.b, "polisher", delivered_message_id=mid)["message"]["id"], ordinary_copy)
+            row = self.api.s.one("SELECT quarantined_at, delivered_at FROM orchestrator_messages WHERE id = ?", mid)
+            self.assertIsNotNone(row["quarantined_at"])
+            self.assertIsNone(row["delivered_at"])
+        self.assertEqual(self.msg(private)["state"], "queued")
+        self.assertEqual(self.rows("SELECT * FROM bus_attempts WHERE message_id = ?", private), [])
+        self.assertIsNone(beat(self.b, "polisher", delivered_message_id=ordinary_copy)["message"])
+        self.assertEqual(self.msg(ordinary)["state"], "delivered")
+        inbox = self.get("/bus/inbox", "polisher")["messages"]
+        self.assertEqual([(m["id"], m["body"]) for m in inbox], [(private, "private plan")])
+
+    def test_wrong_queue_copy_cannot_ride_or_ack_and_rebinding_gets_a_fresh_copy(self):
+        self.add_orch("second")
+        mid = self.send("chief", expect=201, to="polisher", body="move me")["id"]
+        stale_route = self.agent("polisher")
+        old = self.om_rows()[0]["id"]
+        wrong = self.api.s.run("INSERT INTO orchestrator_messages(name, at, sender, text, bus_message_id) VALUES(?,?,?,?,?)",
+                               "second", self.t0, "chief", "move me", mid).lastrowid
+        self.assertIsNone(beat(self.b, "second", delivered_message_id=wrong)["message"])
+        self.assertEqual(self.msg(mid)["state"], "queued")
+
+        self.b.req("PUT", "/bus/agents/polisher", {"orchestrator": "second"})
+        self.bus.tmux_enqueue(self.msg(mid), stale_route)
+        self.assertEqual([row["id"] for row in self.om_rows()], [old, wrong])
+        self.assertIsNone(beat(self.b, "polisher", delivered_message_id=old)["message"])
+        self.flush(MIN)
+        fresh = beat(self.b, "second", delivered_message_id=wrong)["message"]["id"]
+        self.assertNotIn(fresh, (old, wrong))
+        self.assertEqual(self.msg(mid)["state"], "queued")
+        self.assertIsNone(beat(self.b, "second", delivered_message_id=fresh)["message"])
+        self.assertEqual(self.msg(mid)["state"], "delivered")
+
 
 class ExpiryTest(BusCase):
     def test_poll_and_tmux_messages_expire_after_24h_and_are_never_typed(self):

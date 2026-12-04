@@ -177,16 +177,15 @@ class McpCase(unittest.TestCase):
         self.b.claim()
         self.b.req("POST", "/orchestrators", {"name": "steward", "worker_id": "w1", "project": "acme", "brief": "Triage work"})
         agent = {"kind": "orchestrator", "wake": "tmux", "orchestrator": "steward"}
-        self.b.req("PUT", "/bus/agents/chief-bot", agent, expect=201)
-        path = "/bus/agents/chief-bot/token?worker=w1"
-        self.assertEqual(self.b.call("GET", path, tok=WORKER)[0], 404)
-        self.b.req("GET", path)
+        # a Chief agent may not use worker delivery at all, so a worker never has a pinned Chief agent to ask for
+        self.assertEqual(self.b.call("PUT", "/bus/agents/chief-bot", agent)[0], 409)
+        self.assertEqual(self.b.call("GET", "/bus/agents/chief-bot/token?worker=w1", tok=WORKER)[0], 404)
 
         self.b.req("PUT", "/bus/agents/other-bot", agent)
         path = "/bus/agents/other-bot/token?worker=w1"
         self.assertTrue(self.b.req("GET", path, tok=WORKER)["token"] == self.tok["other"])
         self.b.bot("manager-alias", role="chief")
-        self.b.req("PUT", "/bus/agents/steward", dict(agent, aliases=["manager-alias"]), expect=201)
+        self.assertEqual(self.b.call("PUT", "/bus/agents/steward", dict(agent, aliases=["manager-alias"]))[0], 409)
         self.assertEqual(self.b.call("GET", "/bus/agents/steward/token?worker=w1", tok=WORKER)[0], 404)
 
     def test_script_tasks_are_not_continued_over_mcp(self):

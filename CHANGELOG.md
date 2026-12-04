@@ -6,6 +6,10 @@ See docs/updating-the-kit.md for how to update.
 
 ## Unreleased
 
+- Upgrade the backend first (schema version 10). Moving a legacy protected agent off worker delivery now quarantines
+  its old queue copies while preserving the original bus messages. Worker heartbeats use the same per-message checks
+  for delivery and receipts, so old copies cannot leak or be marked delivered by a worker.
+
 ### Diagram accuracy fixes (PR 64 review follow-ups)
 
 - **Review loop**: the picture, both alt texts and the README no longer say a decision always arrives at once over the
@@ -259,6 +263,25 @@ Fix: the health check failed on a healthy 0.8.1 install.
 - MCP follow-ups keep the parent's owner, and worker credentials cannot retrieve Chief agents' bus tokens.
 - Restricted tasks no longer receive private autonomy guidance. Edited goal approvals do not confirm a goal, and Tell acknowledgments do not count as clean approval evidence.
 - Outbound checks honor registered project tiers and caps when only the project's spelling case differs.
+- **Worker and manager credentials stay apart.** The shared worker token also cannot fetch the bus token of the alert agent
+  (`SWARM_BUS_ALERT_AGENT`, default `chief`) or of a human's agent, and the Chief check covers every identity of the agent
+  (name and each alias, not only the first bot found, so it refuses more agents than MCP treats as managers). A token a worker already holds stops working when its agent
+  becomes manager-level: the backend bumps `token_gen` when a bot is made `chief` (for every agent tied to that id by
+  `bot_id`, name or alias) and when an agent's kind or aliases make it a manager. The admin fetches fresh tokens with
+  `swarmctl bus token NAME`; the `PUT` reply lists them under `tokens_revoked`. Changing `SWARM_BUS_ALERT_AGENT` revokes
+  nothing: rotate the new alert agent's token (`swarmctl bus token NAME --rotate`). New tests in tests/test_authz.py: the worker token's routes are a fixed list, the permission
+  matrix now includes a worker-fetched agent token, and neither that token nor the worker token reaches any manager route
+  or reads Chief-owned tasks over MCP. agent-control has per-worker tokens and a name-based manager list; the kit keeps
+  its shared token, so it refuses more agents at retrieval and revokes on promotion instead.
+- **Manager-level agents never use worker delivery.** A Chief (by name, alias or `bot_id`), alert or human agent cannot be
+  registered with `wake tmux` (409, the whole change rolls back), and making a bot `chief` while one of its agents is on tmux
+  is refused. Older rows of that kind get no tmux copy of new messages and the worker heartbeat withholds their
+  orchestrator's queue. Agent registration now reads the existing row, upserts and decides revocation in one transaction.
+  Every agent-token request re-checks the token after reading the body and freezes its identities (name, aliases, bot id,
+  the MCP caller's bot and role) in one locked snapshot, so a token revoked mid-request never gains the new identity.
+  Upgrade: move Chief, alert and human agents off tmux and rotate their tokens (docs/mcp.md).
+- Public text: the per-project test-base note (0.8.x) no longer names a private project; history notes in tests name no
+  reviewer or task ids.
 
 Docs and templates: meeting mode and manager-message rules, from Gil and a kit user (2026-11-23).
 
@@ -314,10 +337,11 @@ Docs note on Sandbox snapshot metadata and `ENGINE_REVISION`, ported from agent-
 
 Per-project test-base env var, ported from agent-control PR 69. See [docs/git-policy.md](docs/git-policy.md).
 
-- **`CLOZY_TEST_BASE=origin/<PR base>`** is exported for the whole task of a `clozy` task (so `test:changed` can narrow); the
-  branch is the task's `--base`, else its parent's, else `origin/main`. Unsafe names fall back to `origin/main`; a variable
-  already set (for example in `agent.env`) is left alone. Map is `SWARM_TASK_BASE_ENV` (`project=NAME,...`; default
-  `clozy=CLOZY_TEST_BASE`, empty turns it off). Update `swarm_worker.py` and `agent-exec` together.
+- **`<NAME>=origin/<PR base>`** (for example `SHOPBOT_TEST_BASE`) is exported for the whole task of a mapped project (so
+  `test:changed` can narrow); the branch is the task's `--base`, else its parent's, else `origin/main`. Unsafe names fall back
+  to `origin/main`; a variable already set (for example in `agent.env`) is left alone. Map is `SWARM_TASK_BASE_ENV`
+  (`project=NAME,...`; empty turns it off). This release shipped a one-project default map; 0.9.0 replaced it with the
+  neutral example `shopbot=SHOPBOT_TEST_BASE`. Update `swarm_worker.py` and `agent-exec` together.
 
 Primary/fallback worker routing, ported from agent-control PR 68. See [docs/multi-worker.md](docs/multi-worker.md).
 

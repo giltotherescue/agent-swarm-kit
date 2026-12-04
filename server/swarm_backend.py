@@ -277,7 +277,7 @@ MIGRATE_COLUMNS = {
     # 0.8.0 Agent Bus: links a message typed into an orchestrator pane to its bus row; then the wake policy (agent-control 0027).
     "orchestrator_messages": [("bus_message_id", "INTEGER"),
                               # 0.8.1: an admin released a delivery-unknown hold for one more typing (counter, see release)
-                              ("release_count", "INTEGER NOT NULL DEFAULT 0")],
+                              ("release_count", "INTEGER NOT NULL DEFAULT 0"), ("quarantined_at", "INTEGER")],
     "agents": [("digest_minutes", "INTEGER NOT NULL DEFAULT 60"), ("last_digest_at", "INTEGER"), ("unreachable_since", "INTEGER"),
                ("alerted_at", "INTEGER"), ("escalated_at", "INTEGER"),
                # Review queue port: a poll agent's declared check-in window (minutes); reachability allows that long.
@@ -326,7 +326,8 @@ CREATE INDEX IF NOT EXISTS autonomy_rules_project ON autonomy_rules(project, sco
 
 # Bumped when the schema changes. 3 = project log (0.3.0). 4 = typed log records, rules, chains (0.3.0).
 # 7 = orchestrators (0.7.0). 8 = agent bus and wake policy (0.8.0). 9 = needs, siblings, safety, earned autonomy (0.9.0).
-SCHEMA_VERSION = 9
+# 10 = quarantine for retired orchestrator message copies.
+SCHEMA_VERSION = 10
 ACTIVITY_KINDS = ("activity", "shipped", "blocked", "decision")
 # Reserved owner for scripts/smoke-test.sh. Finish notices for it are dropped unless a bot with this id is registered.
 HEALTHCHECK_OWNER = "healthcheck"
@@ -754,6 +755,17 @@ class Backend:
             return {"role": "chief" if bot["role"] == "chief" else "bot", "bot": bot["id"]}
         raise ApiError(401, "token not accepted")
 
+    def agent_snapshot(self, who, mcp=False):
+        """Freeze an agent token's identities in `who` (call inside a transaction, right after re-checking the token)."""
+        a = who["agent"]
+        ids = {a["name"]} | {r["alias"] for r in self.s.q("SELECT alias FROM agent_aliases WHERE name = ?", a["name"])}
+        if a.get("bot_id"):
+            ids.add(a["bot_id"].lower())
+        who["ids"] = frozenset(ids)
+        if mcp:
+            who["caller"] = swarm_mcp.Caller(self, who)
+        return who
+
     def claim_active(self, c, t=None):
         """A task token works only while its claim is the task's current, live claim."""
         if c["ended_at"] or (c["expires_at"] or 0) <= now():
@@ -773,7 +785,8 @@ class Backend:
             return task["id"] == who["task"]
         if who["role"] == "agent":  # a bus agent reads the tasks its own bot owns
             a = self.bus.owner_agent(task.get("owner"), bus_only=False)
-            return bool(a and a["name"] == who["agent"]["name"])
+            ids = who.get("ids")  # the request's frozen identities: never wider than what the token was checked with
+            return bool(a and a["name"] == who["agent"]["name"] and (ids is None or swarm_bus.norm_name(task.get("owner")) in ids))
         return who["role"] == "bot" and (task.get("owner") or "").lower() == who["bot"].lower()
 
     def get_task(self, who, task_id):
@@ -2045,6 +2058,17 @@ class Backend:
         t = now()
         with self.s.tx():
             prior = self.s.one("SELECT * FROM bots WHERE id = ?", bot_id)
+            revoked = []
+            same = self.bot(bot_id)  # any spelling: agents and MCP match bot ids without case
+            if role == "chief" and not (same and same["role"] == "chief"):
+                # A new chief: every agent tied to this id becomes a manager, so tokens handed out before (a worker may
+                # hold one for a pinned agent) stop working. The admin fetches fresh ones.
+                revoked = self.bus.agents_for_bot(bot_id)
+                tmux = self.bus.worker_backed(revoked)
+                if tmux:
+                    raise ApiError(409, f"agents {', '.join(tmux)} get their messages through a worker (wake tmux); a chief "
+                                        "bot's agent may not. Change their wake to webhook or poll first")
+                self.bus.revoke_new_managers(revoked)
             if not prior:
                 self.s.run("INSERT INTO bots(id, role, created_at, updated_at) VALUES(?,?,?,?)", bot_id, role or "project", t, t)
                 prior = self.s.one("SELECT * FROM bots WHERE id = ?", bot_id)
@@ -2069,7 +2093,10 @@ class Backend:
                 self.s.run("UPDATE notices SET url = ?, notify_version = ? WHERE target = ? AND state = 'pending'",
                            cur["notify_url"], cur["notify_version"], bot_id)
             self.s.run("UPDATE bots SET updated_at = ? WHERE id = ?", t, bot_id)
-        return {"bot": self.public_bot(self.s.one("SELECT * FROM bots WHERE id = ?", bot_id), who)}
+        out = {"bot": self.public_bot(self.s.one("SELECT * FROM bots WHERE id = ?", bot_id), who)}
+        if revoked:
+            out["tokens_revoked"] = revoked  # agent names whose earlier tokens no longer work
+        return out
 
     def public_bot(self, b, who=None):
         full = who is not None and who["role"] == "admin"
@@ -3026,7 +3053,8 @@ class Backend:
         r = self.get_orch(who, name)
         events = self.s.q("SELECT at, type, actor, text FROM orchestrator_events WHERE name = ? AND at >= ? ORDER BY id DESC LIMIT 20",
                           name, r["created_at"] or 0)
-        pending = self.s.one("SELECT id, at, sender FROM orchestrator_messages WHERE name = ? AND delivered_at IS NULL ORDER BY id LIMIT 1", name)
+        pending = self.s.one("SELECT id, at, sender FROM orchestrator_messages WHERE name = ? AND delivered_at IS NULL"
+                             " AND quarantined_at IS NULL ORDER BY id LIMIT 1", name)
         return {"orchestrator": self.shape_orch(r, full=True), "events": events, "pending_message": pending}
 
     def orch_logs(self, who, name, qs):
@@ -3052,7 +3080,8 @@ class Backend:
             r = self.get_orch(who, name)
             if r["desired"] != "running":
                 raise ApiError(409, f"orchestrator {name} is stopped")
-            if self.s.one("SELECT 1 FROM orchestrator_messages WHERE name = ? AND delivered_at IS NULL AND bus_message_id IS NULL", name):
+            if self.s.one("SELECT 1 FROM orchestrator_messages WHERE name = ? AND delivered_at IS NULL AND bus_message_id IS NULL"
+                          " AND quarantined_at IS NULL", name):
                 raise ApiError(409, "one message at a time: the last message has not been delivered yet")
             cur = self.s.run("INSERT INTO orchestrator_messages(name, at, sender, text) VALUES(?,?,?,?)", name, now(), sender, text)
             self.orch_event(name, "message", sender, f"message queued ({len(text)} characters)")
@@ -3073,11 +3102,13 @@ class Backend:
             raise ApiError(400, "resend must be true or false")
         with self.s.tx():
             self.get_orch(who, name)
-            m = self.s.one("SELECT id, delivered_at FROM orchestrator_messages WHERE id = ? AND name = ?", mid, name)
+            m = self.s.one("SELECT id, delivered_at, quarantined_at FROM orchestrator_messages WHERE id = ? AND name = ?", mid, name)
             if not m:
                 raise ApiError(404, f"orchestrator {name} has no message {mid}")
             if m["delivered_at"]:
                 raise ApiError(409, f"message {mid} is already delivered")
+            if m["quarantined_at"] is not None:
+                raise ApiError(409, f"message {mid} has been quarantined from worker delivery")
             if resend:
                 self.s.run("UPDATE orchestrator_messages SET release_count = release_count + 1 WHERE id = ?", mid)
                 self.orch_event(name, "message-released", "admin", f"message {mid} released: it is typed once more")
@@ -3147,7 +3178,7 @@ class Backend:
                                                       f"Last exit: {fresh['last_exit'] or 'unknown'}. Restart it with: "
                                                       f"swarmctl orchestrator restart {name}")
             ack = b.get("delivered_message_id")
-            if isinstance(ack, int) and not isinstance(ack, bool):
+            if not r["deleted_at"] and isinstance(ack, int) and not isinstance(ack, bool) and self.bus.worker_queue_message(name, ack):
                 try:
                     self.bus.on_orchestrator_delivered(ack)
                 except Exception as e:
@@ -3162,8 +3193,7 @@ class Backend:
                                         f"message {ack} typed while the session was busy, after {waited}s (queued by Claude Code)")
             msg = None
             if not r["deleted_at"] and r["desired"] == "running":
-                msg = self.s.one("SELECT id, at, sender, text, release_count AS release FROM orchestrator_messages"
-                                 " WHERE name = ? AND delivered_at IS NULL ORDER BY id LIMIT 1", name)
+                msg = self.bus.worker_queue_message(name)
         return {"desired": "stopped" if r["deleted_at"] else r["desired"], "deleted": bool(r["deleted_at"]),
                 "generation": r["generation"], "restart_generation": r["restart_generation"], "message": msg,
                 "config": {k: r[k] for k in ("project", "repo", "provider", "model", "brief", "relay_agent_name", "session_id")}
@@ -3798,7 +3828,7 @@ def r_bus_retire(api, who, m, qs, body, h):
     return {"ok": True, "name": n}
 
 
-@route("GET", r"/bus/agents/([^/]+)/token", ("admin", "worker"), "The agent's token. Admin: any. Worker token: no Chief agents; the `worker` query is required and the agent's orchestrator must be pinned to that worker name (the name is self-declared: the kit has one shared worker token)")
+@route("GET", r"/bus/agents/([^/]+)/token", ("admin", "worker"), "The agent's token. Admin: any. Worker token: never a manager (any bot_id, name or alias that is a chief bot), the alert agent or a human's agent; the `worker` query is required and the agent's orchestrator must be pinned to that worker name (the name is self-declared: the kit has one shared worker token)")
 def r_bus_token(api, who, m, qs, body, h):
     a = api.bus.resolve(swarm_bus.norm_name(urllib.parse.unquote(m[0])))
     if not a:
@@ -3807,7 +3837,7 @@ def r_bus_token(api, who, m, qs, body, h):
         raise ApiError(410, f"agent {a['name']} is retired")
     if who["role"] != "admin":
         o = api.orch_row(a["orchestrator"]) if a["orchestrator"] else None
-        if not o or swarm_mcp.Caller(api, {"role": "agent", "bot": None, "agent": a}).manager:
+        if not o or api.bus.manager_reason(a):
             raise ApiError(404, "not found")
         if not qs.get("worker"):
             raise ApiError(400, "the worker query (your worker name) is required")
@@ -4142,6 +4172,15 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(body, dict):
                     raise ApiError(400, "body must be a JSON object")
             self.headers.peer = self.client_address[0]
+            if who and who["role"] == "agent":
+                # The token was checked before the body was read. Check it again and freeze the identities it acts as
+                # (name, aliases, bot id; the MCP caller's bot and role) in one write-locked snapshot, so a promotion or alias
+                # change that revoked the token in between can never lend it the new identity.
+                with self.api.s.tx():
+                    who = r["auth"](self.api, self.headers) if r["auth"] else self.api.who(self.headers.get("Authorization"))
+                    if who["role"] != "agent":
+                        raise ApiError(403, "this token cannot do that")
+                    self.api.agent_snapshot(who, mcp=r["fn"] is r_mcp)
             res = r["fn"](self.api, who, match.groups(), qs, body, self.headers)
             if isinstance(res, Reply):
                 return self._send(res.status, res.data)

@@ -119,6 +119,8 @@ class Review:
         if who["role"] in ("admin", "chief"):
             return None
         if who["role"] == "agent":
+            if who.get("ids") is not None:  # frozen with the token check (Backend.agent_snapshot)
+                return set(who["ids"])
             a = who["agent"]
             ids = {a["name"]} | {r["alias"] for r in self.s.q("SELECT alias FROM agent_aliases WHERE name = ?", a["name"])}
             if a.get("bot_id"):

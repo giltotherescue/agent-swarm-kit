@@ -105,7 +105,8 @@ class MigrateFrom071Test(SchemaBase):
                          {"id", "message_id", "transport", "started_at", "finished_at", "ok", "http_status", "error"})
 
     def test_orchestrator_messages_and_tasks_gain_their_columns(self):
-        self.assertIn("bus_message_id", cols(self.conn, "orchestrator_messages"))
+        for name in ("bus_message_id", "quarantined_at"):
+            self.assertIn(name, cols(self.conn, "orchestrator_messages"))
         for name in ("head_sha", "unpushed_commits"):
             self.assertIn(name, cols(self.conn, "tasks"))
 
@@ -121,9 +122,9 @@ class MigrateFrom071Test(SchemaBase):
                          [("steward", 5, "admin", "hello", 6, None), ("steward", 7, "admin", "not delivered yet", None, None)])
         self.assertEqual(self.conn.execute("SELECT value FROM meta WHERE key = 'created_at'").fetchone()[0], "1700000000")
 
-    def test_schema_version_is_9(self):
-        self.assertEqual(sb.SCHEMA_VERSION, 9)
-        self.assertEqual(self.conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()[0], "9")
+    def test_schema_version_is_10(self):
+        self.assertEqual(sb.SCHEMA_VERSION, 10)
+        self.assertEqual(self.conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()[0], "10")
 
     def test_indexes_exist(self):
         idx = {r[0] for r in self.conn.execute("SELECT name FROM sqlite_master WHERE type = 'index'").fetchall()}
@@ -224,7 +225,7 @@ class IdempotentMigrationTest(SchemaBase):
     def test_opening_a_fresh_file_twice_changes_nothing(self):
         self.open_store()
         first = self.snapshot()
-        self.assertEqual(first[2]["schema_version"], "9")
+        self.assertEqual(first[2]["schema_version"], "10")
         self.open_store()
         self.assertEqual(self.snapshot(), first)
 
@@ -301,7 +302,7 @@ class MigrateFromBusWithout0027Test(SchemaBase):
                          [("polisher", "shopbot", "k1", "old message", '{"a": 1}', 1, "delivered", 100, 101, 1, 150, None),
                           ("polisher", "shopbot", None, "failed one", None, 0, "failed", 200, None, 0, None, "HTTP 503")])
         self.assertEqual(self.conn.execute("SELECT message_id, transport, ok, http_status FROM bus_attempts").fetchall(), [(1, "webhook", 1, 200)])
-        self.assertEqual(self.conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()[0], "9")
+        self.assertEqual(self.conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()[0], "10")
 
     def test_old_rows_work_with_the_bus(self):
         """An old delivered message is not held and not noop, so the new queries ignore it; an old queued one stays deliverable."""
