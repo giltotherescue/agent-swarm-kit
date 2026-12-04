@@ -202,15 +202,21 @@ class Bus:
         """Of these agents, the ones whose messages go through a worker (wake tmux, not retired)."""
         return [n for n in names if self.s.one("SELECT 1 FROM agents WHERE name = ? AND wake = 'tmux' AND retired_at IS NULL", n)]
 
-    def worker_queue_message(self, orch, message_id=None):
-        """Select the next deliverable row, or validate a receipt, inside the heartbeat's write transaction."""
+    def worker_queue_routes(self, orch):
+        """Return eligible recipients (in name order) and whether unlinked messages are safe to deliver."""
         recipients = []
         allow_unlinked = True
-        for agent in self.s.q("SELECT * FROM agents WHERE orchestrator = ? AND wake = 'tmux'", orch):
+        for agent in self.s.q("SELECT * FROM agents WHERE orchestrator = ? AND wake = 'tmux' AND retired_at IS NULL"
+                              " ORDER BY name", orch):
             if self.manager_reason(agent):
                 allow_unlinked = False
-            elif agent["retired_at"] is None:
+            else:
                 recipients.append(agent["name"])
+        return recipients, allow_unlinked
+
+    def worker_queue_message(self, orch, message_id=None):
+        """Select the next deliverable row, or validate a receipt, inside the heartbeat's write transaction."""
+        recipients, allow_unlinked = self.worker_queue_routes(orch)
         slots = ",".join("?" for _ in recipients) or "NULL"
         match_id, ids = (" AND om.id = ?", (message_id,)) if message_id is not None else ("", ())
         return self.s.one("SELECT om.id, om.at, om.sender, om.text, om.release_count AS release FROM orchestrator_messages om"
@@ -529,22 +535,24 @@ class Bus:
             live = self.s.one("SELECT * FROM agents WHERE name = ? AND wake = 'tmux' AND orchestrator = ? AND retired_at IS NULL",
                               m["recipient"], a["orchestrator"])
             if not live:
-                return
+                return False
             if self.manager_reason(live):
                 print(f"bus: no tmux copy of message {m['id']} for manager-level agent {live['name']}; it waits in its inbox",
                       file=sys.stderr, flush=True)
-                return
-            self.s.run("INSERT INTO orchestrator_messages(name, at, sender, text, bus_message_id) SELECT ?,?,?,?,? WHERE NOT EXISTS"
-                       " (SELECT 1 FROM orchestrator_messages WHERE bus_message_id = ? AND quarantined_at IS NULL)",
-                       live["orchestrator"], self.now(), str(m["sender"])[:80], f"{head}\n\n{m['body']}", m["id"], m["id"])
+                return False
+            copy = self.s.run("INSERT INTO orchestrator_messages(name, at, sender, text, bus_message_id) SELECT ?,?,?,?,? WHERE NOT EXISTS"
+                              " (SELECT 1 FROM orchestrator_messages WHERE bus_message_id = ? AND quarantined_at IS NULL)",
+                              live["orchestrator"], self.now(), str(m["sender"])[:80], f"{head}\n\n{m['body']}", m["id"], m["id"])
+            return copy.rowcount == 1
 
     def repair_tmux(self, m, a):
-        """Re-enqueue a stored, still queued tmux-wake message whose orchestrator message row is missing. Never raises."""
+        """Return whether a missing tmux copy was inserted. Never raises."""
         try:
             if m and m["state"] == "queued" and not m["noop"] and a and a["wake"] == "tmux" and a["orchestrator"]:
-                self.tmux_enqueue(m, a)
+                return self.tmux_enqueue(m, a)
         except Exception as e:
             self.log("bus tmux repair failed", m and m["id"], e)
+        return False
 
     def repair_stored_tmux(self, dup):
         """Duplicate path: repair for the STORED row's recipient (the duplicate key is sender/client_msg_id only), never the new request's."""
@@ -564,15 +572,12 @@ class Bus:
             self.s.run("INSERT INTO bus_attempts(message_id, transport, started_at, finished_at, ok) VALUES(?, 'tmux', ?, ?, 1)",
                        r["bus_message_id"], t, t)
 
-    def mirror_orchestrator_message(self, name, sender, body, om_id):
-        """A legacy POST /orchestrators/NAME/messages: when an agent points at that orchestrator, record a bus row too."""
-        a = self.s.one("SELECT * FROM agents WHERE orchestrator = ? AND retired_at IS NULL ORDER BY name LIMIT 1", name)
-        if not a:
-            return None
+    def mirror_orchestrator_message(self, recipient, sender, body, om_id):
+        """Record a bus row for a legacy message's eligible worker-queue recipient."""
         sender = clean_from(sender)
         n = self.now()
         mid = self.s.run("INSERT INTO bus_messages(sender, recipient, thread, body, created_at) VALUES(?,?,?,?,?)",
-                         sender, a["name"], dm_thread(sender, a["name"]), body, n).lastrowid
+                         sender, recipient, dm_thread(sender, recipient), body, n).lastrowid
         self.s.run("UPDATE orchestrator_messages SET bus_message_id = ? WHERE id = ?", mid, om_id)
         return mid
 
@@ -852,16 +857,18 @@ class Bus:
             except Exception as e:
                 print("bus episode check failed", repr(e), file=sys.stderr, flush=True)
         # Repair: a stored tmux-wake message whose orchestrator message row is missing (dispatch failed after the row committed).
-        for m in self.s.q("SELECT m.* FROM bus_messages m JOIN agents a ON a.name = m.recipient AND a.wake = 'tmux' AND a.orchestrator IS NOT NULL"
-                          " AND a.kind != 'human' AND a.name != ? AND NOT EXISTS (SELECT 1 FROM bots b WHERE b.role = 'chief' AND"
+        for m in self.s.q("SELECT m.* FROM bus_messages m JOIN agents a ON a.name = m.recipient AND a.wake = 'tmux' AND a.orchestrator != ''"
+                          " AND a.retired_at IS NULL AND a.kind != 'human' AND a.name != ?"
+                          " AND NOT EXISTS (SELECT 1 FROM agent_aliases WHERE name = a.name AND alias = ?)"
+                          " AND NOT EXISTS (SELECT 1 FROM bots b WHERE b.role = 'chief' AND"
                           " (lower(b.id) = a.name OR lower(b.id) = lower(a.bot_id) OR lower(b.id) IN"
                           " (SELECT alias FROM agent_aliases WHERE name = a.name)))"
                           " WHERE m.state = 'queued' AND m.noop = 0 AND m.created_at <= ? AND NOT EXISTS"
                           " (SELECT 1 FROM orchestrator_messages o WHERE o.bus_message_id = m.id AND o.quarantined_at IS NULL)"
                           " ORDER BY m.id LIMIT 50",
-                          self.alert_agent, n - 30):
-            self.repair_tmux(m, self.s.one("SELECT * FROM agents WHERE name = ?", m["recipient"]))
-            stats["tmux_repaired"] = stats.get("tmux_repaired", 0) + 1
+                          self.alert_agent, self.alert_agent, n - 30):
+            if self.repair_tmux(m, self.s.one("SELECT * FROM agents WHERE name = ?", m["recipient"])):
+                stats["tmux_repaired"] = stats.get("tmux_repaired", 0) + 1
         # Episode discovery: queued mail from a non-system sender and no open episode (the write at send time failed). Webhook agents are
         # excluded (failed delivery starts theirs); humans never alert.
         for x in self.s.q("SELECT DISTINCT a.name FROM agents a JOIN bus_messages m ON m.recipient = a.name AND m.state = 'queued' AND m.noop = 0"

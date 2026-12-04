@@ -643,6 +643,32 @@ class TmuxTest(BusCase):
         inbox = self.get("/bus/inbox", "polisher")["messages"]
         self.assertEqual([(m["id"], m["body"]) for m in inbox], [(private, "private plan")])
 
+    def test_retired_protected_agent_does_not_block_unlinked_admin_messages(self):
+        self.api.s.run("UPDATE agents SET kind = 'human' WHERE name = 'polisher'")
+        self.b.req("DELETE", "/bus/agents/polisher")
+        out = self.b.req("POST", "/orchestrators/polisher/messages", {"text": "first"})
+        self.assertNotIn("bus_id", out)
+        self.assertEqual(beat(self.b, "polisher")["message"]["id"], out["id"])
+        self.assertIsNone(beat(self.b, "polisher", delivered_message_id=out["id"])["message"])
+        self.b.req("POST", "/orchestrators/polisher/messages", {"text": "next"})
+
+    def test_admin_message_mirrors_to_first_eligible_agent_not_manager_or_poll_agent(self):
+        for name, wake in (("aa-manager", "tmux"), ("bb-poll", "poll")):
+            self.b.req("PUT", f"/bus/agents/{name}", {"kind": "orchestrator", "wake": wake,
+                                                     "orchestrator": "polisher"}, expect=201)
+        self.api.s.run("UPDATE agents SET kind = 'human' WHERE name = 'aa-manager'")
+        out = self.b.req("POST", "/orchestrators/polisher/messages", {"text": "for the pane"})
+        self.assertEqual(self.msg(out["bus_id"])["recipient"], "polisher")
+        self.assertEqual(beat(self.b, "polisher")["message"]["id"], out["id"])
+        self.assertIsNone(beat(self.b, "polisher", delivered_message_id=out["id"])["message"])
+        self.assertEqual(self.msg(out["bus_id"])["state"], "delivered")
+
+    def test_admin_message_to_protected_route_is_refused_without_queueing(self):
+        self.api.s.run("UPDATE agents SET kind = 'human' WHERE name = 'polisher'")
+        self.b.req("POST", "/orchestrators/polisher/messages", {"text": "for the pane"}, expect=409)
+        self.assertEqual(self.rows("SELECT * FROM orchestrator_messages"), [])
+        self.assertEqual(self.count(), 0)
+
     def test_wrong_queue_copy_cannot_ride_or_ack_and_rebinding_gets_a_fresh_copy(self):
         self.add_orch("second")
         mid = self.send("chief", expect=201, to="polisher", body="move me")["id"]
