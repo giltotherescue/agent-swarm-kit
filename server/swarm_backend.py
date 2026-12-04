@@ -281,7 +281,9 @@ MIGRATE_COLUMNS = {
     "agents": [("digest_minutes", "INTEGER NOT NULL DEFAULT 60"), ("last_digest_at", "INTEGER"), ("unreachable_since", "INTEGER"),
                ("alerted_at", "INTEGER"), ("escalated_at", "INTEGER"),
                # Review queue port: a poll agent's declared check-in window (minutes); reachability allows that long.
-               ("poll_window_minutes", "INTEGER")],
+               ("poll_window_minutes", "INTEGER"),
+               # Set once an agent is manager-level and never cleared: its history stays off worker delivery after a demotion.
+               ("protected_at", "INTEGER")],
     "bus_messages": [("wake", "TEXT"), ("held", "INTEGER NOT NULL DEFAULT 0"), ("noop", "INTEGER NOT NULL DEFAULT 0"),
                      ("reply_expected", "INTEGER NOT NULL DEFAULT 0"),
                      # 0.8.2: informational messages (bus send --fyi) are actionable = 0; every older row and unmarked message is 1.
@@ -326,7 +328,7 @@ CREATE INDEX IF NOT EXISTS autonomy_rules_project ON autonomy_rules(project, sco
 
 # Bumped when the schema changes. 3 = project log (0.3.0). 4 = typed log records, rules, chains (0.3.0).
 # 7 = orchestrators (0.7.0). 8 = agent bus and wake policy (0.8.0). 9 = needs, siblings, safety, earned autonomy (0.9.0).
-# 10 = quarantine for retired orchestrator message copies.
+# 10 = quarantine for retired orchestrator message copies; agents.protected_at (the sticky manager-level mark).
 SCHEMA_VERSION = 10
 ACTIVITY_KINDS = ("activity", "shipped", "blocked", "decision")
 # Reserved owner for scripts/smoke-test.sh. Finish notices for it are dropped unless a bot with this id is registered.
@@ -729,6 +731,7 @@ class Backend:
         self.siblings = swarm_siblings.Siblings(self)
         self.safety = swarm_safety.Safety(self)
         self.autonomy = swarm_autonomy.Autonomy(self)
+        self.bus.mark_existing_managers()
 
     # ---------- auth ----------
     def who(self, header):
@@ -2070,14 +2073,18 @@ class Backend:
                                         "bot's agent may not. Change their wake to webhook or poll first")
                 self.bus.revoke_new_managers(revoked)
             elif role and role != "chief" and same and same["role"] == "chief":
-                # A demotion makes a legacy tmux agent ordinary without a route change: quarantine what it held back first,
-                # or the heartbeat would hand manager-era copies and unlinked rows to the worker.
-                self.bus.quarantine_protected(self.bus.agents_for_bot(bot_id), t)
+                # A demotion never makes these agents ordinary for worker delivery: mark them first (protected_at is
+                # sticky), and quarantine what a legacy tmux route held back so an admin can read it.
+                tied = self.bus.agents_for_bot(bot_id)
+                self.bus.mark_protected(tied, t)
+                self.bus.quarantine_protected(tied, t)
             if not prior:
                 self.s.run("INSERT INTO bots(id, role, created_at, updated_at) VALUES(?,?,?,?)", bot_id, role or "project", t, t)
                 prior = self.s.one("SELECT * FROM bots WHERE id = ?", bot_id)
             if role:
                 self.s.run("UPDATE bots SET role = ? WHERE id = ?", role, bot_id)
+                if role == "chief":
+                    self.bus.mark_protected(self.bus.agents_for_bot(bot_id), t)
             changed = False
             if url is not None and (url or None) != prior["notify_url"]:
                 self.s.run("UPDATE bots SET notify_url = ? WHERE id = ?", url or None, bot_id)
@@ -2995,8 +3002,9 @@ class Backend:
             f = self.orch_fields(b)
             old = self.s.one("SELECT name FROM orchestrators WHERE name = ?", name)
             if old:  # a deleted record with the same name: its events stay, the row is replaced
+                self.hold_back_before_delete(name)
                 self.s.run("DELETE FROM orchestrators WHERE name = ?", name)
-                self.s.run("DELETE FROM orchestrator_messages WHERE name = ?", name)
+                self.s.run("DELETE FROM orchestrator_messages WHERE name = ? AND quarantined_at IS NULL", name)
             desired = "running" if b.get("start") else "stopped"
             self.s.run("INSERT INTO orchestrators(name, worker_id, project, repo, owner_bot_id, provider, model, brief, secret_bundles,"
                        " relay_agent_name, desired, state, tmux_session, created_at, updated_at, desired_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -3043,7 +3051,9 @@ class Backend:
                     raise ApiError(409, f"orchestrator {name} is still {r['state']}; wait until swarmctl orchestrator status "
                                         f"{name} shows stopped, then delete it")
                 self.s.run("UPDATE orchestrators SET deleted_at = ?, updated_at = ? WHERE name = ?", now(), now(), name)
-                self.s.run("DELETE FROM orchestrator_messages WHERE name = ? AND delivered_at IS NULL", name)
+                # Quarantined rows stay: an unlinked one has no other copy (GET /orchestrators/NAME/quarantined).
+                self.hold_back_before_delete(name)
+                self.s.run("DELETE FROM orchestrator_messages WHERE name = ? AND delivered_at IS NULL AND quarantined_at IS NULL", name)
             self.orch_event(name, f"{action}-requested", "admin")
         return {"orchestrator": self.shape_orch(self.orch_row(name)) if action != "delete" else None, "action": action}
 
@@ -3059,7 +3069,40 @@ class Backend:
                           name, r["created_at"] or 0)
         pending = self.s.one("SELECT id, at, sender FROM orchestrator_messages WHERE name = ? AND delivered_at IS NULL"
                              " AND quarantined_at IS NULL ORDER BY id LIMIT 1", name)
-        return {"orchestrator": self.shape_orch(r, full=True), "events": events, "pending_message": pending}
+        held = self.s.one("SELECT COUNT(*) AS n FROM orchestrator_messages WHERE name = ? AND delivered_at IS NULL"
+                          " AND quarantined_at IS NOT NULL", name)["n"]
+        return {"orchestrator": self.shape_orch(r, full=True), "events": events, "pending_message": pending,
+                "quarantined_messages": held}
+
+    def hold_back_before_delete(self, name):
+        """Before pending rows are deleted: unlinked rows a protected tmux agent is holding back have no other copy, so
+        quarantine them (admin-readable) instead of losing them."""
+        _, allow_unlinked = self.bus.worker_queue_routes(name)
+        if not allow_unlinked:
+            n = self.s.run("UPDATE orchestrator_messages SET quarantined_at = ? WHERE name = ? AND delivered_at IS NULL"
+                           " AND quarantined_at IS NULL AND bus_message_id IS NULL", now(), name).rowcount
+            if n:
+                self.orch_event(name, "messages-quarantined", "admin", f"{n} held-back message(s) kept for an admin before "
+                                                                       "the delete: swarmctl orchestrator quarantined NAME")
+
+    def orch_quarantined(self, who, name):
+        """Admin only: messages taken off worker delivery (a protected agent moved, retired or was demoted). Unlinked
+        ones have no copy in any bus inbox, so this is their only reader. Works after the orchestrator is deleted."""
+        self.need(who, "admin")
+        if not ORCH_NAME_RE.match(name or ""):
+            raise ApiError(404, "no such orchestrator")
+        rows = self.s.q("SELECT id, at, sender, text, bus_message_id, quarantined_at FROM orchestrator_messages"
+                        " WHERE name = ? AND delivered_at IS NULL AND quarantined_at IS NOT NULL ORDER BY id", name)
+        return {"name": name, "messages": rows}
+
+    def orch_discard(self, who, name, mid):
+        """Admin only: drop one quarantined message after reading it. Its bus original (if any) is not touched."""
+        self.need(who, "admin")
+        with self.s.tx():
+            if not self.s.run("DELETE FROM orchestrator_messages WHERE id = ? AND name = ? AND delivered_at IS NULL"
+                              " AND quarantined_at IS NOT NULL", mid, name).rowcount:
+                raise ApiError(404, f"orchestrator {name} has no quarantined message {mid}")
+        return {"id": mid, "discarded": True}
 
     def orch_logs(self, who, name, qs):
         r = self.get_orch(who, name)
@@ -3750,6 +3793,19 @@ def r_orch_release(api, who, m, qs, body, h):
     return api.orch_release(who, m[0], int(m[1]), body)
 
 
+@route("GET", r"/orchestrators/([^/]+)/quarantined", ("admin",), "Messages taken off worker delivery when a protected agent "
+       "moved, retired or was demoted (unlinked ones exist nowhere else). Also after the orchestrator is deleted")
+def r_orch_quarantined(api, who, m, qs, body, h):
+    return api.orch_quarantined(who, m[0])
+
+
+@route("POST", r"/orchestrators/([^/]+)/quarantined/([^/]+)/discard", ("admin",), "Drop one quarantined message after reading it")
+def r_orch_discard(api, who, m, qs, body, h):
+    if not (m[1].isascii() and m[1].isdigit() and len(m[1]) <= 18):
+        raise ApiError(404, "no such message")
+    return api.orch_discard(who, m[0], int(m[1]))
+
+
 @route("POST", r"/worker/orchestrators/([^/]+)/heartbeat", ("worker",), "Supervisor on the pinned worker only: report state and the "
        "terminal tail, get the desired state, settings and one pending message")
 def r_orch_heartbeat(api, who, m, qs, body, h):
@@ -3835,12 +3891,14 @@ def r_bus_put_agent(api, who, m, qs, body, h):
     return Reply(*api.bus.put_agent(swarm_bus.norm_name(urllib.parse.unquote(m[0])), body))
 
 
-@route("DELETE", r"/bus/agents/([^/]+)", ("admin",), "Retire an agent. Its history stays")
+@route("DELETE", r"/bus/agents/([^/]+)", ("admin",), "Retire an agent. Its history stays; `quarantined` counts the worker-queue "
+       "messages taken off delivery")
 def r_bus_retire(api, who, m, qs, body, h):
     n = swarm_bus.norm_name(urllib.parse.unquote(m[0]))
-    if not api.bus.retire(n):
+    out = api.bus.retire(n)
+    if out is None:
         raise ApiError(404, "not found")
-    return {"ok": True, "name": n}
+    return {"ok": True, "name": n, **out}
 
 
 @route("GET", r"/bus/agents/([^/]+)/token", ("admin", "worker"), "The agent's token. Admin: any. Worker token: never a manager (any bot_id, name or alias that is a chief bot), the alert agent or a human's agent; the `worker` query is required and the agent's orchestrator must be pinned to that worker name (the name is self-declared: the kit has one shared worker token)")

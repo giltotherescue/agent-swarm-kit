@@ -681,16 +681,31 @@ class TmuxTest(BusCase):
             self.assertIsNone(row["delivered_at"])
         self.assertEqual(self.msg(private)["state"], "queued")
 
-    def test_losing_protection_in_place_quarantines_what_the_agent_held(self):
-        """A legacy human tmux agent becomes an ordinary orchestrator agent on the same route: no route change, but the
-        rows it held back are manager-era and must not reach the worker."""
+    def _worker_token(self, name, expect=200):
+        return self.b.req("GET", f"/bus/agents/{name}/token?worker=w1", tok=WORKER, expect=expect)
+
+    def test_losing_protection_in_place_is_refused_and_keeps_rows_held(self):
+        """A legacy human tmux agent may not turn ordinary on its route: that would let the worker fetch its token (its
+        whole inbox history) and let the repair sweep rebuild copies of mail sent while it was protected."""
         private, copy, unlinked = self._held_rows()
         self.api.s.run("UPDATE agents SET kind = 'human' WHERE name = 'polisher'")
         self.assertIsNone(beat(self.b, "polisher")["message"])
-        self.b.req("PUT", "/bus/agents/polisher", {"kind": "orchestrator"})
+        err = self.b.req("PUT", "/bus/agents/polisher", {"kind": "orchestrator"}, expect=409)["error"]
+        self.assertIn("former manager-level agent", err)
+        self.assertIsNone(beat(self.b, "polisher")["message"])
+        self.assertEqual(self.msg(private)["state"], "queued")
+        # Off the worker route first, then ordinary: still never back on tmux, and never a worker-fetchable token.
+        self.b.req("PUT", "/bus/agents/polisher", {"wake": "poll"})
         self._assert_quarantined(private, copy, unlinked)
+        self.b.req("PUT", "/bus/agents/polisher", {"kind": "orchestrator"})
+        self.b.req("PUT", "/bus/agents/polisher", {"wake": "tmux", "orchestrator": "polisher"}, expect=409)
+        self._worker_token("polisher", expect=404)
+        self.assertIsNotNone(self.agent("polisher")["protected_at"])
+        # A fresh identity takes over worker delivery with no history.
+        self.b.req("PUT", "/bus/agents/polisher-2", {"kind": "orchestrator", "wake": "tmux", "orchestrator": "polisher"}, expect=201)
+        self.assertTrue(self._worker_token("polisher-2")["token"])
 
-    def test_demoting_a_chief_bot_quarantines_its_legacy_tmux_agents_rows(self):
+    def test_demoting_a_chief_bot_keeps_its_agents_history_off_the_worker(self):
         self.b.req("PUT", "/bus/agents/polisher", {"aliases": ["boss-bot"]})
         private, copy, unlinked = self._held_rows()
         self.b.bot("boss-bot")
@@ -698,8 +713,65 @@ class TmuxTest(BusCase):
         self.assertIsNone(beat(self.b, "polisher")["message"])
         self.b.req("PUT", "/bots/boss-bot", {"role": "project"})
         self._assert_quarantined(private, copy, unlinked)
-        out = self.b.req("POST", "/orchestrators/polisher/messages", {"text": "after demotion"})
-        self.assertEqual(beat(self.b, "polisher")["message"]["id"], out["id"])
+        self.assertNotIn("tmux_repaired", self.flush(MIN))   # no rebuilt copy of the manager-era message
+        self.assertEqual(self.rows("SELECT id FROM orchestrator_messages WHERE bus_message_id = ? AND quarantined_at IS NULL",
+                                   private), [])
+        self.assertIsNone(beat(self.b, "polisher")["message"])
+        self._worker_token("polisher", expect=404)
+        self.b.req("POST", "/orchestrators/polisher/messages", {"text": "after demotion"}, expect=409)
+        self.assertEqual(self.b.req("GET", "/orchestrators/polisher")["quarantined_messages"], 2)
+
+    def test_promotion_then_demotion_keeps_the_mark(self):
+        self.b.req("PUT", "/bus/agents/helper", {"kind": "bot", "wake": "poll", "aliases": ["lead-bot"]}, expect=201)
+        self._worker_token("helper", expect=404)   # no orchestrator: never fetchable anyway
+        self.b.bot("lead-bot", role="chief")
+        self.assertIsNotNone(self.agent("helper")["protected_at"])
+        self.b.req("PUT", "/bots/lead-bot", {"role": "project"})
+        self.b.req("PUT", "/bus/agents/helper", {"wake": "tmux", "orchestrator": "polisher"}, expect=409)
+
+    def test_startup_marks_legacy_manager_agents(self):
+        """Rows from before the mark (or the alert agent of an older environment) are marked when the backend starts."""
+        self.api.s.run("UPDATE agents SET kind = 'human', protected_at = NULL WHERE name = 'polisher'")
+        self.bus.mark_existing_managers()
+        self.api.s.run("UPDATE agents SET kind = 'orchestrator' WHERE name = 'polisher'")   # e.g. a later env change
+        self._worker_token("polisher", expect=404)
+        self.assertIsNone(beat(self.b, "polisher")["message"])
+
+    def test_quarantined_messages_are_counted_readable_by_admin_and_survive_delete(self):
+        private, copy, unlinked = self._held_rows()
+        self.api.s.run("UPDATE agents SET kind = 'human' WHERE name = 'polisher'")
+        self.assertEqual(self.b.req("DELETE", "/bus/agents/polisher")["quarantined"], 2)
+        self.assertEqual(self.b.req("GET", "/orchestrators/polisher")["quarantined_messages"], 2)
+        ev = [e for e in self.b.req("GET", "/orchestrators/polisher")["events"] if e["type"] == "messages-quarantined"]
+        self.assertEqual(len(ev), 1)
+        self.assertNotIn("private plan", ev[0]["text"])
+        q = self.b.req("GET", "/orchestrators/polisher/quarantined")["messages"]
+        self.assertEqual([(x["id"], x["bus_message_id"]) for x in q], [(copy, private), (unlinked, None)])
+        self.assertEqual(q[1]["text"], "older unlinked message")
+        for tok in (self.tok["chief"], WORKER):
+            self.assertIn(self.b.call("GET", "/orchestrators/polisher/quarantined", tok=tok)[0], (401, 403, 404))
+        self.b.req("POST", "/orchestrators/polisher/stop")
+        beat(self.b, "polisher", state="stopped")
+        self.b.req("POST", "/orchestrators/polisher/delete")
+        q = self.b.req("GET", "/orchestrators/polisher/quarantined")["messages"]
+        self.assertEqual([x["id"] for x in q], [copy, unlinked], "an orchestrator delete keeps them")
+        self.b.req("POST", f"/orchestrators/polisher/quarantined/{unlinked}/discard")
+        self.b.req("POST", f"/orchestrators/polisher/quarantined/{unlinked}/discard", expect=404)
+        self.assertEqual([x["id"] for x in self.b.req("GET", "/orchestrators/polisher/quarantined")["messages"]], [copy])
+        self.assertEqual(self.msg(private)["state"], "queued")
+
+    def test_deleting_an_orchestrator_keeps_rows_a_protected_agent_holds_back(self):
+        _, _, unlinked = self._held_rows()
+        self.api.s.run("UPDATE agents SET kind = 'human' WHERE name = 'polisher'")
+        self.b.req("POST", "/orchestrators/polisher/stop")
+        beat(self.b, "polisher", state="stopped")
+        self.b.req("POST", "/orchestrators/polisher/delete")
+        q = self.b.req("GET", "/orchestrators/polisher/quarantined")["messages"]
+        self.assertIn(unlinked, [x["id"] for x in q])
+        self.add_orch("polisher")   # re-created with the same name: still kept, still never served
+        self.assertIn(unlinked, [x["id"] for x in self.b.req("GET", "/orchestrators/polisher/quarantined")["messages"]])
+        self.assertIsNone(beat(self.b, "polisher")["message"])
+        self.assertEqual(self.b.call("POST", "/orchestrators/polisher/quarantined/99999999999999999999/discard")[0], 404)
 
     def test_retiring_an_ordinary_agent_keeps_unlinked_rows_and_quarantines_its_copies(self):
         mid = self.send("chief", expect=201, to="polisher", body="for the pane")["id"]

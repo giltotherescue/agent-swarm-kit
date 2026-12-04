@@ -38,7 +38,12 @@ Upgrade checklist:
   off `wake tmux` (to `webhook` or `poll`). Heartbeats neither return nor acknowledge those agents' worker queue copies.
   Moving an agent off the old route, or retiring it (`DELETE /bus/agents/NAME`), quarantines pending copies without marking the original bus messages delivered;
   use the agent's trusted inbox or webhook to pick them up. Unlinked legacy messages on a protected agent's old
-  orchestrator are also quarantined because their recipient cannot be verified.
+  orchestrator are also quarantined because their recipient cannot be verified. Read those with
+  `swarmctl orchestrator quarantined NAME` (admin; they survive an orchestrator delete) and drop each with
+  `swarmctl orchestrator discard NAME ID`.
+- Manager-level stays recorded (`protected_at`): a demoted Chief or a former human agent never gets `wake tmux` or a
+  worker-fetched token again. Register a new agent name for worker delivery. The backend marks today's manager-level
+  agents when it starts, so start the upgraded backend once before you change `SWARM_BUS_ALERT_AGENT`.
 - Rotate (`swarmctl bus token NAME --rotate`) every Chief, alert and human agent that was ever pinned to a worker: tokens
   handed out before this change are only revoked by a later promotion or alias change, or by a rotation.
 - When you change `SWARM_BUS_ALERT_AGENT`, rotate the new alert agent's token at the same time.

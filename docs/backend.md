@@ -110,6 +110,8 @@ The table below is generated from the code (`python3 server/swarm_backend.py --p
 | GET | `/orchestrators/ID/logs` | yes | yes | yes | no | no | no | The last lines of its terminal (`lines`, up to 500), secret-scanned. Bot: own only |
 | POST | `/orchestrators/ID/messages` | yes | yes | yes | no | no | no | Queue one message (`text`, up to 4000 characters); typed into the session when the agent is idle. One at a time. Bot: own only |
 | POST | `/orchestrators/ID/messages/ID/release` | yes | no | no | no | no | no | After a delivery-unknown event: mark the message delivered (default), or `resend: true` to have the supervisor type it once more |
+| GET | `/orchestrators/ID/quarantined` | yes | no | no | no | no | no | Messages taken off worker delivery when a protected agent moved, retired or was demoted (unlinked ones exist nowhere else). Also after the orchestrator is deleted |
+| POST | `/orchestrators/ID/quarantined/ID/discard` | yes | no | no | no | no | no | Drop one quarantined message after reading it |
 | POST | `/worker/orchestrators/ID/heartbeat` | no | no | no | yes | no | no | Supervisor on the pinned worker only: report state and the terminal tail, get the desired state, settings and one pending message |
 | GET | `/notices` | yes | yes | no | no | no | no | The last 100 deliveries with state and last error |
 | POST | `/bus/send` | yes | no | no | no | no | yes | Send a direct message to an agent (`to`, `body`, `thread`, `client_msg_id`, `urgent`, `actionable`, `noop`, `reply_expected`, `meta`). Stored first, then woken. Admin sets `from` |
@@ -119,7 +121,7 @@ The table below is generated from the code (`python3 server/swarm_backend.py --p
 | GET | `/bus/threads/ID` | yes | no | no | no | no | yes | The last messages of a thread (`limit`, up to 100). Agent: only ones it sent or received |
 | GET | `/bus/agents` | yes | no | no | no | no | yes | Agents with kind, wake, aliases and whether they are reachable |
 | PUT | `/bus/agents/ID` | yes | no | no | no | no | no | Register or change an agent (`kind`, `wake`, `bot_id`, `orchestrator`, `description`, `aliases`, `notices`, `digest_minutes`, `poll_window_minutes`) |
-| DELETE | `/bus/agents/ID` | yes | no | no | no | no | no | Retire an agent. Its history stays |
+| DELETE | `/bus/agents/ID` | yes | no | no | no | no | no | Retire an agent. Its history stays; `quarantined` counts the worker-queue messages taken off delivery |
 | GET | `/bus/agents/ID/token` | yes | no | no | yes | no | no | The agent's token. Admin: any. Worker token: never a manager (any bot_id, name or alias that is a chief bot), the alert agent or a human's agent; the `worker` query is required and the agent's orchestrator must be pinned to that worker name (the name is self-declared: the kit has one shared worker token) |
 | POST | `/bus/agents/ID/token/rotate` | yes | no | no | no | no | no | Revoke every token of the agent and return a new one |
 | GET | `/bus` | yes | no | no | no | no | no | Plain HTML view of agents and the last 100 messages. Read only; admin token only (a reverse proxy makes every request look like loopback, so there is no loopback exception) |

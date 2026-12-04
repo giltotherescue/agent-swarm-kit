@@ -14,11 +14,22 @@ See docs/updating-the-kit.md for how to update.
   and protected recipients before applying its batch limit and counts only copies it actually inserts.
 - Retiring a bus agent (`DELETE /bus/agents/NAME`) is a route change too: in one transaction it quarantines the
   agent's pending worker queue copies and, for a legacy manager-level agent, the unlinked rows it was holding back, so
-  they never reach the worker once the agent is gone. The original bus messages stay queued in its inbox.
-- A legacy manager-level tmux agent that stops being manager-level in place (its Chief bot is demoted to `project`,
-  or its kind or Chief alias is changed while it stays on `wake tmux`) gets the same quarantine first, so rows it held
-  back while protected are not handed to the worker. After that it is an ordinary agent: still-queued inbox messages get
-  fresh copies on its route, as for any ordinary agent a worker may hold the token of.
+  they never reach the worker once the agent is gone. The original bus messages stay queued in its inbox. The reply
+  counts them (`quarantined`), and the orchestrator's events record the count.
+- Quarantined messages are recoverable: `swarmctl orchestrator quarantined NAME` (admin, `GET
+  /orchestrators/NAME/quarantined`) shows them, including unlinked legacy rows that exist nowhere else, and
+  `swarmctl orchestrator discard NAME ID` drops one after reading. `swarmctl orchestrator status` shows the count.
+  Deleting or re-creating an orchestrator keeps its quarantined rows.
+- Manager-level is now sticky for worker delivery (`agents.protected_at`, set at startup for existing agents and whenever
+  an agent becomes manager-level). A demoted Chief's agents, or an agent whose human kind or Chief alias is removed, stay
+  off `wake tmux` and keep refusing the worker token fetch, because that token reads the whole inbox history and the
+  repair sweep would rebuild copies of mail sent while it was protected. A Chief demotion quarantines what a legacy tmux
+  route held back. Changing such an agent in place on `wake tmux` is refused (409). To give an orchestrator worker
+  delivery again, register a new agent name.
+  The mark covers agents that are manager-level when the upgraded backend first starts, and every change after that.
+  An agent demoted on an older version is not marked: rotate its token and move it to a new name if it ever was a Chief.
+- Deleting or re-creating an orchestrator first quarantines the unlinked rows a protected tmux agent is holding back,
+  instead of deleting them.
 - A legacy `POST /orchestrators/NAME/messages` whose bus mirror fails halfway now rolls the mirror back, so the repair
   sweep can no longer queue a second copy of the same text. The repair sweep also skips agents whose orchestrator was
   deleted, before its batch limit, instead of re-creating copies no worker will ever fetch.
