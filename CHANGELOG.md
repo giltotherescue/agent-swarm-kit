@@ -16,6 +16,9 @@ See docs/updating-the-kit.md for how to update.
   agent's pending worker queue copies and, for a legacy manager-level agent, the unlinked rows it was holding back, so
   they never reach the worker once the agent is gone. The original bus messages stay queued in its inbox. The reply
   counts them (`quarantined`), and the orchestrator's events record the count.
+- Before accepting worker heartbeats, the upgraded backend quarantines pending unlinked messages left behind by
+  identifiable retired manager-level tmux agents. This one-time repair includes messages from the retirement second
+  (the old timestamps cannot distinguish order within that second) and leaves later messages alone.
 - Quarantined messages are recoverable: `swarmctl orchestrator quarantined NAME` (admin, `GET
   /orchestrators/NAME/quarantined`) shows them, including unlinked legacy rows that exist nowhere else, and
   `swarmctl orchestrator discard NAME ID` drops one after reading. `swarmctl orchestrator status` shows the count.

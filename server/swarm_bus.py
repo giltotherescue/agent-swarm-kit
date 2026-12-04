@@ -216,10 +216,24 @@ class Bus:
                 self.s.run("UPDATE agents SET protected_at = ? WHERE name = ?", t, n)
 
     def mark_existing_managers(self):
-        """At startup: mark every agent that is manager-level today (legacy rows from before the mark, and the current
-        alert agent, which an environment change can later make ordinary)."""
+        """Before serving workers, mark managers (including the current alert agent) and repair legacy retirements."""
         with self.s.tx():
             self.mark_protected([r["name"] for r in self.s.q("SELECT name FROM agents WHERE protected_at IS NULL")])
+            self._backfill_retired_worker_messages()
+
+    def _backfill_retired_worker_messages(self):
+        """Once per database, quarantine unlinked messages an older retire handler could leave behind. Take rows from
+        the retirement second too: the old timestamps cannot tell which came first. A later startup must not sweep up
+        same-second messages posted after the new, atomic retire handler has already cleared the route."""
+        key = "bus_retired_route_quarantine_v1"
+        if self.s.one("SELECT 1 FROM meta WHERE key = ?", key):
+            return
+        t = self.now()
+        self.s.run("UPDATE orchestrator_messages SET quarantined_at = ?"
+                   " WHERE bus_message_id IS NULL AND delivered_at IS NULL AND quarantined_at IS NULL"
+                   " AND EXISTS (SELECT 1 FROM agents WHERE wake = 'tmux' AND protected_at IS NOT NULL"
+                   " AND orchestrator = orchestrator_messages.name AND orchestrator_messages.at <= retired_at)", t)
+        self.s.run("INSERT INTO meta(key, value) VALUES(?, ?)", key, str(t))
 
     def worker_backed(self, names):
         """Of these agents, the ones whose messages go through a worker (wake tmux, not retired)."""

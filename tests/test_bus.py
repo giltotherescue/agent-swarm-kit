@@ -737,6 +737,44 @@ class TmuxTest(BusCase):
         self._worker_token("polisher", expect=404)
         self.assertIsNone(beat(self.b, "polisher")["message"])
 
+    def test_startup_quarantines_legacy_unlinked_messages_on_retired_protected_routes(self):
+        store = self.api.s
+        store.run("DELETE FROM meta WHERE key = 'bus_retired_route_quarantine_v1'")
+        store.run("UPDATE agents SET kind = 'human', retired_at = ? WHERE name = 'polisher'", self.t0)
+        self.add_orch("helper")
+        store.run("UPDATE agents SET wake = 'tmux', orchestrator = 'helper', retired_at = ? WHERE name = 'quiet'", self.t0)
+
+        def legacy_message(route, at, text, delivered_at=None):
+            return store.run("INSERT INTO orchestrator_messages(name, at, sender, text, delivered_at) VALUES(?,?,?,?,?)",
+                             route, at, "admin", text, delivered_at).lastrowid
+
+        older = legacy_message("polisher", self.t0 - 1, "old held message")
+        boundary = legacy_message("polisher", self.t0, "same second as retirement")
+        newer = legacy_message("polisher", self.t0 + 1, "after retirement")
+        delivered = legacy_message("polisher", self.t0 - 2, "already delivered", self.t0 - 1)
+        ordinary = legacy_message("helper", self.t0 - 1, "ordinary route")
+
+        sb.Backend(store, self.api.public_url, self.api.keys)
+
+        self.assertIsNotNone(self.agent("polisher")["protected_at"])
+        self.assertEqual(beat(self.b, "polisher")["message"]["id"], newer)
+        for mid in (older, boundary):
+            self.assertEqual(beat(self.b, "polisher", delivered_message_id=mid)["message"]["id"], newer)
+            self.assertIsNone(store.one("SELECT delivered_at FROM orchestrator_messages WHERE id = ?", mid)["delivered_at"])
+        self.assertEqual(beat(self.b, "helper")["message"]["id"], ordinary)
+        held = self.get("/orchestrators/polisher/quarantined")["messages"]
+        self.assertEqual({row["id"]: row["text"] for row in held},
+                         {older: "old held message", boundary: "same second as retirement"})
+        self.assertIsNone(store.one("SELECT quarantined_at FROM orchestrator_messages WHERE id = ?", delivered)["quarantined_at"])
+
+        self.assertIsNone(beat(self.b, "polisher", delivered_message_id=newer)["message"])
+        self.b.req("PUT", "/bus/agents/helper", {"kind": "orchestrator", "wake": "tmux", "orchestrator": "helper"}, expect=201)
+        store.run("UPDATE agents SET kind = 'human' WHERE name = 'helper'")
+        self.b.req("DELETE", "/bus/agents/helper")
+        after_retire = legacy_message("helper", self.agent("helper")["retired_at"], "new message within retirement second")
+        sb.Backend(store, self.api.public_url, self.api.keys)
+        self.assertEqual(beat(self.b, "helper")["message"]["id"], after_retire)
+
     def test_quarantined_messages_are_counted_readable_by_admin_and_survive_delete(self):
         private, copy, unlinked = self._held_rows()
         self.api.s.run("UPDATE agents SET kind = 'human' WHERE name = 'polisher'")
