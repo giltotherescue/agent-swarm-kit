@@ -1,17 +1,46 @@
 name: tests
 on:
+  # Branch work is tested through its pull request (drafts included); pushes test only main, so a push to a PR
+  # branch starts one run, not two.
   push:
+    branches: [main]
   pull_request:
+  workflow_dispatch:
+concurrency:
+  # One group per PR: a newer push cancels the older run. Runs on main are grouped by commit and never cancelled.
+  group: tests-${{ github.event_name }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   unittest:
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 2  # the PR merge commit and its base parent, to list what the PR changes
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      # A docs-only PR (scripts/ci_docs_only.py) runs only the test files that name a changed doc and still reports
+      # success: ship advice needs a successful check, so a path filter that skips the job would strand the PR.
+      - name: Decide how much to test
+        id: plan
+        run: |
+          if [ "${{ github.event_name }}" = "pull_request" ]; then
+            { git diff --no-renames --name-only HEAD^1 HEAD || true; } | python3 scripts/ci_docs_only.py >> "$GITHUB_OUTPUT" \
+              || echo "mode=full" >> "$GITHUB_OUTPUT"
+          else
+            echo "mode=full" >> "$GITHUB_OUTPUT"
+          fi
+          cat "$GITHUB_OUTPUT"
       - name: Tools the integration tests call (age-keygen for the macOS setup script tests)
+        if: steps.plan.outputs.mode != 'docs' || steps.plan.outputs.tests != ''
         run: sudo apt-get update && sudo apt-get install -y age
       - name: Run the test suite
+        if: steps.plan.outputs.mode != 'docs'
         run: python3 -m unittest discover -s tests
+      - name: Run the tests that name a changed doc
+        if: steps.plan.outputs.mode == 'docs' && steps.plan.outputs.tests != ''
+        env:
+          TESTS: ${{ steps.plan.outputs.tests }}
+        run: PYTHONPATH=tests python3 -m unittest $TESTS

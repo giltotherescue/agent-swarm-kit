@@ -6,6 +6,10 @@ See docs/updating-the-kit.md for how to update.
 
 ## Unreleased
 
+- CI runs less: pushes test only `main` (branch work is tested through its pull request, drafts included), a newer
+  push to a pull request cancels its older run, and a pull request that only changes docs runs just the test files
+  that name a changed doc (`scripts/ci_docs_only.py`). The check still reports success then, because ship advice
+  needs a successful check on the PR head. Runs on `main` are never cancelled.
 - Review follow-up filing refuses to publish without usable secret-scan patterns, skips new approval cards when over
   the publish cap, and reports a replayed authorization as unconfirmed filing. Upgrade the backend before the worker.
   Prompt templates count as operational changes, even when the only edits are Markdown headings.
