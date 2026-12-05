@@ -92,8 +92,10 @@ after small fixes"), the PR is open, not a draft, and GitHub reports it mergeabl
 PR's head, and CI on it passed with at least one check that actually succeeded (all skipped or neutral is not a pass;
 pending or failing is a no). It asks `gh pr view`. Otherwise it says why and gives no ship advice.
 
-A recheck inherits the earlier review's restrictions: an untrusted-input review gives an untrusted recheck (it never
-publishes), and a review queued without `--followup-issue` gives a recheck that keeps its residuals in the report.
+A recheck uses the earlier review's project, repository and PR; passing a different one is an error. It inherits the
+earlier review's restrictions: untrusted input stays untrusted, and a review queued without `--followup-issue` gives a
+recheck that keeps its residuals in the report. A projectless review cannot pass on its publishing opt-in. A project bot
+cannot recheck a projectless review; it can queue a fresh review in its own project instead.
 
 ## When the cap is hit
 
@@ -112,14 +114,15 @@ worker finishes it as done without running a model and says why; no Waiting on y
 ## Where follow-ups go
 
 The review session has no GitHub access, so with the opt-in below the **worker** files follow-ups on the host after the
-review finishes: one open GitHub issue per PR, in the same repo, titled `PR #N review follow-ups: <first item>`, labeled `review-followup`
-(created if missing), and linked from the PR with a comment. A later round adds its follow-ups to the same issue as a
-comment. The issue link is at the end of the review report under "Review policy". If `gh` fails, the report says so and
-the follow-ups are still in the report; file the issue by hand.
+review finishes: it creates an issue in the same repo titled `PR #N review follow-ups: <first item>`, or comments on
+an existing open follow-up issue under the same GitHub account. It does not create a label or post a separate comment
+on the PR. The issue link is at the end of the review report under "Review policy". If `gh` fails, the report says so
+and the follow-ups are still in the report; file the issue by hand.
 
 Filing the issue sends model-written text verbatim with the worker's GitHub credentials, so it is off by default and
 happens only when the caller opts in with `swarmctl review --followup-issue`. Without it the residuals stay in the
-report. A recheck keeps an opted-in parent's choice (pass `--no-followup-issue` to drop it) and never adds one. The
+report. A recheck in the same named project keeps an opted-in parent's choice (pass `--no-followup-issue` to drop it)
+and never adds one. A generic task follow-up is off by default and requires a fresh opt-in. The
 opt-in is stored on the task (`review_followups`), not read from the prompt, so text a recheck quotes from an earlier
 report cannot turn it on; a task without it does not publish. `--followup-issue` is refused with `--extra`, because the
 reviewer could quote that context into the issue. The worker never files for a task queued with untrusted input,

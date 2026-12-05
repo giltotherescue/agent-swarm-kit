@@ -1145,21 +1145,21 @@ class Runner(threading.Thread):
         if not follow or not status.startswith("done"):  # file once, from a finished review
             return None
         # Publishing is a write with the worker's GitHub credentials. Never for untrusted input (the report may quote a
-        # private ticket), and only when the caller opted in on the task's stored review_followups field (swarmctl review
-        # sets it unless told not to; a recheck inherits it from the parent). Never from prompt or report text.
+        # private ticket), and only when the caller opted in on the task's stored review_followups field.
         if t.get("untrusted"):
             return "not filed: this task has untrusted input, so the residuals stay in this report"
         if t.get("review_followups") not in (1, True):
             return "not filed: the review was queued without a follow-up issue, so the residuals stay in this report"
-        refusal = self.authorize_followups(follow)
-        if refusal:
-            return refusal
+        patterns = secret_patterns()
+        if any(pattern.search(item) for item in follow for pattern in patterns):
+            return "not filed: a follow-up looks like it contains a secret, so the residuals stay in this report"
 
         def run(cmd):
             r = sh(cmd, cwd=self.clone if os.path.isdir(self.clone) else None, check=False, timeout=120)
             return r.returncode, r.stdout
         try:
-            url, problem = swarm_codereview.file_followups(t.get("repo"), t.get("pr_number"), follow, run, t["id"])
+            url, problem = swarm_codereview.file_followups(t.get("repo"), t.get("pr_number"), follow, run,
+                                                          lambda: self.authorize_followups(follow), t["id"])
         except Exception as e:  # gh missing or broken: the residuals are still in the report
             url, problem = None, f"could not open the review-followup issue ({str(e)[:200]})"
         if problem:
@@ -1168,14 +1168,11 @@ class Runner(threading.Thread):
 
     def authorize_followups(self, follow):
         """None when the exact follow-up text may go to the PR's issue now, else a "not filed" note. The text is
-        model-written and goes out verbatim with the worker's GitHub credentials, so it is scanned for secrets and
-        declared to the backend's outbound gate (docs/safety.md) with this live claim: destination, item count and a
+        model-written and goes out verbatim with the worker's GitHub credentials, so it is declared to the backend's
+        outbound gate (docs/safety.md) with this live claim: destination, item count and a
         digest of the exact items. Only an "allowed" answer sends; held (a card asks a human), denied, stopped (the
         kill switch) or any error keeps the residuals in the report."""
         t = self.task
-        pats = secret_patterns()
-        if any(p.search(f) for f in follow for p in pats):
-            return "not filed: a follow-up looks like it contains a secret, so the residuals stay in this report"
         digest = hashlib.sha256(json.dumps([t.get("repo"), t.get("pr_number"), follow]).encode()).hexdigest()[:16]
         what = f"review-followup issue on {t.get('repo')} PR #{t.get('pr_number')}: {len(follow)} item(s), sha256 {digest}"
         try:

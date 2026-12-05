@@ -215,9 +215,12 @@ def cmd_review(a):
         # parent that kept its residuals in the report keeps the child's there too. Missing fields mean "restricted".
         untrusted = bool(pt.get("untrusted"))
         # An opted-in parent keeps its opt-in (unless --no-followup-issue); --followup-issue never adds one.
-        followups = not a.no_followup_issue and not untrusted and pt.get("review_followups") in (1, True)
         if (a.repo and a.repo != pt.get("repo")) or (a.pr_number and a.pr_number != pt.get("pr_number")):
             sys.exit(f"error: --repo/--pr-number do not match review {a.recheck} ({pt.get('repo')} #{pt.get('pr_number')})")
+        if a.project is not None and a.project != pt.get("project"):
+            sys.exit(f"error: --project does not match review {a.recheck}'s project ({pt.get('project') or 'none'})")
+        a.project = pt.get("project")
+        followups = bool(a.project) and not a.no_followup_issue and not untrusted and pt.get("review_followups") in (1, True)
         a.repo, a.pr_number = pt.get("repo"), pt.get("pr_number")
         # The same independent reviewer as round 1: the author family recorded on the marker, else the prior reviewer.
         author = author or pm.get("author")
@@ -263,12 +266,14 @@ def cmd_review(a):
             sys.exit("error: --extra context could be quoted into the review-followup GitHub issue. Drop --followup-issue "
                      "(on a recheck of an opted-in review, pass --no-followup-issue), or put the context in the PR itself.")
         prompt += "\n" + read_prompt(a.extra)
-    r = call("POST", "/tasks", {k: v for k, v in {"prompt": prompt, "repo": a.repo, "pr_number": a.pr_number, "kind": "review",
-                                                  "report_only": True, "provider": provider, "model": model,
-                                                  "owner": a.owner, "project": a.project, "parent_id": a.recheck,
-                                                  "untrusted": True if untrusted else None,
-                                                  "review_followups": bool(followups)}.items()
-                                if v is not None})
+    body = {k: v for k, v in {"prompt": prompt, "repo": a.repo, "pr_number": a.pr_number, "kind": "review",
+                              "report_only": True, "provider": provider, "model": model,
+                              "owner": a.owner, "project": a.project, "parent_id": a.recheck,
+                              "untrusted": True if untrusted else None,
+                              "review_followups": bool(followups)}.items() if v is not None}
+    if a.recheck:
+        body["project"] = a.project
+    r = call("POST", "/tasks", body)
     print(r["task"]["id"], r["task"]["state"], r["task"]["provider"] + "/" + r["task"]["model"], f"round {round_no}",
           f"tier {tier}")
 

@@ -277,7 +277,15 @@ class ReviewPolicyUnitTest(unittest.TestCase):
         open(os.path.join(out, "REPORT.md"), "w").write("## Must-fix findings\n- None\n## Follow-up findings\n- a.py:1 clamp\n")
         open(os.path.join(out, "AGENT_STATUS"), "w").write("done\n")
         ran, real = [], self.w.sh
-        self.w.sh = lambda cmd, **k: ran.append(cmd) or subprocess.CompletedProcess(cmd, 0, "https://github.com/a/b/issues/1\n", "")
+        issue_url = "https://github.com/acme/site/issues/1"
+        existing_issue = ""
+
+        def gh(cmd, **kwargs):
+            ran.append(cmd[:3])
+            stdout = {"user": "review-bot\n", "list": existing_issue}.get(cmd[2], issue_url + "\n")
+            return subprocess.CompletedProcess(cmd, 0, stdout, "")
+
+        self.w.sh = gh
         try:
             base = {"id": "t1", "repo": "acme/site", "pr_number": 4}
             note = self.runner(dict(base, untrusted=1, review_followups=1), outbox=out, clone=out).file_followups({})
@@ -295,7 +303,7 @@ class ReviewPolicyUnitTest(unittest.TestCase):
 
             def runner(decision):
                 r = self.runner(dict(base, review_followups=1), outbox=out, clone=out, claim_id="c1")
-                r.tapi = lambda m, path, body=None, **k: gated.append((path, body)) or (
+                r.tapi = lambda m, path, body=None, **k: ran.append("gate") or gated.append((path, body)) or (
                     decision() if callable(decision) else {"decision": decision})
                 return r
             # The outbound gate decides, with the live claim: held (a card asks a human), denied, stopped (kill switch),
@@ -310,15 +318,22 @@ class ReviewPolicyUnitTest(unittest.TestCase):
                 raise OSError("backend down")
             self.assertIn("claim ended", runner(lost).file_followups({}))
             self.assertIn("outbound check failed", runner(broken).file_followups({}))
-            self.assertEqual(ran, [], "no gh call without an allowed outbound check")
+            before_write = [["gh", "api", "user"], ["gh", "issue", "list"], "gate"]
+            self.assertEqual(ran, before_write * 6, "only reads without an allowed outbound check")
             path, body = gated[0]
             self.assertEqual((path, body["claim_id"], body["kind"], body["count"]), ("/outbound", "c1", "publish", 1))
             self.assertIn("acme/site PR #4", body["what"])
             self.assertRegex(body["what"], r"sha256 [0-9a-f]{16}")
+            ran.clear()
             self.assertIn("already filed", runner(lambda: {"decision": "allowed", "replay": True}).file_followups({}))
-            self.assertEqual(ran, [], "a replayed allow (already sent) does not send again")
-            self.assertEqual(runner("allowed").file_followups({}), "https://github.com/a/b/issues/1")
-            self.assertTrue(any(c[:2] == ["gh", "issue"] for c in ran), "an allowed, trusted, opted-in review does publish")
+            self.assertEqual(ran, before_write, "a replayed allow does not send again")
+            for write in ("create", "comment"):
+                ran.clear()
+                gated.clear()
+                self.assertEqual(runner("allowed").file_followups({}), issue_url)
+                self.assertEqual(ran, before_write + [["gh", "issue", write]])
+                self.assertEqual([body["count"] for _, body in gated], [1])
+                existing_issue = issue_url
             # A follow-up that looks like a secret is never sent, and never reaches the gate either.
             ran.clear()
             gated.clear()

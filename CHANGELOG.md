@@ -329,13 +329,15 @@ Code review policy (owner approved 2026-11-25; mirrors agent-control). See docs/
 - **Reviewer prompts** (`templates/review-prompt.md`, new `templates/review-recheck-prompt.md`): impact-based blocking bar,
   `## Must-fix findings` and `## Follow-up findings`.
 - **Follow-ups stay in the report unless you opt in**: `swarmctl review --followup-issue` lets the worker file them, on
-  the host, on one `review-followup` issue per PR (created or commented) linked from the PR. Every marked review gets a
+  the host, with one write: create the PR's follow-up issue or comment on it, without creating a label or posting a
+  separate PR comment. Every marked review gets a
   "Review policy" note (tier, round, issue or why not) at the end of its report.
 - **Publishing follow-ups is gated**: never for an untrusted-input task, and only when the task's stored
   `review_followups` field is set (new column; off by default; `--followup-issue` is refused with `--extra`). It is
   never read from prompt text, and the worker trusts only a review marker at the start of the prompt, so a marker quoted
-  from an earlier report changes nothing. A recheck inherits the parent's `untrusted` flag and its opt-in (and
-  `--no-followup-issue` drops it). Before sending, the worker scans the items for secrets and declares one `publish` to
+  from an earlier report changes nothing. A recheck keeps the parent's project and `untrusted` flag. It can inherit
+  publishing opt-in only within the same named project (`--no-followup-issue` drops it); a generic follow-up must opt
+  in fresh. Before sending, the worker scans the items for secrets and declares one `publish` to
   the outbound gate with the live claim (repo, PR, item count, digest of the exact items); it sends only on `allowed`, so
   the kill switch, a `client`-tier hold, a denial or a lost claim keep the follow-ups in the report. The hash used for
   duplicate and idempotency checks includes the field only when it is on, so a keyed retry from before the upgrade still

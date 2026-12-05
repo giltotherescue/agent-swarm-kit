@@ -17,7 +17,6 @@ import re
 
 TIERS = ("none", "ordinary", "high")
 CAPS = {"none": 2, "ordinary": 2, "high": 3}
-FOLLOWUP_LABEL = "review-followup"
 
 # Path words that put a change in the high-risk tier. Matched against each path segment and file stem, case-insensitive.
 HIGH_RISK_WORDS = (
@@ -229,29 +228,40 @@ def followup_issue(pr_number, follow_ups, task_id=None):
     return title, body
 
 
-def file_followups(repo, pr_number, follow_ups, run, task_id=None):
-    """Find or create the PR's review-followup issue and link it from the PR. run(cmd) -> (code, stdout).
-    Returns (url, note). Never raises on a gh failure: the residuals are still in the report."""
+def file_followups(repo, pr_number, follow_ups, run, authorize, task_id=None):
+    """Create or comment on the PR's follow-up issue, with one write at most.
+    run(cmd) returns (code, stdout); authorize() returns a refusal note or None."""
     if not (repo and pr_number and follow_ups):
         return None, None
     title, body = followup_issue(pr_number, follow_ups, task_id)
     prefix = f"PR #{pr_number} review follow-ups"
-    code, out = run(["gh", "issue", "list", "-R", repo, "--state", "open", "--label", FOLLOWUP_LABEL, "--search",
-                     f'"{prefix}" in:title', "--json", "number,title,url", "-q",
-                     f'[.[] | select(.title | startswith("{prefix}"))][0].url // ""'])
-    url = (out or "").strip() if code == 0 else ""
+    body_prefix = f"Non-blocking residuals from the review of #{pr_number}"
+    code, out = run(["gh", "api", "user", "--jq", ".login"])
+    author = (out or "").strip()
+    if code != 0 or not re.fullmatch(r"[a-zA-Z0-9-]+", author):
+        return None, "could not identify the GitHub issue author; the residuals are only in this report"
+    code, out = run(["gh", "issue", "list", "-R", repo, "--state", "open", "--author", author, "--search", f'"{prefix}" in:title',
+                     "--json", "title,body,url", "-q",
+                     f'[.[] | select((.title | startswith("{prefix}: ")) and '
+                     f'(.body | startswith("{body_prefix} ") or startswith("{body_prefix}.")))][0].url // ""'])
+    if code != 0:
+        return None, "could not look up the review-followup issue; the residuals are only in this report"
+    url = (out or "").strip()
     if url:
-        code, _ = run(["gh", "issue", "comment", url, "--body", "More residuals from a later review round:\n\n" +
-                       "\n".join(f"- [ ] {f}" for f in follow_ups)])
+        cmd = ["gh", "issue", "comment", url, "-R", repo, "--body", "More residuals from a later review round:\n\n" +
+               "\n".join(f"- [ ] {f}" for f in follow_ups)]
+    else:
+        cmd = ["gh", "issue", "create", "-R", repo, "--title", title, "--body", body]
+    refusal = authorize()
+    if refusal:
+        return None, refusal
+    code, out = run(cmd)
+    if url:
         return (url, None) if code == 0 else (url, "could not add the new residuals to the existing issue")
-    run(["gh", "label", "create", FOLLOWUP_LABEL, "-R", repo, "--color", "C5DEF5",
-         "--description", "Non-blocking residuals from a code review"])  # fails harmlessly when it exists
-    code, out = run(["gh", "issue", "create", "-R", repo, "--title", title, "--label", FOLLOWUP_LABEL, "--body", body])
     url = (out or "").strip().splitlines()[-1] if code == 0 and (out or "").strip() else ""
     if not url:
         return None, "could not open the review-followup issue; the residuals are only in this report"
-    code, _ = run(["gh", "pr", "comment", str(pr_number), "-R", repo, "--body", f"Review follow-ups (non-blocking): {url}"])
-    return url, None if code == 0 else "opened the issue but could not link it from the PR"
+    return url, None
 
 
 GREEN = ("SUCCESS", "NEUTRAL", "SKIPPED")

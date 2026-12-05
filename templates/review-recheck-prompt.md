@@ -24,5 +24,5 @@ fixed and nothing new blocks, else "Do not merge". Then put findings under these
 ## Must-fix findings
 ## Follow-up findings
 
-When the review was queued with a follow-up issue, the worker may file the follow-ups verbatim on a GitHub issue labeled
-`review-followup`, linked from the PR, so write them without secrets or private context. Then write AGENT_STATUS (done).
+When the review was queued with a follow-up issue, the worker may file the follow-ups verbatim on a GitHub issue for
+the PR, so write them without secrets or private context. Then write AGENT_STATUS (done).

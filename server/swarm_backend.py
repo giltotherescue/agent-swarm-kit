@@ -1080,6 +1080,8 @@ class Backend:
                 raise ApiError(403, f"{who['bot']} is not bound to project {project}. The owner can bind it with: "
                                     f"swarmctl project set {project} --bot {who['bot']}")
             if repo and not project:
+                if b.get("kind") == "review" and b.get("parent_id") and b.get("project", "") is None:
+                    raise ApiError(400, "a project bot cannot recheck a review without a project; queue a fresh review in your project")
                 match = [p for p in bound if self.project_repo(p, repo)]
                 if not match:
                     raise ApiError(403, f"{who['bot']} may not work on {repo}: no project bound to this bot lists that repo")
@@ -1381,12 +1383,16 @@ class Backend:
                     raise ApiError(400, f"task {parent_id} is waiting for an answer. A follow-up answers it and cannot add "
                                         f"{flag} when the task did not have it")
             # --base is not a publish permission: it is kept on the resumed task, written with the answer itself.
-            r = self.answer(who, parent_id, {"answer": b.get("prompt"), "base": b.get("base")}, via="follow-up")
+            requested_followups = parse_flag(b["review_followups"], "review_followups") if "review_followups" in b else None
+            if requested_followups and not parent.get("review_followups"):
+                raise ApiError(400, "a follow-up to a waiting task answers it; it cannot add review_followups")
+            r = self.answer(who, parent_id, {"answer": b.get("prompt"), "base": b.get("base")}, via="follow-up",
+                            drop_review_followups=requested_followups == 0)
             r.update(answered_parent=True, duplicate=False)
             return r
         inherit = {k: parent[k] for k in ("project", "repo", "provider", "kind", "pr_number", "push", "open_pr", "push_main",
                                           "report_only", "untrusted", "ask_human", "owner", "target_worker", "allow_gitlink", "base",
-                                          "requester", "original_ask", "serves", "review_followups")}
+                                          "requester", "original_ask", "serves")}
         inherit["model"] = parent.get("session_model") or parent.get("model")
         if parent.get("command"):
             inherit["command"] = parent["command"]
@@ -1443,7 +1449,7 @@ class Backend:
         sql = "SELECT * FROM tasks" + (" WHERE " + " AND ".join(where) if where else "") + " ORDER BY updated_at DESC LIMIT ?"
         return {"tasks": [self.public_task(t) for t in self.s.q(sql, *args, limit)]}
 
-    def answer(self, who, task_id, b, via="answer", log=True):
+    def answer(self, who, task_id, b, via="answer", log=True, drop_review_followups=False):
         self.need(who, "admin", "chief", "bot")
         text = clean_text(b.get("answer") or b.get("text"), 20000, "answer")
         if not text:
@@ -1468,6 +1474,8 @@ class Backend:
                 extra = {"unpushed": 0, "start_fresh": 1}
             if base and base != t.get("base"):
                 extra["base"] = base  # only with an accepted answer: every refusal above raises before this
+            if drop_review_followups:
+                extra["review_followups"] = 0
             t = self.set_state(t, "queued", actor, pending_answer=text, waiting_on=None, question=None, outcome=None, not_before=0,
                                human_snooze_until=None, **extra)
         return {"task": self.public_task(t), "resumed": True}

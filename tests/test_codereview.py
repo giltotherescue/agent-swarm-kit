@@ -181,45 +181,55 @@ class FindingsTest(unittest.TestCase):
         self.assertEqual(follow, ["src/a.ts:3 hardening: clamp the page size"])
         self.assertEqual(cr.split_findings("## Must-fix findings\n- None\n## Follow-up findings\n- None\n"), ([], []))
 
-    def test_file_followups_creates_issue_and_links_pr(self):
+    def test_file_followups_creates_issue_with_one_write(self):
         calls = []
 
         def run(cmd):
             calls.append(cmd)
+            if cmd[:3] == ["gh", "api", "user"]:
+                return 0, "review-bot\n"
             if cmd[:3] == ["gh", "issue", "list"]:
                 return 0, "\n"
             if cmd[:3] == ["gh", "issue", "create"]:
                 return 0, "https://github.com/acme/app/issues/9\n"
             return 0, ""
-        url, note = cr.file_followups("acme/app", 12, ["src/a.ts:3 clamp it"], run, "t1")
+        url, note = cr.file_followups("acme/app", 12, ["src/a.ts:3 clamp it"], run, lambda: calls.append("gate"), "t1")
         self.assertEqual((url, note), ("https://github.com/acme/app/issues/9", None))
-        create = next(c for c in calls if c[:3] == ["gh", "issue", "create"])
-        self.assertIn("review-followup", create)
+        identity, lookup, gate, create = calls
+        self.assertEqual(identity[:3], ["gh", "api", "user"])
+        self.assertEqual((lookup[:3], gate, create[:3]), (["gh", "issue", "list"], "gate", ["gh", "issue", "create"]))
         self.assertTrue(create[create.index("--title") + 1].startswith("PR #12 review follow-ups: "))
-        self.assertIn(["gh", "pr", "comment", "12", "-R", "acme/app", "--body",
-                       "Review follow-ups (non-blocking): https://github.com/acme/app/issues/9"], calls)
+        self.assertIn("review of #12", create[create.index("--body") + 1])
 
     def test_file_followups_reuses_open_issue(self):
         calls = []
 
         def run(cmd):
             calls.append(cmd)
+            if cmd[:3] == ["gh", "api", "user"]:
+                return 0, "review-bot\n"
             return (0, "https://github.com/acme/app/issues/9\n") if cmd[:3] == ["gh", "issue", "list"] else (0, "")
-        url, note = cr.file_followups("acme/app", 12, ["x"], run)
-        self.assertEqual(url, "https://github.com/acme/app/issues/9")
-        self.assertFalse(any(c[:3] == ["gh", "issue", "create"] for c in calls))
-        self.assertTrue(any(c[:3] == ["gh", "issue", "comment"] for c in calls))
+        url, note = cr.file_followups("acme/app", 12, ["x"], run, lambda: calls.append("gate"))
+        self.assertEqual((url, note), ("https://github.com/acme/app/issues/9", None))
+        identity, lookup, gate, comment = calls
+        self.assertEqual(identity[:3], ["gh", "api", "user"])
+        self.assertEqual((lookup[:3], gate, comment[:3]), (["gh", "issue", "list"], "gate", ["gh", "issue", "comment"]))
+        self.assertEqual(lookup[lookup.index("--author") + 1], "review-bot")
+        self.assertEqual(comment[3], url)
 
     def test_file_followups_failure_is_a_note(self):
-        url, note = cr.file_followups("acme/app", 12, ["x"], lambda cmd: (1, ""))
-        self.assertIsNone(url)
-        self.assertIn("only in this report", note)
+        for respond in (lambda cmd: (1, ""), lambda cmd: (0, "review-bot") if cmd[1] == "api" else (1, "")):
+            url, note = cr.file_followups("acme/app", 12, ["x"], respond,
+                                          lambda: self.fail("a failed lookup must not reach the gate"))
+            self.assertIsNone(url)
+            self.assertIn("only in this report", note)
 
 
 class SwarmctlReviewTest(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.b = Backend()
+        cls.b.req("PUT", "/projects/shop", {"default_repo": "acme/app"})
         cls.home = tempfile.mkdtemp()
         tok = os.path.join(cls.home, "admin.token")
         with open(tok, "w") as fh:
@@ -238,8 +248,12 @@ class SwarmctlReviewTest(unittest.TestCase):
     def tearDownClass(cls):
         cls.b.close()
 
-    def sw(self, *args, stdin=None, gh=None):
-        env = dict(self.env, FAKE_GH_JSON=json.dumps(gh)) if gh is not None else self.env
+    def sw(self, *args, stdin=None, gh=None, token_file=None):
+        env = dict(self.env)
+        if gh is not None:
+            env["FAKE_GH_JSON"] = json.dumps(gh)
+        if token_file is not None:
+            env["SWARM_TOKEN_FILE"] = token_file
         return subprocess.run([os.path.join(SERVER, "swarmctl")] + list(args), env=env, capture_output=True, text=True,
                               input=stdin)
 
@@ -338,15 +352,15 @@ class SwarmctlReviewTest(unittest.TestCase):
         self.assertNotIn("Ship it", r.stdout + r.stderr)
         self.assertIn("no CI check succeeded", r.stderr)
 
-    def queue_review(self, untrusted=False, followups=True, report=REPORT):
-        """A finished round-1 review queued straight through the API (swarmctl review has no --untrusted)."""
+    def queue_review(self, untrusted=False, followups=True, report=REPORT, project="shop", owner="tester", status="done"):
+        """A round-1 review queued straight through the API (swarmctl review has no --untrusted)."""
         body = {"prompt": cr.marker(1, "ordinary", author="codex") + "\nReview PR 10.", "repo": "acme/app", "pr_number": 10,
-                "kind": "review", "report_only": True, "provider": "claude", "owner": "tester",
+                "kind": "review", "report_only": True, "provider": "claude", "owner": owner, "project": project,
                 "review_followups": followups, "untrusted": untrusted, "allow_duplicate": True}
         tid = self.b.req("POST", "/tasks", body)["task"]["id"]
         c = self.claim(tid)
         self.put_report(c, report)
-        self.b.finish(c, "done")
+        self.assertEqual(self.b.finish(c, status, question="Continue?" if status == "waiting" else None)[0], 200)
         return tid
 
     def recheck(self, parent, *extra):
@@ -367,6 +381,60 @@ class SwarmctlReviewTest(unittest.TestCase):
         self.assertEqual((t["untrusted"], t["review_followups"]), (0, 1))
         t = self.recheck(self.queue_review(), "--no-followup-issue")
         self.assertEqual(t["review_followups"], 0)
+
+    def test_recheck_keeps_the_parent_project_and_publish_cap(self):
+        with tempfile.NamedTemporaryFile(mode="w", dir=self.home) as token_file:
+            token_file.write(self.b.bot("shopbot", projects=("allowing", "restricted"), repo="acme/app"))
+            token_file.flush()
+            self.b.req("PUT", "/projects/allowing", {"safety_caps": {"publish": 1}})
+            parent = self.queue_review(project="restricted", owner="shopbot")
+            args = ("review", "--recheck", parent, "--owner", "shopbot")
+            result = self.sw(*args, "--project", "allowing", token_file=token_file.name)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("--project does not match", result.stderr)
+            result = self.sw(*args, token_file=token_file.name)
+            self.assertEqual(result.returncode, 0, result.stderr)
+            claimed = self.claim(result.stdout.split()[0])
+            self.assertEqual((claimed["project"], claimed["review_followups"]), ("restricted", 1))
+            gate = self.b.req("POST", f"/tasks/{claimed['id']}/outbound",
+                              {"claim_id": claimed["claim_id"], "kind": "publish", "count": 1, "what": "File review findings"},
+                              tok=claimed["task_token"])
+            self.assertEqual(gate["decision"], "held")
+
+    def test_projectless_recheck_cannot_carry_publish_opt_in(self):
+        parent = self.queue_review(project=None, owner="storebot")
+        self.assertIsNone(self.task(parent)["project"])
+        result = self.sw("review", "--recheck", parent, "--project", "shop")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("--project does not match", result.stderr)
+        self.assertEqual(self.recheck(parent)["review_followups"], 0)
+        with tempfile.NamedTemporaryFile(mode="w", dir=self.home) as token_file:
+            token_file.write(self.b.bot("storebot", projects=("shop",), repo="acme/app"))
+            token_file.flush()
+            result = self.sw("review", "--recheck", parent, "--owner", "storebot", token_file=token_file.name)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertIn("cannot recheck a review without a project", result.stderr)
+
+    def test_generic_follow_up_needs_fresh_publish_opt_in(self):
+        parent = self.queue_review()
+        for flags, pr_number, enabled in (({}, 10, 0), ({"review_followups": False}, 10, 0),
+                                          ({}, 11, 0), ({"review_followups": False}, 11, 0),
+                                          ({"review_followups": True}, 11, 1)):
+            with self.subTest(flags=flags, pr_number=pr_number):
+                task = self.b.req("POST", "/tasks", {"prompt": "Do another review", "follow_up": parent,
+                                                    "pr_number": pr_number, "allow_duplicate": True, **flags})["task"]
+                self.assertEqual((task["pr_number"], task["review_followups"]), (pr_number, enabled))
+                self.b.finish(self.claim(task["id"]))
+
+    def test_waiting_review_follow_up_can_only_drop_publish_opt_in(self):
+        parent = self.queue_review(status="waiting")
+        answer = {"prompt": "Continue", "follow_up": parent}
+        result = self.b.req("POST", "/tasks", dict(answer, review_followups=False))
+        self.assertTrue(result["answered_parent"])
+        self.assertEqual((result["task"]["id"], result["task"]["review_followups"]), (parent, 0))
+        self.assertEqual(self.b.finish(self.claim(parent), "waiting", question="Continue again?")[0], 200)
+        self.b.req("POST", "/tasks", dict(answer, review_followups=True), expect=400)
+        self.assertEqual((self.task(parent)["state"], self.task(parent)["review_followups"]), ("waiting", 0))
 
     def test_quoted_marker_in_a_prior_finding_grants_nothing(self):
         # review item 2: the permission is the stored field, and only the leading marker is parsed
