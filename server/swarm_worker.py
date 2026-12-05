@@ -1097,7 +1097,7 @@ class Runner(threading.Thread):
                        "Do not change your conclusions. Then write AGENT_STATUS again.")
                 code, started = self.launch([RUN_AGENT, provider, model, os.path.join(WORK, self.workname), self.write_prompt(fix), sid])
                 summary = self.collect()
-        if policy and code == 0 and not self.lost:
+        if policy and (code == 0 or self.unclean_review_done(code, started, summary)) and not self.lost:
             self.report_suffix = self.policy_note(policy, self.file_followups(policy))
         return self.decide(code, started, provider, model, summary)
 
@@ -1177,8 +1177,7 @@ class Runner(threading.Thread):
         if any(p.search(f) for f in follow for p in pats):
             return "not filed: a follow-up looks like it contains a secret, so the residuals stay in this report"
         digest = hashlib.sha256(json.dumps([t.get("repo"), t.get("pr_number"), follow]).encode()).hexdigest()[:16]
-        what = (f"review-followup issue or comment on {t.get('repo')} PR #{t.get('pr_number')}: {len(follow)} model-written "
-                f"follow-up item(s), exact text sha256 {digest}")
+        what = f"review-followup issue on {t.get('repo')} PR #{t.get('pr_number')}: {len(follow)} item(s), sha256 {digest}"
         try:
             ans = self.tapi("POST", "/outbound", {"claim_id": self.claim_id, "kind": "publish", "count": 1, "what": what},
                             timeout=30)
@@ -1190,7 +1189,12 @@ class Runner(threading.Thread):
         decision = ans.get("decision") if isinstance(ans, dict) else None
         if decision != "allowed":
             return (f"not filed: the outbound check answered {decision or 'nothing'} for this project, so the residuals stay in "
-                    "this report" + (" (a card asks a human; release it and re-file by hand)" if decision == "held" else ""))
+                    "this report" + (" (this project's limits hold publishes for a human; the review does not wait, so "
+                                     "decline the card or file the items by hand)" if decision == "held" else ""))
+        if ans.get("replay"):
+            # The same items for the same PR were already declared and allowed in this task (a retried finish):
+            # they were sent then, so sending again would only duplicate the comment.
+            return "already filed: these follow-ups were sent by an earlier attempt of this review"
         return None
 
     def policy_note(self, policy, followup=None):

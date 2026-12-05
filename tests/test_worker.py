@@ -315,6 +315,8 @@ class ReviewPolicyUnitTest(unittest.TestCase):
             self.assertEqual((path, body["claim_id"], body["kind"], body["count"]), ("/outbound", "c1", "publish", 1))
             self.assertIn("acme/site PR #4", body["what"])
             self.assertRegex(body["what"], r"sha256 [0-9a-f]{16}")
+            self.assertIn("already filed", runner(lambda: {"decision": "allowed", "replay": True}).file_followups({}))
+            self.assertEqual(ran, [], "a replayed allow (already sent) does not send again")
             self.assertEqual(runner("allowed").file_followups({}), "https://github.com/a/b/issues/1")
             self.assertTrue(any(c[:2] == ["gh", "issue"] for c in ran), "an allowed, trusted, opted-in review does publish")
             # A follow-up that looks like a secret is never sent, and never reaches the gate either.
