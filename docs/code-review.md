@@ -46,8 +46,8 @@ The tier comes from the changed paths: path words such as `auth`, `session`, `bi
 `.txt`, changelog) is never high on its words alone, except a skill (`SKILL.md`, or under `skills/`), because a skill is
 something an agent runs; a skill about charging, access, admin or customers is high. Operational text is never
 docs-only, whatever its extension: dependency lists (`requirements*.txt`, `constraints*.txt`), skills, files under
-`prompts/` or `.github/`, and agent instructions (`AGENTS.md`, `CLAUDE.md`) are at least ordinary. A diff whose changed
-lines are all comments counts as comment-only.
+`prompts/`, `templates/`, or `.github/`, and agent instructions (`AGENTS.md`, `CLAUDE.md`) are at least ordinary by
+default. The comment-only shortcut does not apply to operational paths: a Markdown heading can be part of a prompt.
 
 - **Check before you queue:** `gh pr diff 12 --name-only | swarmctl review-tier --author-provider claude` prints the
   tier, the reason, the cap and the reviewer. `none` with green CI means you can skip the review.
@@ -128,12 +128,14 @@ report cannot turn it on; a task without it does not publish. `--followup-issue`
 reviewer could quote that context into the issue. The worker never files for a task queued with untrusted input,
 because the report may quote a private ticket or email.
 
-Before sending, the worker scans the follow-ups for secrets and declares the write to the outbound gate
-([safety.md](safety.md)) with the task's live claim: one `publish` naming the repo, PR, item count and a digest of the
-exact items. It sends only on `allowed`. On a `client`-tier project (publish cap 0) the declaration is held and a card
-asks a human; the review still finishes and its report says the follow-ups were not filed. The kill switch, a denial,
-a lost claim or a gate error also keep them in the report. A fine-grained token needs **Issues: read and write** on the
-repository for this.
+Before sending, the worker scans the follow-ups for secrets. If it cannot load usable patterns (`config/secret-patterns.txt`
+or `SWARM_SECRET_PATTERNS_FILE`), it keeps the follow-ups in the report. It declares one `publish` to the outbound gate
+([safety.md](safety.md)) with the task's live claim, naming the repo, PR, item count and a digest of the exact items. The
+worker sends only on a fresh `allowed` answer. A replay confirms an earlier authorization, not a successful GitHub write,
+so the worker reports uncertainty and does not send again. If the publish would exceed the project's cap (including
+the default `client` cap of 0), the gate denies it without creating an approval card: the review won't wait for one.
+The kill switch, a lost claim or a gate error also keep the items in the report. Upgrade the backend before the worker;
+older backends may still create a card. A fine-grained token needs **Issues: read and write** on the repository for this.
 
 If a bot will really do the work later, it may also queue a follow-up task on the same branch. Do not leave residuals
 only in a review report, and do not put them on the Waiting on you list unless you have to decide something.

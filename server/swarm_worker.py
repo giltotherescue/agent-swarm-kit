@@ -364,12 +364,13 @@ def safe_read(dirpath, name, limit=None):
 def secret_patterns():
     pats = []
     try:
-        for line in open(PATTERNS_FILE):
-            line = line.split("  #", 1)[0].strip()
-            if line and not line.startswith("#"):
-                pats.append(re.compile(line))
+        with open(PATTERNS_FILE) as source:
+            for line in source:
+                line = line.split("  #", 1)[0].strip()
+                if line and not line.startswith("#"):
+                    pats.append(re.compile(line))
     except OSError:
-        pass
+        return []
     return pats
 
 
@@ -1150,7 +1151,12 @@ class Runner(threading.Thread):
             return "not filed: this task has untrusted input, so the residuals stay in this report"
         if t.get("review_followups") not in (1, True):
             return "not filed: the review was queued without a follow-up issue, so the residuals stay in this report"
-        patterns = secret_patterns()
+        try:
+            patterns = secret_patterns()
+        except (ValueError, OverflowError, re.error):
+            patterns = []
+        if not patterns:
+            return "not filed: no usable secret-scan patterns loaded, so the residuals stay in this report"
         if any(pattern.search(item) for item in follow for pattern in patterns):
             return "not filed: a follow-up looks like it contains a secret, so the residuals stay in this report"
 
@@ -1170,28 +1176,28 @@ class Runner(threading.Thread):
         """None when the exact follow-up text may go to the PR's issue now, else a "not filed" note. The text is
         model-written and goes out verbatim with the worker's GitHub credentials, so it is declared to the backend's
         outbound gate (docs/safety.md) with this live claim: destination, item count and a
-        digest of the exact items. Only an "allowed" answer sends; held (a card asks a human), denied, stopped (the
-        kill switch) or any error keeps the residuals in the report."""
+        digest of the exact items. Only a fresh "allowed" answer sends. The review finishes without waiting for
+        approval, so an over-cap declaration must not create a card."""
         t = self.task
         digest = hashlib.sha256(json.dumps([t.get("repo"), t.get("pr_number"), follow]).encode()).hexdigest()[:16]
         what = f"review-followup issue on {t.get('repo')} PR #{t.get('pr_number')}: {len(follow)} item(s), sha256 {digest}"
         try:
-            ans = self.tapi("POST", "/outbound", {"claim_id": self.claim_id, "kind": "publish", "count": 1, "what": what},
-                            timeout=30)
+            ans = self.tapi("POST", "/outbound", {"claim_id": self.claim_id, "kind": "publish", "count": 1, "what": what,
+                                                 "allow_hold": False}, timeout=30)
         except ClaimLost:
             self.lost = True
             return "not filed: the claim ended before the follow-up issue was sent"
         except Exception as e:
             return f"not filed: the outbound check failed ({str(e)[:200]}), so the residuals stay in this report"
         decision = ans.get("decision") if isinstance(ans, dict) else None
+        if decision == "denied" and ans.get("reason") == "over_cap_no_hold":
+            return "not filed: this project's publish cap does not allow the write, so the residuals stay in this report"
         if decision != "allowed":
             return (f"not filed: the outbound check answered {decision or 'nothing'} for this project, so the residuals stay in "
                     "this report" + (" (this project's limits hold publishes for a human; the review does not wait, so "
-                                     "decline the card or file the items by hand)" if decision == "held" else ""))
+                                     "decline the card or file the items by hand)" if decision == "held" and ans.get("card") else ""))
         if ans.get("replay"):
-            # The same items for the same PR were already declared and allowed in this task (a retried finish):
-            # they were sent then, so sending again would only duplicate the comment.
-            return "already filed: these follow-ups were sent by an earlier attempt of this review"
+            return "may already have been filed: an earlier attempt was authorized, but filing was not confirmed and was not retried"
         return None
 
     def policy_note(self, policy, followup=None):

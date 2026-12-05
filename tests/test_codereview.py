@@ -46,6 +46,14 @@ class TierTest(unittest.TestCase):
         self.assertEqual(cr.classify(["src/x.py"], diff)[0], "none")
         self.assertEqual(cr.classify(["src/x.py"], diff + "+x = 1\n")[0], "ordinary")
 
+    def test_review_prompt_templates_require_review_even_for_heading_edits(self):
+        path = "templates/review-prompt.md"
+        diff = f"--- a/{path}\n+++ b/{path}\n@@ -1 +1 @@\n-# Optional checks\n+# Required checks\n"
+        self.assertEqual(cr.classify([path], diff)[0], "ordinary")
+        out = subprocess.run([os.path.join(SERVER, "swarmctl"), "review-tier"], input=path + "\n", text=True,
+                             capture_output=True, check=True, env=dict(os.environ, SWARM_REVIEW_HIGH_RISK_PATHS=""))
+        self.assertEqual(json.loads(out.stdout)["tier"], "ordinary")
+
     def test_override_and_env_globs(self):
         self.assertEqual(cr.classify(["src/ui.tsx"], override="high")[0], "high")
         self.assertEqual(cr.classify(["src/auth.ts"], override="ordinary")[0], "ordinary")
