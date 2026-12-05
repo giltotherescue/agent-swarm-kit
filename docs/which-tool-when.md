@@ -16,7 +16,6 @@ worker.
 | **The worker** | All coding of any size, jobs over about 15 minutes, design, deep research, bulk scraping, work that should run on a specific model | Quick replies, chat, anything that needs you right now |
 | **A chain on the worker** | Jobs that run for days and steer themselves, as short cycles that each hand a checkpoint to the next | One-off tasks; anything you want to watch step by step |
 | **An orchestrator on the worker** | A product-level agent that must keep one session up for days on one worker, which other bots message by name | Anything a chain can do; most long jobs should be a chain |
-| **Executor** | Later: when a worker task needs one of your connected tools too | Day one. Skip it at first |
 
 ## The bot itself
 
@@ -95,17 +94,13 @@ default. See [long-running-jobs.md](long-running-jobs.md). Only when one agent t
 session for days (a product-level agent other bots talk to by name), use an **orchestrator**: one session in
 tmux on one pinned worker, kept up by its own supervisor ([orchestrators.md](orchestrators.md)).
 
-## Executor
+## A worker task that needs one of your tools
 
-Executor keeps logins for your own tools and MCP servers in one safe place, so the worker can use them
-too. Most people never need it.
-
-Examples of when it starts to make sense:
-- A worker task must read your CRM to write personalized follow-ups.
-- A long research job on the worker needs your internal database.
-
-**Skip it at first.** Add it when a worker task keeps getting stuck because it cannot reach a tool your
-bots can.
+Give the worker an API key for that tool in an encrypted bundle ([secrets.md](secrets.md)), and have the
+task call the tool's API with `with-secrets`. For example, a worker task that must read your CRM to write
+personalized follow-ups gets a read-only CRM key. The key is not limited to that task: every task on
+that worker can use every key the worker can decrypt ([secrets.md](secrets.md), "Honest limit"). Add only
+keys that are safe to share with every task on that worker, such as read-only or spending-capped keys.
 
 ## Quick decision path
 

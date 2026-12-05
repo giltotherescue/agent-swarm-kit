@@ -86,7 +86,7 @@ If **without**, skip Steps 9 to 12.
 Explain:
 
 > The Chief of Staff is the one bot you talk to about everything. It keeps your "Waiting on you" list,
-> sends you one short message of decisions each morning, and runs a weekly goals meeting.
+> sends you one short review queue nudge when something new waits on you, and runs a weekly goals meeting.
 
 Ask: **"Should I be your Chief of Staff, or do you want a separate bot for it?"** Recommend: this bot,
 if they are already chatting with it.
@@ -131,7 +131,7 @@ Ask: **"Want me to connect these for each bot?"** The human usually has to click
 themselves; that is fine and expected. Write each connector into that bot's brief under "Connectors and
 apps".
 
-## Step 6. Decide about treg and Executor
+## Step 6. Decide about treg
 
 **treg.** Explain:
 
@@ -144,12 +144,11 @@ Recommend: **add it for marketing or SEO projects**, with a monthly spending cap
 first (ground rule 5). Read `docs/which-tool-when.md` for when a connector is better than treg for the
 same account.
 
-**Executor.** Explain:
-
-> Executor holds logins for your own tools in one safe place so the worker can use them too. Most
-> people do not need it at first.
-
-Recommend: **skip it for now.** Add it later only if a worker task needs one of their connected tools.
+**A worker task that needs one of their tools.** Give the worker an API key for that tool in an
+encrypted bundle (`docs/secrets.md`) and have the task call it with `with-secrets`. Tell them plainly:
+every task on that worker can use every key the worker can decrypt, not only the task that needed it.
+Recommend only keys that are safe to share with every task on that worker (read-only, with spending
+caps), never admin, payment or production database keys.
 
 ## Step 7. Decide the approval level
 
@@ -166,21 +165,21 @@ touches" line.
 
 Do not add more approval steps than this. Approvals that get in the way make the whole team slow.
 
-## Step 8. Decide the rhythm: goals meeting, heartbeat and morning list
+## Step 8. Decide the rhythm: goals meeting, heartbeat and review queue nudge
 
 Explain:
 
 > Once a week I hold a short goals meeting with you: what each project got done, and one to three clear
 > goals for the next week, each with a "done means" line. Every day each project bot quietly checks its
-> goals and only bothers you if one is at risk or it needs a decision. Each morning you get one message
-> with everything waiting on you.
+> goals and only bothers you if one is at risk or it needs a decision. Once a day, only when something
+> new waits on you, you get one short message pointing you to the review queue, where you decide.
 
 Ask:
 1. **"Which day and time suits a 10 minute goals meeting?"** Recommend: Monday at 9:00 in their time zone.
-2. **"What time should the morning decision list arrive?"** Recommend: 8:00.
+2. **"What time of day should the review queue nudge arrive?"** Recommend: a time they already check messages.
 
 Then set up the routines from `templates/routine-prompts.md`:
-- Chief of Staff: morning decision batch, missed-question sweep at each heartbeat, nightly memory
+- Chief of Staff: review queue nudge, missed-question sweep at each heartbeat, nightly memory
   cleanup, weekly goals meeting. With a worker, also set up the fallback handler and nightly activity export.
 - Each project bot: nightly memory cleanup, daily work heartbeat, task result handler (only with a
   worker).
@@ -297,7 +296,7 @@ sudo swarmctl bus token marketing-bot
 
 `bus token` writes the token to a file with mode 600 and prints only the path. Move that file into the bot's
 secret storage through the secret request form, never chat. Register yourself (the Chief of Staff) the same
-way, plus `swarmctl bus register gil --kind human --wake poll` for the owner. Do not add `--notices bus`
+way, plus `swarmctl bus register owner --kind human --wake poll` for the owner. Do not add `--notices bus`
 until the bot has been told how to read bus messages (`docs/agent-bus.md`, "Using the bus").
 
 If something here does not work for you (no cloud-init at the provider, or you would rather type it
@@ -319,7 +318,7 @@ Send one short message:
 
 - Which bots exist and what each one owns.
 - The goals for this week, per project.
-- When the morning list and the goals meeting happen.
+- When the review queue nudge and the goals meeting happen.
 - What still needs them, if anything (filed on the Waiting on you list, not in the message).
 
 Turn your setup note into the "Setup choices" part of the Chief of Staff brief: each decision, the
@@ -346,7 +345,6 @@ Then go quiet. From now on you only message them when something changed.
 | Project bots | One per real project, small ones merged | More later as projects grow |
 | Connectors | Only what each project needs | Add when a bot keeps asking for the same data |
 | treg | Yes for marketing and SEO, with a monthly cap | No if no paid data is ever needed |
-| Executor | Skip at first | When a worker task needs their connected tools |
 | Approvals | Light default: ask only for outside messages, deletions and money | Loosen per project as trust grows |
 | Goals meeting | Monday 9:00, about 10 minutes | Any fixed weekly slot they will keep |
-| Morning list | 8:00 | Whenever they first check messages |
+| Review queue nudge | A time they pick | Any time they already check messages |

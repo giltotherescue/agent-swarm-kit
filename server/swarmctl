@@ -10,17 +10,19 @@ Examples:
   swarmctl enqueue -p website --owner website-bot --pr brief.md
   swarmctl enqueue --owner website-bot --report-only --key seo-audit-2026-01 brief.md
   swarmctl enqueue -r you/app --command "npm ci && npm test" --owner app-bot - <<< "Run the full test suite"
+  swarmctl enqueue --owner app-bot --requester Dana --ask "Fix the pricing page typo" --serves "Acme client" brief.md
   swarmctl enqueue --follow-up TASK_ID brief.md        continue earlier work (same repo, branch and folder)
   swarmctl review -r you/app --pr-number 12 --dev-task TASK_ID --owner app-bot   (opposite family; docs/code-review.md)
   swarmctl review --recheck REVIEW_TASK_ID --owner app-bot      round 2: only the prior must-fix items
   gh pr diff 12 --name-only | swarmctl review-tier               risk tier, round cap, whether review is needed
   swarmctl list --state waiting
-  swarmctl show TASK_ID ; swarmctl report TASK_ID
+  swarmctl show TASK_ID ; swarmctl report TASK_ID ; swarmctl worklog TASK_ID   (progress notes, questions, start and finish)
   swarmctl answer TASK_ID "Use the blue logo"
   swarmctl message TASK_ID "Also update the footer"
   swarmctl waiting list
   swarmctl waiting add --project website --bot website-bot --kind decision --ask "Ship the new homepage?" \\
-      --rec "Ship it" --link https://example.com/preview --key homepage-v2
+      --rec "Ship it" --link https://example.com/preview --key homepage-v2 \\
+      --requester Dana --original-ask "Can we ship the new homepage?" --serves "Acme client"
   swarmctl project set website --repo you/site --bot website-bot
   swarmctl bot set website-bot --notify-url https://example.com/hooks/website --notify-auth-file ~/.config/swarm/website.hook
   swarmctl bot test website-bot
@@ -36,7 +38,11 @@ Examples:
   swarmctl orchestrator list | status NAME | logs NAME | start | stop | restart NAME   (see docs/orchestrators.md)
   swarmctl orchestrator message app-steward "Look at the signup page next"
   swarmctl orchestrator release app-steward 12 [--resend]   (after a delivery-unknown event: it arrived, or type it once more)
+  swarmctl orchestrator quarantined app-steward ; swarmctl orchestrator discard app-steward 12   (admin: held-back messages)
+  swarmctl orchestrator quarantine app-steward --before UNIX_SECONDS   (admin: hold older unlinked messages)
   swarmctl bus send chief "Deploy done" --no-reply ; swarmctl bus inbox ; swarmctl bus ack 7   (BUS_AGENT=NAME)
+  swarmctl project set website --tier own --cap send=200    safety tier and per-task caps (see docs/safety.md)
+  swarmctl safety stop [--project P] --reason "..." ; swarmctl safety resume [--project P] ; swarmctl safety ledger
 """
 import argparse
 import base64
@@ -55,7 +61,7 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-VERSION = "0.8.2"
+VERSION = "0.9.0"
 KIT_DIR = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
 DRAIN_FILE = os.environ.get("SWARM_DRAIN_FILE", "/var/lib/swarm-runner/drain")
 STATE_FILE = os.environ.get("SWARM_STATE_FILE", "/var/lib/swarm-runner/runner-state.json")
@@ -134,7 +140,10 @@ def cmd_enqueue(a):
             "untrusted_input": a.untrusted_input, "command": a.command, "idempotency_key": a.key,
             "title": a.title, "allow_duplicate": a.allow_duplicate, "parent_id": a.parent, "follow_up": a.follow_up,
             "target_worker": a.worker, "base": a.base,
-            "push_main": a.push_main, "allow_gitlink": a.allow_gitlink, "timeout_minutes": a.timeout_minutes, "chain": a.chain, "max_cycles": a.max_cycles}
+            "requester": a.requester, "original_ask": a.ask, "serves": a.serves,
+            "push_main": a.push_main, "allow_gitlink": a.allow_gitlink, "timeout_minutes": a.timeout_minutes, "chain": a.chain, "max_cycles": a.max_cycles,
+            "needs": [i.strip() for v in (a.needs or []) for i in v.split(",") if i.strip()] or None,
+            "run_after_minutes": a.after_minutes}
     if a.attach:
         body["attachments"] = [{"name": os.path.basename(p), "content_base64": base64.b64encode(open(p, "rb").read()).decode()}
                                for p in a.attach]
@@ -149,6 +158,10 @@ def cmd_enqueue(a):
     note = " (duplicate: this task already exists)" if r.get("duplicate") else ""
     if r.get("held_behind"):
         note += f" (held behind {r['held_behind']}: it runs after that follow-up finishes)"
+    if t.get("blocked_on"):
+        note += f" (waits on {len(t['blocked_on'])} task(s); it starts when they are done)"
+    if t.get("check_back_at"):
+        note += f" (starts after {time.strftime('%H:%M', time.localtime(t['check_back_at']))})"
     print(f"{t['id']} {t['state']} {t['provider']}/{t['model']}{note}")
 
 
@@ -278,6 +291,12 @@ def cmd_list(a):
         held = f" [held behind {t['held_behind']}]" if t.get("held_behind") and t["state"] == "queued" else ""
         if t.get("chain"):
             held += f" [chain {t['chain_root']} cycle {t['cycle']}/{t['max_cycles']}]"
+        if t.get("blocked_on"):
+            first = t["blocked_on"][0]
+            more = f" and {len(t['blocked_on']) - 1} more" if len(t["blocked_on"]) > 1 else ""
+            held += f" [waiting on {'another task' if first.get('hidden') else first['title'][:40]}{more}]"
+        if t.get("check_back_at"):
+            held += f" [checks back at {time.strftime('%H:%M', time.localtime(t['check_back_at']))}]"
         print(f"{t['id']:30} {t['state']:9} {str(t.get('owner') or '-'):18} {title}{held}")
 
 
@@ -319,6 +338,8 @@ def duration(sec):
 def cmd_orchestrator(a):
     """Long-running orchestrators (docs/orchestrators.md). Creating, changing, starting and stopping need the admin token."""
     path = f"/orchestrators/{urllib.parse.quote(a.name or '', safe='')}"
+    if a.before is not None and a.action != "quarantine":
+        sys.exit("swarmctl: --before is only for orchestrator quarantine")
     if a.action == "list":
         r = call("GET", "/orchestrators")
         if a.json:
@@ -368,6 +389,33 @@ def cmd_orchestrator(a):
         print(f"message {a.text}: " + ("released; the supervisor types it once more" if a.resend else
                                        "marked delivered; the supervisor drops its hold and types nothing"))
         return
+    if a.action == "quarantine":
+        if a.before is None or a.before <= 0 or a.text is not None:
+            sys.exit("swarmctl: orchestrator quarantine needs NAME and --before UNIX_SECONDS")
+        r = call("POST", f"{path}/quarantine", {"before": a.before})
+        if a.json:
+            return show(r)
+        print(f"{a.name}: {r['quarantined']} legacy message(s) quarantined")
+        return
+    if a.action == "quarantined":
+        r = call("GET", f"{path}/quarantined")
+        if a.json:
+            return show(r)
+        if not r["messages"]:
+            print(f"{a.name}: no quarantined messages")
+        for x in r["messages"]:
+            when = time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(x["at"]))
+            link = f" (bus #{x['bus_message_id']}, still in the agent's inbox)" if x["bus_message_id"] else " (no other copy)"
+            body = "\n".join(work_log_printable(line) for line in str(x["text"]).split("\n"))
+            print(f"--- message {x['id']} from {work_log_printable(str(x['sender']))}, {when}{link}")
+            print(body)
+        return
+    if a.action == "discard":
+        if not ((a.text or "").isascii() and (a.text or "").isdigit()):
+            sys.exit("swarmctl: orchestrator discard needs NAME and a quarantined message ID")
+        call("POST", f"{path}/quarantined/{a.text}/discard", {})
+        print(f"message {a.text}: discarded")
+        return
     if a.action == "logs":
         r = call("GET", f"{path}/logs?lines={a.lines}")
         if a.json:
@@ -390,9 +438,79 @@ def cmd_orchestrator(a):
         print(f"  {label:15} {value}")
     if r.get("pending_message"):
         print(f"  {'message':15} one waiting from {r['pending_message']['sender']}")
+    if r.get("quarantined_messages"):
+        print(f"  {'quarantined':15} {r['quarantined_messages']} (admin: swarmctl orchestrator quarantined {a.name})")
     print("  last events:")
     for e in r["events"][:10]:
         print(f"    {time.strftime('%m-%d %H:%M', time.gmtime(e['at']))}  {e['type']:18} {e['text'] or ''}")
+
+
+def work_log_lines(task, now_ts=None):
+    """A task's work log in plain lines, oldest first: start, the agent's task-update notes, questions, answers, messages
+    and the finish. Plumbing events (publish details, chain bookkeeping, the brief) are left out; `swarmctl show` has all."""
+    out = []
+    for e in task.get("events") or []:
+        meta, text, typ = e.get("meta") or {}, (e.get("text") or "").strip(), e.get("type")
+        line = None
+        if typ == "progress" and e.get("actor") == "agent":
+            line = text + (f" ({meta['percent']}%)" if isinstance(meta.get("percent"), int) else "")
+        elif typ == "state" and text == "running":
+            line = f"Started on {e.get('actor') or 'a worker'}" + (f" (attempt {meta['attempt']})" if isinstance(meta.get("attempt"), int) and meta["attempt"] > 1 else "")
+        elif typ == "state" and text == "waiting":
+            line = "Asked: " + " ".join(str(meta.get("question") or "a question").split())[:280]
+        elif typ == "state" and text == "done":
+            line = "Finished"
+        elif typ == "state" and text == "failed":
+            line = "Failed" + (f": {meta['error']}"[:300] if meta.get("error") else "")
+        elif typ == "state" and text == "cancelled":
+            line = "Cancelled"
+        elif typ == "state" and text == "queued" and meta.get("next_step"):
+            line = "Paused; next step: " + " ".join(str(meta["next_step"]).split())[:200]
+        elif typ == "answer":
+            line = "Got an answer"
+        elif typ == "message":
+            line = "Got a new message from its bot"
+        elif typ == "progress" and e.get("actor") == "promises":  # docs/siblings.md
+            line = text[:520]
+        elif typ == "peer_note":
+            line = text if meta.get("kind") == "peer_note_sent" else f"Got a note from {e.get('actor') or 'a sibling task'}"
+        if line:
+            out.append((e.get("at") or 0, line))
+    return out
+
+
+def work_log_header(task, now_ts=None):
+    now_ts = time.time() if now_ts is None else now_ts
+    parts = [task["id"], task.get("state") or "?"]
+    pct = next((e["meta"]["percent"] for e in reversed(task.get("events") or []) if e.get("type") == "progress"
+                and isinstance((e.get("meta") or {}).get("percent"), int)), None)
+    if pct is not None and task.get("state") == "running":
+        parts.append(f"{pct}% done")
+    lease = task.get("lease_until")
+    if task.get("state") == "running" and lease:
+        left = int(lease - now_ts)
+        parts.append(f"lease {left // 60} min left" if left >= 120 else "lease almost out" if left > 0
+                     else f"lease ran out {(-left) // 60} min ago")
+    if task.get("state") == "waiting" and task.get("question"):
+        parts.append("waiting for an answer")
+    return "  ".join(parts)
+
+
+def work_log_printable(text):
+    return "".join(char if char.isprintable() else repr(char)[1:-1] for char in text)
+
+
+def cmd_worklog(a):
+    r = call("GET", f"/tasks/{urllib.parse.quote(a.id, safe='')}")
+    t = r.get("task") or r
+    lines = work_log_lines(t)
+    if a.json:
+        return show({"task_id": t["id"], "state": t.get("state"), "lines": [{"at": at, "text": x} for at, x in lines]})
+    print(work_log_printable(work_log_header(t)))
+    for at, x in lines[-a.limit:] if a.limit else lines:
+        print(work_log_printable(f"  {time.strftime('%m-%d %H:%M', time.gmtime(at))}  {x}"))
+    if t.get("state") == "waiting" and t.get("question"):
+        print(work_log_printable("  Waiting for an answer: " + " ".join(t["question"].split())[:400]))
 
 
 def cmd_waiting(a):
@@ -411,7 +529,8 @@ def cmd_waiting(a):
         return
     if a.action == "add":
         body = {"project": a.project, "bot": a.bot, "kind": a.kind, "ask": a.ask, "recommendation": a.rec,
-                "links": a.link or [], "options": a.option or [], "dedupe_key": a.key, "task_id": a.task_id}
+                "links": a.link or [], "options": a.option or [], "dedupe_key": a.key, "task_id": a.task_id,
+                "requester": a.requester, "original_ask": a.original_ask, "serves": a.serves}
         return show(call("POST", "/waiting", body))
     body = {"action": a.action, "answer": a.text, "note": a.text}
     if a.action == "snooze":
@@ -423,14 +542,21 @@ def cmd_review_queue(a):
     """The review queue (docs/review-queue.md)."""
     if a.action == "file":
         body = {"project": a.project, "key": a.key, "type": a.type, "title": a.title, "ask": a.ask, "recommendation": a.rec,
-                "options": a.option or [], "links": a.link or []}
+                "options": a.option or [], "links": a.link or [], "requester": a.requester, "original_ask": a.original_ask,
+                "serves": a.serves, "kind": a.kind, "undo": a.undo}
+        if a.tell:
+            body["tell"] = True
         if a.bot:
             body["bot"] = a.bot
         if a.body_file:
             body["body"] = open(a.body_file).read() if a.body_file != "-" else sys.stdin.read()
         return show(call("PUT", "/review/items", {k: v for k, v in body.items() if v is not None}))
+    if a.action == "search":
+        if not (a.id or a.search):
+            sys.exit('swarmctl: rq search needs the words to find, for example: swarmctl rq search "starter price"')
+        a.search, a.action = a.search or a.id, "list"
     if a.action == "list":
-        q = {k: v for k, v in (("status", a.status), ("project", a.project), ("bot", a.bot), ("key", a.key)) if v}
+        q = {k: v for k, v in (("status", a.status), ("project", a.project), ("bot", a.bot), ("key", a.key), ("q", a.search)) if v}
         if a.unacked:
             q["acked"] = "0"
         r = call("GET", "/review/items?" + urllib.parse.urlencode(q))
@@ -457,6 +583,78 @@ def cmd_review_queue(a):
     if a.action == "ack":
         return show(call("POST", path + "/ack", {"revision": a.revision} if a.revision else {}))
     show(call("POST", path + "/close", {"reason": a.note} if a.note else {}))
+
+
+def cmd_autonomy(a):
+    """Earned autonomy (docs/earned-autonomy.md): levels, the ledger, a Tell undo and the nightly pass."""
+    base = "/autonomy/" + urllib.parse.quote(a.project, safe="")
+    if a.action == "show":
+        r = call("GET", base)
+        if a.json:
+            return show(r)
+        for k in r["kinds"]:
+            print(f"{k['kind']:12} {k['level']:7} {'locked' if k['locked'] else ('DUE' if k['due'] else ''):7} {k['why']}")
+        print("note (v%d):" % r["note"]["version"],
+              *(["  - " + work_log_printable(x) for x in r["note"]["lines"]] or ["  (empty)"]), sep="\n")
+        return
+    if a.action == "set":
+        if not a.kind or not a.level:
+            sys.exit("swarmctl: autonomy set PROJECT KIND LEVEL")
+        return show(call("POST", base + "/level", {"kind": a.kind, "level": a.level}))
+    if a.action == "undo":
+        if not a.kind:
+            sys.exit("swarmctl: autonomy undo PROJECT ITEM_ID (the Tell card to undo)")
+        path = "/review/items/" + urllib.parse.quote(a.kind, safe="")
+        it = call("GET", path)["item"]
+        if it["project"] != a.project or not it.get("tell"):
+            sys.exit("swarmctl: that item is not a Tell filing on this project")
+        return show(call("POST", path + "/decision", {"action": "reject", "content_hash": it["content_hash"], "note": "undo"}))
+    if a.action == "ledger":
+        return show(call("GET", base + "/ledger?limit=%d" % (a.limit or 100)))
+    if a.action == "input":
+        return show(call("GET", base + "/nightly-input"))
+    if a.action == "apply":
+        if not a.kind:
+            sys.exit("swarmctl: autonomy apply PROJECT FILE (the nightly pass's JSON, - for stdin)")
+        return show(call("POST", base + "/nightly", json.loads(read_prompt(a.kind))))
+    if a.action == "note":
+        if not a.kind:
+            sys.exit("swarmctl: autonomy note PROJECT FILE --version N (one line per rule, - for stdin)")
+        return show(call("PUT", base + "/note", {"lines": read_prompt(a.kind).splitlines(), "version": a.version or 0}))
+
+
+def cmd_rules(a):
+    base = "/autonomy/" + urllib.parse.quote(a.project, safe="") + "/rules"
+    if a.action == "list":
+        r = call("GET", base + ("?all=1" if a.all else ""))
+        if a.json:
+            return show(r)
+        for x in r["rules"]:
+            print(f"{x['id']:18} {x['scope'][:20]:20} {x['type']:4} {x['state']:7} {x['set_by']:7} {x['hits']:>3}  "
+                  + work_log_printable(x["text"][:80]))
+        return
+    if a.action == "add":
+        if not a.arg:
+            sys.exit('swarmctl: rules add PROJECT "TEXT" [--scope core|tag:name] [--ban]')
+        return show(call("POST", base, {"scope": a.scope or "core", "type": "ban" if a.ban else "rule", "text": a.arg}))
+    if not a.arg:
+        sys.exit(f"swarmctl: rules {a.action} PROJECT RULE_ID")
+    show(call("POST", base + "/" + urllib.parse.quote(a.arg, safe=""), {"state": "retired" if a.action == "retire" else "active"}))
+
+
+def cmd_goal(a):
+    base = "/autonomy/" + urllib.parse.quote(a.project, safe="") + "/goal"
+    if a.action == "show":
+        return show(call("GET", base))
+    if a.action == "confirm":
+        if a.version is None:
+            sys.exit("swarmctl: goal confirm PROJECT --version N")
+        return show(call("POST", base + "/confirm", {"version": a.version}))
+    body = {"statement": a.statement, "metric": a.metric, "target": a.target, "target_date": a.date, "current": a.current,
+            "version": a.version}
+    if a.ask:
+        body["ask"] = True
+    show(call("PUT", base, {k: v for k, v in body.items() if v is not None}))
 
 
 def log_query(a):
@@ -734,7 +932,55 @@ def cmd_project(a):
         body["log_git"] = True
     if a.no_log_git:
         body["log_git"] = False
+    if a.tier:
+        body["tier"] = None if a.tier == "default" else a.tier
+    if a.cap:
+        body["safety_caps"] = project_caps(a.name, a.cap)
     show(call("PUT", f"/projects/{a.name}", body))
+
+
+def project_caps(name, specs):
+    """--cap KIND=N|none|default, merged into the project's current overrides (none = no cap, default = the tier's)."""
+    cur = next((p for p in call("GET", "/projects")["projects"] if p["name"] == name), None) or {}
+    caps = dict(cur.get("safety_caps") or {})
+    for spec in specs:
+        kind, _, val = spec.partition("=")
+        if kind not in ("send", "publish", "data") or not (val.isdigit() or val in ("none", "default")):
+            sys.exit("swarmctl: --cap takes KIND=N, KIND=none or KIND=default, with KIND send, publish or data")
+        if val == "default":
+            caps.pop(kind, None)
+        else:
+            caps[kind] = None if val == "none" else int(val)
+    return caps or None
+
+
+def cmd_safety(a):
+    """The safety limits (docs/safety.md): overview, kill switch, ledger and self-test. Changing the switch needs admin or chief."""
+    if a.action == "status":
+        return show(call("GET", "/safety"))
+    if a.action in ("stop", "resume"):
+        body = {"scope": a.project or "*", "stopped": a.action == "stop"}
+        if a.reason:
+            body["reason"] = a.reason
+        elif a.action == "stop":
+            sys.exit("swarmctl: safety stop needs --reason")
+        return show(call("PUT", "/safety/stop", body))
+    if a.action == "ledger":
+        q = {k: v for k, v in (("project", a.project), ("task_id", a.task), ("kind", a.kind), ("limit", a.limit)) if v}
+        data = call("GET", "/safety/ledger" + ("?" + urllib.parse.urlencode(q) if q else ""))
+        if a.json:
+            return show(data)
+        for e in reversed(data["events"]):
+            when = time.strftime("%Y-%m-%d %H:%M", time.gmtime(e["at"]))
+            line = f"{e['id']:>6}  {when} UTC  {e['kind']:<16} {e['project'] or '-':<16} {e['task_id'] or '-'}  " + \
+                json.dumps(e["detail"] or {}, ensure_ascii=True)
+            print(line[:400])
+        return None
+    out = call("POST", "/safety/selftest", {})
+    for c in out["checks"]:
+        print(("ok    " if c["ok"] else "FAIL  ") + c["check"])
+    if not out["ok"]:
+        sys.exit("swarmctl: a safety guard did not fire")
 
 
 def runner_state():
@@ -1042,8 +1288,8 @@ def bus_register(a, creds):
 
 
 def bus_retire(a, creds):
-    bus_call(f"/bus/agents/{urllib.parse.quote(a.name, safe='')}", creds, "DELETE")
-    print(f"retired {a.name}")
+    _, r = bus_call(f"/bus/agents/{urllib.parse.quote(a.name, safe='')}", creds, "DELETE")
+    print(f"retired {a.name}" + (f"; {r['quarantined']} worker-queue message(s) quarantined" if r.get("quarantined") else ""))
     return 0
 
 
@@ -1171,6 +1417,9 @@ def main():
     e.add_argument("--command", help="script task: run this shell command with no model")
     e.add_argument("--attach", action="append"); e.add_argument("--key", help="idempotency key: same key returns the same task")
     e.add_argument("--allow-duplicate", action="store_true")
+    e.add_argument("--ask", metavar="TEXT", help="the original request, a quote or short summary (not --ask-human); stored on the task and copied onto any card it files")
+    e.add_argument("--requester", help="who asked for this; copied onto any card the task files")
+    e.add_argument("--serves", help="the client, goal or channel this serves; copied onto any card the task files")
     e.add_argument("--allow-gitlink", action="store_true", help="mark that submodule pin bumps are intended (metadata for a worker that auto-commits; the stock worker never auto-commits, so commit a pin bump yourself)")
     e.add_argument("--follow-up", metavar="TASK_ID", help="continue earlier work: same repo, branch, flags and folder")
     e.add_argument("--parent", help="link to a related task (just a label; use --follow-up to continue work)")
@@ -1178,6 +1427,9 @@ def main():
     e.add_argument("--timeout-minutes", type=float, help="this task's time limit (up to the admin maximum, SWARM_TASK_TIMEOUT_MAX)")
     e.add_argument("--chain", action="store_true", help="run in short cycles; each cycle queues the next with its checkpoint")
     e.add_argument("--max-cycles", type=int, help="chain: stop after this many cycles (default 20)")
+    e.add_argument("--needs", action="append", metavar="ID[,ID]",
+                   help="wait until these tasks (same project, up to 10) are done; fails if one fails, cancelled if one is cancelled")
+    e.add_argument("--after-minutes", type=int, help="do not start before this many minutes from now (1 to 10080)")
     e.set_defaults(fn=cmd_enqueue)
 
     r = sub.add_parser("review", help="queue a cross-model review of a PR (report only; docs/code-review.md)")
@@ -1212,6 +1464,10 @@ def main():
             sys.stdout.write(call(m, pth.format(a.id), {} if m == "POST" else None, raw=True).decode()) if n == "report"
             else show(call(m, pth.format(a.id), {} if m == "POST" else None))))
 
+    wl = sub.add_parser("worklog", help="a task's live work log: progress notes, questions, start and finish")
+    wl.add_argument("id"); wl.add_argument("--limit", type=int, default=40, help="newest N lines (0 = all)")
+    wl.add_argument("--json", action="store_true"); wl.set_defaults(fn=cmd_worklog)
+
     g = sub.add_parser("get-artifact"); g.add_argument("id"); g.add_argument("name"); g.add_argument("-o", "--out", required=True)
     g.set_defaults(fn=lambda a: open(a.out, "wb").write(call("GET", f"/tasks/{a.id}/artifacts/{urllib.parse.quote(a.name)}", raw=True)))
 
@@ -1225,25 +1481,72 @@ def main():
     w.add_argument("--status"); w.add_argument("--project"); w.add_argument("--bot")
     w.add_argument("--kind", choices=["decision", "deliverable-review"], default="decision")
     w.add_argument("--ask"); w.add_argument("--rec"); w.add_argument("--link", action="append"); w.add_argument("--option", action="append")
+    w.add_argument("--requester", help="who asked (required for a new item)")
+    w.add_argument("--original-ask", dest="original_ask", help="quote or short summary of the originating request (required for a new item)")
+    w.add_argument("--serves", help="client, goal or channel it serves (required for a new item)")
     w.add_argument("--key"); w.add_argument("--task-id"); w.add_argument("--days", type=int); w.add_argument("--json", action="store_true")
     w.set_defaults(fn=cmd_waiting)
 
     rq = sub.add_parser("review-queue", aliases=["rq"], help="the review queue: bots file items, you decide them",
                         epilog="""  swarmctl rq file --project P --key K [--type T] --title T [--ask A] [--rec R] [--option O]... [--link URL]... [--body-file F] [--bot B]
+      --requester WHO --original-ask QUOTE --serves CLIENT-GOAL-OR-CHANNEL   (all three required on a new item)
   swarmctl rq list [--status open|changes_requested|pending|decided|answered|closed|all] [--unacked] [--project P] [--bot B] [--json]
+  swarmctl rq search "WORDS"                  every word must match (id, title, ask, body, project, bot, key); all states
+                                              unless --status; best first. Same as rq list --search "WORDS"
   swarmctl rq show ID                         prints the item with its content_hash
   swarmctl rq decide ID --action approve|changes|reject --hash HASH [--note N] [--choose OPTION] [--edited-file F]
   swarmctl rq ack ID [--revision N]  |  swarmctl rq close ID [--note REASON]""", formatter_class=argparse.RawDescriptionHelpFormatter)
-    rq.add_argument("action", choices=["file", "list", "show", "decide", "ack", "close"]); rq.add_argument("id", nargs="?")
+    rq.add_argument("action", choices=["file", "list", "search", "show", "decide", "ack", "close"]); rq.add_argument("id", nargs="?")
     rq.add_argument("--project"); rq.add_argument("--key"); rq.add_argument("--bot"); rq.add_argument("--status")
     rq.add_argument("--type", choices=["decision", "copy", "creative", "social_post", "deliverable", "pr"])
     rq.add_argument("--title"); rq.add_argument("--ask"); rq.add_argument("--rec"); rq.add_argument("--option", action="append")
     rq.add_argument("--link", action="append"); rq.add_argument("--body-file", dest="body_file")
     rq.add_argument("--unacked", action="store_true"); rq.add_argument("--json", action="store_true")
+    rq.add_argument("--search", help="list: only items matching every word, best first")
     rq.add_argument("--action", dest="decision", choices=["approve", "changes", "reject"]); rq.add_argument("--hash")
     rq.add_argument("--note"); rq.add_argument("--choose", help="the option label you pick"); rq.add_argument("--edited-file", dest="edited_file")
     rq.add_argument("--revision", type=int)
+    rq.add_argument("--requester", help="who asked (required for a new item)")
+    rq.add_argument("--original-ask", dest="original_ask", help="quote or short summary of the originating request (required for a new item)")
+    rq.add_argument("--serves", help="client, goal or channel it serves (required for a new item)")
+    rq.add_argument("--kind", choices=["copy", "design", "merge", "spend", "public_send", "direction"],
+                    help="the decision kind (earned autonomy; unclear cards count as direction)")
+    rq.add_argument("--tell", action="store_true", help="a Tell filing: done already, with --undo and --kind")
+    rq.add_argument("--undo", help="how to undo what a Tell filing did")
     rq.set_defaults(fn=cmd_review_queue)
+
+    au = sub.add_parser("autonomy", help="earned autonomy: levels per decision kind, the ledger, Tell undo, the nightly pass",
+                        epilog="""  swarmctl autonomy show PROJECT [--json]         levels, evidence and the note
+  swarmctl autonomy set PROJECT KIND LEVEL         ask | tell | silent (only you set spend, public_send, direction)
+  swarmctl autonomy undo PROJECT ITEM_ID           undo a Tell filing: the kind drops one level
+  swarmctl autonomy ledger PROJECT [--limit N]     signals: kinds, outcomes, ids (no text)
+  swarmctl autonomy input PROJECT                  the nightly pass's input
+  swarmctl autonomy apply PROJECT FILE             send the nightly pass's JSON
+  swarmctl autonomy note PROJECT FILE --version N  rewrite the note yourself""", formatter_class=argparse.RawDescriptionHelpFormatter)
+    au.add_argument("action", choices=["show", "set", "undo", "ledger", "input", "apply", "note"]); au.add_argument("project")
+    au.add_argument("kind", nargs="?"); au.add_argument("level", nargs="?", choices=["ask", "tell", "silent"])
+    au.add_argument("--limit", type=int); au.add_argument("--version", type=int); au.add_argument("--json", action="store_true")
+    au.set_defaults(fn=cmd_autonomy)
+
+    ru = sub.add_parser("rules", help="layered rules: core and tag sets for a project",
+                        epilog="""  swarmctl rules list PROJECT [--all] [--json]
+  swarmctl rules add PROJECT "TEXT" [--scope core|channel:email] [--ban]
+  swarmctl rules retire|restore PROJECT RULE_ID     your choice sticks; the nightly pass never overrides it""",
+                        formatter_class=argparse.RawDescriptionHelpFormatter)
+    ru.add_argument("action", choices=["list", "add", "retire", "restore"]); ru.add_argument("project"); ru.add_argument("arg", nargs="?")
+    ru.add_argument("--scope"); ru.add_argument("--ban", action="store_true"); ru.add_argument("--all", action="store_true")
+    ru.add_argument("--json", action="store_true")
+    ru.set_defaults(fn=cmd_rules)
+
+    go = sub.add_parser("goal", help="the project's outcome goal: a bot drafts it, you confirm the exact version",
+                        epilog="""  swarmctl goal show PROJECT
+  swarmctl goal set PROJECT --statement S --metric M --target N --date YYYY-MM-DD [--current N] [--version N] [--ask]
+  swarmctl goal confirm PROJECT --version N""", formatter_class=argparse.RawDescriptionHelpFormatter)
+    go.add_argument("action", choices=["show", "set", "confirm"]); go.add_argument("project")
+    go.add_argument("--statement"); go.add_argument("--metric"); go.add_argument("--target", type=float)
+    go.add_argument("--date"); go.add_argument("--current", type=float); go.add_argument("--version", type=int)
+    go.add_argument("--ask", action="store_true", help="file the sign-off card")
+    go.set_defaults(fn=cmd_goal)
 
     b = sub.add_parser("bot", help="bot settings")
     b.add_argument("action", choices=["list", "show", "set", "token", "test"]); b.add_argument("id", nargs="?")
@@ -1262,7 +1565,19 @@ def main():
     pj.add_argument("--log-git", action="store_true", help="commit this project's weekly log export to a local git repo")
     pj.add_argument("--no-log-git", action="store_true")
     pj.add_argument("--no-push-main", action="store_true")
+    pj.add_argument("--tier", choices=["client", "own", "default"], help="safety tier: client (strict) or own (flexible); "
+                    "default clears it (client)")
+    pj.add_argument("--cap", action="append", metavar="KIND=N", help="per-task safety cap override: send, publish or data = "
+                    "a number, none (no cap) or default (the tier's). Repeat for more")
     pj.set_defaults(fn=cmd_project)
+
+    sf = sub.add_parser("safety", help="safety limits: status, stop, resume (kill switch), ledger, selftest (docs/safety.md)")
+    sf.add_argument("action", choices=["status", "stop", "resume", "ledger", "selftest"])
+    sf.add_argument("--project", help="one project (stop, resume, ledger); without it, stop and resume cover everything")
+    sf.add_argument("--reason", help="why (required for stop)")
+    sf.add_argument("--task", help="ledger: one task"); sf.add_argument("--kind", help="ledger: one event kind")
+    sf.add_argument("--limit", type=int); sf.add_argument("--json", action="store_true")
+    sf.set_defaults(fn=cmd_safety)
 
     lg = sub.add_parser("log", help="the project log: add, list, export (a history for every project, repo or not)")
     lg.add_argument("action", choices=["add", "list", "export", "items", "rules", "brief"]); lg.add_argument("project", nargs="?")
@@ -1312,7 +1627,8 @@ def main():
     apply.set_defaults(fn=apply_activity)
 
     orc = sub.add_parser("orchestrator", help="long-running orchestrators: one agent session kept up for days on one worker")
-    orc.add_argument("action", choices=["list", "status", "create", "set", "start", "stop", "restart", "delete", "logs", "message", "release"])
+    orc.add_argument("action", choices=["list", "status", "create", "set", "start", "stop", "restart", "delete", "logs", "message", "release",
+                                        "quarantine", "quarantined", "discard"])
     orc.add_argument("name", nargs="?"); orc.add_argument("text", nargs="?", help="message: the text, or - for stdin")
     orc.add_argument("--worker", help="create: the one worker that runs it (its SWARM_WORKER_NAME)")
     orc.add_argument("-p", "--project"); orc.add_argument("-r", "--repo"); orc.add_argument("--owner", help="owner bot id (gets notices)")
@@ -1322,6 +1638,7 @@ def main():
     orc.add_argument("--relay-name", help="fixed name on Agent Relay (optional)")
     orc.add_argument("--start", action="store_true", help="create: set it to run right away")
     orc.add_argument("--resend", action="store_true", help="release: type the held message once more instead of marking it delivered")
+    orc.add_argument("--before", type=int, metavar="UNIX_SECONDS", help="quarantine: hold pending unlinked messages strictly older than this UTC Unix timestamp")
     orc.add_argument("--lines", type=int, default=100, help="logs: how many lines (up to 500)")
     orc.add_argument("--json", action="store_true"); orc.set_defaults(fn=cmd_orchestrator)
 

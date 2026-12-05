@@ -12,6 +12,7 @@ import sys
 import tarfile
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".."))
 SERVER = os.path.join(ROOT, "server")
@@ -224,6 +225,23 @@ class DailyCleanupOutboxTest(unittest.TestCase):
         self.make("only-in-outbox")
         os.makedirs(os.path.join(self.tmp, "work", "w-task"))
         self.assertEqual(self.c.list_folders(), ["only-in-outbox", "w-task"])
+
+    def test_plan_passes_shared_helper_and_explicit_task_paths(self):
+        handoff = os.path.join(self.tmp, "handoff")
+        helper = os.path.join(self.tmp, "libexec", "swarm_cleanup.py")
+        with mock.patch.dict(os.environ, {"SWARM_AGENT_CLEANUP": helper}), \
+                mock.patch.object(self.c, "agent_cmd", return_value=(["agent-exec"], handoff)), \
+                mock.patch.object(self.c.subprocess, "run", return_value=subprocess.CompletedProcess([], 0, "[]")) as run:
+            with self.assertRaises(SystemExit) as exit_status:
+                self.c.plan(dry=True)
+        self.assertEqual(exit_status.exception.code, 0)
+        list_args, act_args = (call.args[0] for call in run.call_args_list)
+        for args in (list_args, act_args):
+            self.assertIn(f"SWARM_WORK_DIR={self.tmp}/work", args)
+            self.assertIn(f"SWARM_BACKUP_DIR={self.tmp}/backups", args)
+            self.assertIn(helper, args)
+        self.assertEqual(list_args[-1], "--list")
+        self.assertEqual(act_args[-3:], ["--act", os.path.join(handoff, "inbox", "cleanup-states.json"), "--dry-run"])
 
 
 if __name__ == "__main__":

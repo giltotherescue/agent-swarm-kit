@@ -432,7 +432,7 @@ class CliExportTests(CliBase):
 
 
 class ExporterHookTests(CliBase):
-    """Exporter commits run no repository hooks (Astra recheck 4): the published tree is the inspected tree."""
+    """Exporter commits run no repository hooks (second-review recheck 4): the published tree is the inspected tree."""
 
     def hook(self, name, body):
         h = self.wd / ".git" / "hooks" / name

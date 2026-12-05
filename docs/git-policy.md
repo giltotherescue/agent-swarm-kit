@@ -75,4 +75,21 @@ setting; the stock export passes `False`.
 
 ## Test base variable
 
-For a project listed in `SWARM_TASK_BASE_ENV` (default `clozy=CLOZY_TEST_BASE`; format `project=NAME,project2=NAME2`; set it empty to turn this off), the runner puts `NAME=origin/<PR base>` in the task's environment, so test scripts can narrow to changed files. The branch is the task's `--base`, else its parent's base, else `origin/main`. A name that is not a plain branch name falls back to `origin/main`. A variable already set in `agent.env` is not replaced. A target PR's live base is only known at publish time, so it is not used.
+For a project listed in `SWARM_TASK_BASE_ENV` (default `shopbot=SHOPBOT_TEST_BASE`; format `project=NAME,project2=NAME2`; set it empty to turn this off), the runner puts `NAME=origin/<PR base>` in the task's environment, so test scripts can narrow to changed files. The branch is the task's `--base`, else its parent's base, else `origin/main`. A name that is not a plain branch name falls back to `origin/main`. A variable already set in `agent.env` is not replaced. A target PR's live base is only known at publish time, so it is not used.
+
+## GitHub credentials in a task
+
+`agent-exec run` gives each task a fresh private `GH_CONFIG_DIR` under `/tmp` and removes it when the launch exits normally.
+An unset or empty value would make `gh` fall back to its usual config directory. The launcher also strips `GH_TOKEN`,
+`GITHUB_TOKEN`, `GH_ENTERPRISE_TOKEN` and `GITHUB_ENTERPRISE_TOKEN` (even if `agent.env` sets them). It appends an empty
+github.com credential helper after the existing `GIT_CONFIG_COUNT` entries, leaving their order and values intact.
+An invalid count or missing indexed key or value stops the launch with an error instead of silently dropping settings.
+The runner publishes; the task does not push.
+
+**Needs a separate OS user.** Stripping the environment is defense in depth; an OS account boundary keeps tasks from
+reading the publisher's saved login. On a Mac, [configure separate task and publisher accounts](macos-worker.md#isolate-task-jobs).
+In the default single-user setup, tasks can still access the publisher's GitHub files and login keychain as that user.
+On Linux the login lives under `/var/lib/swarm-runner`, readable by `swarm-runner` only.
+
+The kit does not inject per-owner GitHub tokens. Do not put a token intended for selected tasks in the shared runtime bundle
+cache: any task running as `agent` on that worker can read it.

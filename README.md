@@ -1,8 +1,9 @@
 # agent-swarm-kit
 
 **A small team of AI helpers that keeps your projects moving while you get on with your day.** You chat
-with a few Grok Bots that plan, remember and ask you only what matters, and an optional always-on worker
-does the long, heavy jobs for them on the Claude and ChatGPT subscriptions you already pay for.
+with a few Grok Bots that plan, remember and ask you only what matters. An optional always-on worker
+does the long, heavy jobs for them on the Claude and ChatGPT subscriptions you already pay for. You make
+decisions in one place, the review queue, instead of in chat.
 
 > **Easiest start:** tell your Grok Bot
 > *"Set me up with this repo: https://github.com/giltotherescue/agent-swarm-kit"*.
@@ -10,89 +11,182 @@ does the long, heavy jobs for them on the Claude and ChatGPT subscriptions you a
 > plain question at a time.
 
 **Contents:** [What you get](#what-you-get) ·
-[How it works](#how-it-works-in-four-pictures) ·
+[Why it stays cheap](#why-it-stays-cheap) ·
+[How it works](#how-it-works-end-to-end) ·
+[What is not in the box](#what-is-not-in-the-box) ·
 [**What you need**](#what-you-need) ·
-[Where to run the worker](#where-to-run-the-worker) ·
-[Set it up with your Grok Bot](#set-it-up-with-your-grok-bot-recommended) ·
-[Which tool when](#which-tool-when-short-version) ·
-[Set it up by hand](#set-it-up-by-hand) ·
+[Set it up](#set-it-up-with-your-grok-bot-recommended) ·
 [Trust model](#trust-model) ·
 [What is in the box](#what-is-in-the-box) ·
 [Docs](#docs) ·
 [The rules](#the-rules-in-one-breath) ·
-[Send feedback](#send-feedback) ·
+[Feedback](#send-feedback) ·
 [Version](#version)
 
 ## What you get
 
-- **A Chief of Staff bot.** One bot you talk to about everything. It keeps track of what needs you and
-  sends you one short list of decisions each morning.
-- **A project bot for each project.** A business, a website, an app, your marketing. Each one owns its
-  project from end to end and knows its goals, people and limits.
-- **A morning review call.** You can also talk the morning list through out loud.
-  [More below](#the-morning-review-call).
-- **A weekly goals meeting and a daily work heartbeat.** Clear goals each week, a quiet daily check, and
-  a nudge only when something is stuck.
-- **A project log.** Every project, with or without code, keeps a history of what was done, what you
-  decided, and your feedback, so bots learn what you like.
-- **A worker that does the heavy lifting (optional).** A rented server that runs long jobs, code changes,
-  research and anything that needs a strong or specific AI model, while you sleep if you like.
-- **Results that come back to the right bot.** When a job finishes, the bot that asked for it gets the
-  result directly.
-- **One "Waiting on you" list.** Every decision that needs you lands in one place. You can answer, snooze
-  or drop each one. Dropping is fine.
+- **A Chief of Staff bot and one bot per project.** Each project bot owns its project end to end: goals,
+  people, limits and follow-through. It hands focused jobs to specialists on the worker and gets the
+  results back.
+- **One review queue for everything that needs you.** Bots file cards (who asked, why, a recommendation).
+  You approve, request changes, reject, snooze or drop, and the bot that asked gets the answer.
+- **A worker that does the heavy lifting (optional).** A server you rent or own runs code changes,
+  research and long jobs with Claude Code or Codex, and opens draft pull requests you merge.
+- **Trust that grows.** Each kind of decision starts at *Ask*. As you approve work, the swarm proposes
+  moving it to *Tell* (do it, then show you with an undo) or *Silent*. You approve every step up.
+- **Guardrails.** Per-project caps on sends, live publishes and production data changes, a hold card when
+  a task goes over, and a kill switch.
+- **A swarm that learns.** Your decisions, recorded cheaply, feed one nightly pass per project that keeps a
+  short note and a few rules every new task gets.
+- **A weekly goals check and a daily heartbeat.** One to three goals per project each week, and a nudge
+  only when something is stuck.
 - **Light rules.** Nothing goes outside, nothing is deleted, and no money is spent without your yes.
-  Everything else just gets done.
 
-### The morning review call
+## Why it stays cheap
 
-Overnight and through the day, your bots file every open question and action item on the Waiting on
-you list. Each morning the Chief of Staff rolls them all up into one list. If you would rather talk
-than type, start a voice conversation with the Chief of Staff in the Grok Bot app and go through the
-items back and forth, hands free, for example on a drive. You can ask what an item means, push back
-on a recommendation, or say "drop it". When the call ends, the Chief of Staff writes each answer to its
-item on the list (answered, snoozed or dropped), which also logs it as a decision for that project, and
-messages the project bots so they get back to work on it. A worker task that was waiting on one of those answers picks up again on its own.
+<img src="docs/images/coordinator-before-after.png" width="800" alt="Before: the chat bot woke for every step. Now workers carry the loop, wakes are instant, and you decide on the review queue.">
 
-### Why one bot per project
+A chat bot is a costly place to run a swarm from: every status check, every review round and every
+handoff wakes it and spends a turn. The biggest saving comes from moving you out of the chat. The kit
+keeps the chat bot (your coordinator) out of the loop wherever it can:
 
-There are a few ways to set up Grok Bot. Some people go role-based, with an SEO bot, an ad bot, a
-support bot and so on. Others split further by project and role, and end up with dozens of bots to
-keep track of.
+- **You decide on the review queue, not in chat.** This is the main reason the coordinator gets cheaper.
+  Approvals, answers and taste calls happen in one place, and the bot that asked is told directly, with no
+  coordinator turn in between. A bot asks you only about money, public sends, direction and taste; it
+  decides merges, fixes and small product calls itself.
+- **Workers carry the work.** Tasks can wait on other tasks and check back on their own schedule, so no bot
+  has to babysit them. A long job runs as a chain of short cycles on the worker.
+- **Instant wakes, not polling.** A worker claims new or answered work the moment it is queued. Bus messages
+  wake a bot only when they need a reply; status-only notes wait for a digest.
+- **Status from the CLI, not from bot turns.** `swarmctl status`, `swarmctl worklog` and the bus digests
+  answer "where are we?" without waking anyone.
+- **The worker writes the result you read.** The worker that finishes a task leaves one simple artifact (a
+  short page with pictures, or a clickable HTML report for a big deliverable); the coordinator links it and
+  never relays raw reports ([worker card](docs/worker-card.md#the-worker-writes-its-own-artifact)).
+- **Messages to you are short.** At most five lines with one link. Besides the queue itself, the most you
+  get is one short nudge a day pointing to it, and only when something new waits on you.
 
-This kit is opinionated: one bot per project. That bot owns the project and manages it, but it
-doesn't do all the work itself. When a piece needs focus, like an SEO push, a round of ad creatives or
-a code change, the project bot hands it to a specialist agent on the worker, picking the right model
-for the job, and gets the result back. The project bot stays on the goals, the decisions and the
-follow-through, the specialists go deep on their one task, and you only talk to a handful of bots.
+The private deployment this kit comes from (agent-control) goes further: its review queue is an
+installable app (a PWA for computer or phone) with push notifications, which is the human's main surface
+there, and a review-then-ship chain merges and deploys after a passing cross-model review and green CI.
+The kit ships the engine behind it: the review queue API and CLI, the bus, wakes, guardrails and trust
+levels.
 
-## How it works, in four pictures
+## How it works, end to end
 
-Orange outlines mark where you act. The longer story is in [docs/how-it-works.md](docs/how-it-works.md).
+Orange outlines mark where you act. Longer versions: [how it works](docs/how-it-works.md) (pictures) and
+[how it works, technical](docs/how-it-works-technical.md).
 
 ### Who does what
 
 <img src="docs/images/who-does-what.png" width="800" alt="Four columns: you, the Chief of Staff, one project bot per project, and the worker that runs Claude Code or Codex.">
 
-Results come straight back to the bot that asked. [See the step-by-step swimlane](docs/how-it-works.md#who-does-what).
+You talk to your bots. They plan, draft and keep track. The worker does the long or hard jobs and sends
+each result straight back to the bot that asked. Bots and agents can also message each other by name on
+the [Agent Bus](docs/agent-bus.md).
 
-### A request's journey
+### A task's life
 
-<img src="docs/images/request-journey.png" width="800" alt="You ask, the bot plans, the worker does it, you review a draft pull request.">
+<img src="docs/images/task-lifecycle.png" width="800" alt="A bot queues a task with a brief, the queue waits until it can start, a worker runs it with Claude Code or Codex, and you get a report or a draft pull request.">
 
-The worker opens a draft pull request; only you merge. [See the step-by-step swimlane](docs/how-it-works.md#a-requests-journey).
+1. **Queue.** A bot queues a task with a brief, a project and an owner (`swarmctl enqueue`, the API, or an
+   MCP client). It can [wait on other tasks](docs/task-dependencies.md) (`--needs`) or start later.
+2. **Claim.** A free worker takes it at once ([event wakes](docs/event-wakes.md)). The task gets the brief,
+   the standing [worker card](docs/worker-card.md) (how to work, when to stop and ask, hard rules), the
+   project's own rules, its trust levels, and a short list of [other tasks on the same
+   project](docs/siblings.md) with their promises.
+3. **Work.** The agent posts one-line progress notes (`task-update progress`, read with
+   `swarmctl worklog`). Before any send, live publish or bulk data change it asks
+   [`outbound check`](docs/safety.md).
+4. **Finish.** It writes REPORT.md and one status: `done` (report, and a draft pull request for code),
+   `blocked` (one question for its bot, or for you), or `next` (keep going, or `check-back: 30m` to look
+   again later without holding a worker).
 
-### Where decisions land
+### The review loop
 
-<img src="docs/images/decisions-and-goals.png" width="800" alt="Bots file decisions on one Waiting on you list, the Chief of Staff sends one morning message, you reply in one line or talk it through on a voice call, and a weekly goals meeting sets 1 to 3 goals per project.">
+<img src="docs/images/review-loop.png" width="800" alt="A bot files a card and you approve, request changes or reject. The bot that asked gets the decision (a webhook bot at once, a poll bot at its next check-in, any bot from its answered list) and answers the task waiting on you, which then picks up again.">
 
-Answer in one line, or on a [voice call](#the-morning-review-call). [See the step-by-step swimlane](docs/how-it-works.md#where-decisions-land).
+Anything that needs you becomes a card on the [review queue](docs/review-queue.md): a decision, copy,
+creative, a pull request, or a question a task is waiting on. Every card says who asked, the original ask,
+what it serves and what the bot recommends. You decide with `swarmctl rq` (or a bot does it for you when
+you tell it in chat). The decision goes to the bot that filed the card: a webhook bot is woken at once, a
+poll-only bot reads it at its next check-in, and any bot can read it from its answered list. Deciding a card
+does not restart a task by itself; the bot answers the task that was waiting on you and it picks up again.
+Bots can also file *FYI* cards for things they did at Tell level, with an undo.
+
+<img src="docs/images/decisions-and-goals.png" width="800" alt="Bots file cards on one review queue; you approve, change, reject, snooze or drop; the answer goes back to the bot that filed the card; a weekly check sets 1 to 3 goals.">
+
+### How work ships
+
+<img src="docs/images/ship-path.png" width="800" alt="One branch per task, a draft pull request with your CI, an optional report-only second opinion, and you merge.">
+
+The worker commits on the task's own branch, scans for secrets, and opens a **draft** pull request. You can
+queue a second opinion from the other model family (`swarmctl review`, report only). **You merge, and your
+own CI deploys.** The kit never merges or deploys for you. agent-control's automatic review-then-ship chain
+is not in the kit yet: it needs a CI poller and deploy credentials the kit keeps off workers on purpose.
+
+### Trust levels
+
+<img src="docs/images/trust-levels.png" width="800" alt="Three levels per kind of decision: Ask, Tell and Silent. Every step up needs your yes; an undo or reject drops a level. Spending, public sends and direction move up only when you set them.">
+
+Each project has a level per kind of decision (copy, design, merge, spend, public sends, direction):
+**Ask** (file a card and wait), **Tell** (do it, then an FYI card with an undo) or **Silent** (do it and log
+it). Everything starts at Ask. When your approvals add up, the server offers one step up on a card; your
+approve applies exactly that step. A reject or an undo drops a level. Spending, public sends and direction
+move up only when you set them. [Earned autonomy](docs/earned-autonomy.md).
+
+### How the swarm learns
+
+<img src="docs/images/learning-loop.png" width="800" alt="Signals are recorded as they happen, a nightly pass per project writes a short note and rules, you approve level-ups, and the next task starts with the rules.">
+
+Every decision you make writes one ledger row (kind, outcome, card id; never your words). Once a night, a
+strong-model routine reads each project's new signals and rewrites a short note (15 lines at most), keeps a
+few scoped rules, and proposes level-ups the server says are earned. Your own words never become a shared
+rule: a pass that copies them is refused. The next task gets the matching rules in `.task-context/rules.md`.
+An outcome goal per project (statement, metric, target, date) is confirmed only by you.
+
+### Guardrails
+
+<img src="docs/images/guardrails.png" width="800" alt="Declare first with outbound check, caps by project tier, over the cap the action holds for your yes, and a kill switch for all or one project that pauses new claims, pushes and checks (even under the cap) while running tasks keep working.">
+
+- **Tiers and caps.** A project is `client` (strict, the default) or `own` (looser), with per-task caps on
+  people reached, live publishes and production records changed.
+- **Declare first.** A task runs `outbound check` before acting. Under the cap it goes ahead; over it, it
+  holds and you get one card. Only your approve on that card releases it.
+- **Kill switch.** `swarmctl safety stop [--project P]` refuses every check, even one under the cap or
+  released earlier, holds pushes and pauses new claims until you resume. Running tasks keep working; only
+  their checked sends and pushes wait, so a call that skips `outbound check` is not stopped by it. Every declaration, verdict and switch lands in an append-only ledger.
+- **Always on.** Secret scans before every push, no merges or deploys from workers, report-only tasks for
+  untrusted input, and a health guard that stops a worker claiming when its disk is full or its AI tool
+  will not start. [Safety](docs/safety.md), [secrets](docs/secrets.md).
+
+### From your own tools (MCP)
+
+Claude Code, Cursor and other MCP clients can file, follow and answer tasks and read review cards through
+`POST /mcp`, with an Agent Bus token (never the admin key). Filed tasks are report-only unless you ask for a
+draft PR, and never merge, deploy or push to main. [MCP setup](docs/mcp.md).
 
 ### Which tool when
 
 <img src="docs/images/which-tool-when.png" width="800" alt="Four routes: the bot itself, Grok Bot connectors, treg, and the worker.">
 
-Also as a [table below](#which-tool-when-short-version). [See the step-by-step swimlane](docs/how-it-works.md#which-tool-when).
+| Use | For | Examples |
+| --- | --- | --- |
+| **The bot itself** | Quick lookups, coordination, messages | "What did we decide about the logo?" |
+| **Grok Bot connectors** | Your own accounts, quick reads and drafts | Gmail, Slack, your calendar, analytics |
+| **treg** | Paid data with no subscription | Keyword and SERP data, Search Console, Google Ads |
+| **The worker** | All coding, jobs over about 15 minutes, deep research, a specific model | A pricing page change, a competitor study, a second-model review |
+| **A chain on the worker** | Jobs that run for days in short cycles ([long-running jobs](docs/long-running-jobs.md)) | A "polisher" that keeps fixing and testing |
+
+More in [which tool when](docs/which-tool-when.md).
+
+## What is not in the box
+
+- **No dashboard or app.** The review queue, work log and status are an API plus `swarmctl`. (agent-control
+  has an installable review app with push notifications; the kit does not.)
+- **No automatic merge or deploy.** Workers open draft pull requests; you merge.
+- **No push notifications.** Bots hear about results by webhook and on the Agent Bus.
+- **No cross-model judge on held actions yet.** Over-cap holds go straight to you.
 
 ## What you need
 
@@ -112,7 +206,6 @@ just a Grok Bot and add the rest later.
 | [Tailscale](https://tailscale.com) | A private network for your own devices | You and your bots reach the worker without opening it to the internet | 🖥️ Essential |
 | [GitHub](https://github.com) | Where code lives online | The worker saves code changes there as draft pull requests for you to review | 🖥️ Essential if you have code |
 | [treg](https://treg.to) | Pay per call access to paid data | SEO and contact data without a monthly plan; also reaches your Google Search Console and Google Ads | ➕ Nice to have |
-| [Executor](https://executor.sh) | Keeps logins for your own tools in one place (cloud or self-hosted) | Lets a worker job use your connected tools too | ➕ Nice to have (most people skip it) |
 | An email inbox per bot | A separate email address for one bot | Sign-ups and codes stay out of your own inbox | ➕ Nice to have |
 | [CLIProxyAPI](https://github.com/router-for-me/CLIProxyAPI) | A helper that spreads AI requests over several subscriptions | For heavy users who hit one plan's limits ([read the cautions first](docs/optional-services.md#cliproxyapi-advanced)) | ➕ Nice to have (advanced) |
 | [Vercel](https://vercel.com) (or a similar web host) | A service that hosts websites | Puts your website online. It hosts websites, not the worker | ➕ Nice to have (only for websites) |
@@ -179,18 +272,6 @@ provider's API and sets it up over Tailscale. You never open a terminal, SSH in 
 approve things in a browser: a provider token form, the Tailscale approval, and each sign-in (open a link,
 maybe type a code). How it works: [docs/cloud-init.md](docs/cloud-init.md).
 
-## Which tool when (short version)
-
-| Use | For | Examples |
-| --- | --- | --- |
-| **Grok Bot connectors** | Your own accounts, quick reads and drafts | Gmail, Slack, your calendar, analytics |
-| **treg** | Paid data with no subscription, and some private tools it connects to | Keyword and SERP data, contact enrichment, Google Search Console, Google Ads |
-| **The worker** | All coding (any size), jobs over about 15 minutes, design, deep research, bulk scraping, a specific model | A pricing page change, a 40-page competitor study, a second-model review |
-| **A chain on the worker** | Jobs that run for days as their own orchestrator, in short cycles that hand on a checkpoint ([long-running jobs](docs/long-running-jobs.md)) | A "polisher" that keeps walking the app, fixing bugs and testing again |
-| **An orchestrator on the worker** | Rare: one agent that must keep a single session up for days on one worker ([orchestrators](docs/orchestrators.md)) | A product agent other bots message by name |
-| **The bot itself** | Quick lookups, coordination, messages | "What did we decide about the logo?", replying in Slack |
-| **Executor** | Later, only if the worker needs your connected tools too | A worker task that must read your CRM |
-
 ## Set it up by hand
 
 Prefer to do it yourself? Two paths. You can start with the first and add a worker later; nothing has
@@ -202,8 +283,8 @@ to be redone.
    instructions.
 2. Create one project bot. Fill in [templates/project-bot-brief.md](templates/project-bot-brief.md) as its
    brief.
-3. Add the routines from [templates/routine-prompts.md](templates/routine-prompts.md): the morning
-   decisions, the nightly cleanup, the weekly goals meeting and the daily work heartbeat.
+3. Add the routines from [templates/routine-prompts.md](templates/routine-prompts.md): the review
+   queue nudge, the nightly cleanup, the weekly goals meeting and the daily work heartbeat.
 4. Read [docs/grokbot-only.md](docs/grokbot-only.md) for what works, what does not, and how to add a
    worker later.
 
@@ -275,6 +356,9 @@ The bots are your own bots. It is not a shared service for strangers. Within tha
 - A project bot cannot see or act on another bot's jobs, or read another project's log.
 - Jobs never hold the worker's long-lived key or your GitHub login. The worker itself pushes code and
   opens draft pull requests after checking the rules.
+- Tasks working on the same project share only titles, short plans and promises, never each other's briefs.
+  Tasks on untrusted input (email, tickets, scraped pages) take no part and cannot push.
+- Your review comments stay on their cards. The learning loop records kinds, outcomes and ids, not your words.
 
 Details are in [secrets](docs/secrets.md).
 
@@ -284,7 +368,8 @@ Details are in [secrets](docs/secrets.md).
 | --- | --- |
 | [docs/](docs/) | How everything works and how to set it up |
 | [templates/](templates/) | Bot instructions, project brief, setup checklist, routine prompts, model routing table, review prompt, task brief |
-| [server/](server/) | The task tracker, the worker, `swarmctl`, cleanup, encrypted bundle sync and `with-secrets`, service files, the sign-in helper and the Mac launchd wrapper |
+| [skills/](skills/) | Skills to give your bots: `huh` re-explains work in plain words (Why, What I did, Where things stand, What I'd do next), the shape review items should follow |
+| [server/](server/) | The task tracker (with the review queue, bus, MCP endpoint, guardrails and trust levels), the worker, the worker card and example project rules (`worker-card.md`, `projects/`), `swarmctl`, the in-task helpers (`task-update`, `task-siblings`, `outbound`, `with-secrets`), cleanup, service files, the sign-in helper and the Mac launchd wrapper |
 | [scripts/](scripts/) | Setup script for a fresh server, the cloud-init renderer and first-boot script, the Mac installer, smoke test, backup, disk alert, secret scanner, restart when idle |
 | [config/swarm.env.example](config/swarm.env.example) | The one settings file, with placeholders only |
 | [tests/](tests/) | Tests: `python3 -m unittest discover -s tests` |
@@ -297,44 +382,35 @@ on Cloudflare instead of the worker is a design only, not built.
 
 Start with the concepts, then follow your path.
 
-- [Set it up with your Grok Bot](SETUP-WITH-GROKBOT.md): the guided path, every choice explained.
-- [Concepts](docs/concepts.md): bots, tasks, states, reports, the Waiting on you list.
-- [Which tool when](docs/which-tool-when.md): connectors, treg, the worker or Executor.
-- [Goals meeting and work heartbeat](docs/goals-and-heartbeat.md): how bots keep moving each week.
-- [Project log](docs/project-log.md): items with status and version, decisions, feedback, and a short rules doc per project.
-- [Activity and decisions](docs/activity-and-decisions.md): recent feed and nightly export to the memory repo.
-- [Delegated decisions](docs/delegated-decisions.md): when the Chief of Staff can answer and how you can overrule it.
-- [Long-running jobs](docs/long-running-jobs.md): jobs that run for days, as a chain of short cycles.
-- [Orchestrators](docs/orchestrators.md): the rare agent that must keep one session up for days on one worker.
-- [Agent Bus](docs/agent-bus.md): reliable messages between your agents, with receipts, digests and per-agent tokens (optional).
-- [Review queue](docs/review-queue.md): bots file decisions, copy and creative for you; you approve, request changes or reject, and the bot gets the decision back.
-- [Grok Bot only setup](docs/grokbot-only.md): no server needed.
-- [Zero-touch server (cloud-init)](docs/cloud-init.md): the bot builds the worker; you only approve in a browser.
-- [Worker server setup](docs/worker-setup.md): the by-hand path: any provider, Tailscale, and the security baseline.
-- [A Mac as a worker](docs/macos-worker.md): optional, simpler, less isolated.
-- [Sizing and sandboxes](docs/sizing-and-sandboxes.md): how big a server, and when to offload tests.
-- [How it works, in four pictures](docs/how-it-works.md): the long version of the README diagrams.
-- [How it works, technical](docs/how-it-works-technical.md): flow charts and states for developers.
-- [Backend](docs/backend.md): the task tracker, its API and who can call what.
-- [Results routing](docs/results-routing.md): straight to the owner bot, with a fallback.
-- [Model routing](docs/model-routing.md): which model for which job.
-- [Code review](docs/code-review.md): cross-model PR review, risk tiers, round caps and the `review-followup` issue.
-- [Approvals](docs/approvals.md): a light default you can loosen.
-- [Secrets](docs/secrets.md): set up encrypted bundles, use `with-secrets`, and rotate or recover keys.
-- [Usage and cost](docs/usage-and-cost.md): keep bots quiet and spend low.
-- [Optional services](docs/optional-services.md): GitHub, Tailscale, treg, Executor, email inboxes, the
-  multi-subscription proxy and its web panel.
-- [Routines](docs/routines.md): morning decisions, nightly memory cleanup, result handling.
-- [First week](docs/first-week.md): one task end to end.
-- [Updating the kit](docs/updating-the-kit.md): pull improvements and send yours back.
-- [Troubleshooting](docs/troubleshooting.md).
+- **Start here:** [Set it up with your Grok Bot](SETUP-WITH-GROKBOT.md) · [Concepts](docs/concepts.md) ·
+  [How it works, in pictures](docs/how-it-works.md) · [How it works, technical](docs/how-it-works-technical.md) ·
+  [First week](docs/first-week.md)
+- **Deciding and planning:** [Review queue](docs/review-queue.md) · [Goals and heartbeat](docs/goals-and-heartbeat.md) ·
+  [Project log](docs/project-log.md) · [Activity and decisions](docs/activity-and-decisions.md) ·
+  [Delegated decisions](docs/delegated-decisions.md) · [Routines](docs/routines.md) · [Approvals](docs/approvals.md)
+- **Tasks and workers:** [Worker card and project rules](docs/worker-card.md) ·
+  [Task dependencies and check-backs](docs/task-dependencies.md) · [Event wakes](docs/event-wakes.md) ·
+  [Working alongside other tasks](docs/siblings.md) · [Long-running jobs](docs/long-running-jobs.md) ·
+  [Orchestrators](docs/orchestrators.md) · [Results routing](docs/results-routing.md) · [Model routing](docs/model-routing.md) ·
+  [Code review](docs/code-review.md) ·
+  [Which tool when](docs/which-tool-when.md) · [Git policy](docs/git-policy.md)
+- **Trust and safety:** [Earned autonomy](docs/earned-autonomy.md) · [Safety limits and kill switch](docs/safety.md) ·
+  [Secrets](docs/secrets.md)
+- **Connecting things:** [Agent Bus](docs/agent-bus.md) · [MCP front door](docs/mcp.md) · [Backend API](docs/backend.md) ·
+  [Optional services](docs/optional-services.md)
+- **Running a worker:** [Zero-touch server (cloud-init)](docs/cloud-init.md) · [Worker setup by hand](docs/worker-setup.md) ·
+  [A Mac as a worker](docs/macos-worker.md) · [More than one worker](docs/multi-worker.md) ·
+  [Sizing and sandboxes](docs/sizing-and-sandboxes.md) · [Usage and cost](docs/usage-and-cost.md) ·
+  [Grok Bot only](docs/grokbot-only.md)
+- **Keeping it running:** [Updating the kit](docs/updating-the-kit.md) · [Troubleshooting](docs/troubleshooting.md)
 
 ## The rules in one breath
 
 Bots plan, the worker works. Results go to the bot that owns the task. Nothing goes outside, nothing is
 deleted, and no money is spent without your yes; another bot's yes does not count. Secrets never go in
-chat. Bots stay quiet unless something changed. Anything for you lands on one list, and dropping an item
-from it is fine.
+chat. Bots stay quiet unless something changed. Anything for you lands on the review queue, and dropping a
+card is fine. Agents decide fixes and small calls; you decide money, public sends,
+direction and taste.
 
 ## Send feedback
 

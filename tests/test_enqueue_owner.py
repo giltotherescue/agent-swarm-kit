@@ -61,6 +61,11 @@ class EnqueueOwnerCliTest(unittest.TestCase):
         self.assertIn("--owner", r.stderr)
         self.assertIn("ENQUEUE_OWNER", r.stderr)
 
+    def test_enqueue_has_ask_requester_serves_flags_without_colliding_with_ask_human(self):
+        r = subprocess.run([sys.executable, CTL, "enqueue", "--help"], capture_output=True, text=True, timeout=30)
+        for flag in ("--ask TEXT", "--requester", "--serves", "--ask-human"):
+            self.assertIn(flag, r.stdout)
+
     def test_env_supplies_owner_and_explicit_wins(self):
         need = runpy.run_path(CTL)["need_owner"]
         os.environ["ENQUEUE_OWNER"] = "env-bot"

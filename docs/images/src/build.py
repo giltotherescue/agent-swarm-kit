@@ -451,11 +451,11 @@ def who_does_what():
         "who-does-what", KICK_D, "Who does what",
         "You talk to your bots. The bots plan and hand the heavy work to the worker.",
         [("You", "in Grok chat", None,
-          ["You set the goals and make the calls.",
+          ["You set the goals and make the decisions.",
            "You only hear from the swarm when something needs you or a result is ready."], True),
          ("Chief of Staff", "one Grok Bot, all projects", ["grok"],
           ["Coordinates across your projects.",
-           "Sends you one list of decisions each morning and runs the weekly goals meeting."], False),
+           "Runs the weekly goals check and nudges only when something is stuck."], False),
          ("Project bots", "one Grok Bot per project", ["grok"],
           ["Each owns its project: watches, drafts, plans.",
            "Writes a brief for anything long or any code, and gets the result straight back."], False),
@@ -472,8 +472,8 @@ def who_does_what():
                ("Task queue", "the backend: SQLite on the worker server", None),
                ("Worker", "runner + Claude Code or Codex", ["claude", "openai"]),
                ("GitHub", "your repos", None)])
-    L.card("list", 0, 1, "Morning list", "every open decision in one message, each with a recommendation", 1)
-    L.card("reply", 1, 0, "Reply", "in one line: “1 yes, 2 drop, 3 snooze”", 2, "you")
+    L.card("list", 0, 3, "Review queue", "every open decision as a card, each with a recommendation", 1)
+    L.card("reply", 1, 0, "Decide", "approve, request changes, reject, snooze or drop", 2, "you")
     L.card("plan", 2, 2, "Plan + act", "quick things it does itself; code or long jobs get a brief", 3)
     L.card("queue", 3, 3, "Hold the task", "brief, owner, state; the bot can only queue for its own projects", 4)
     L.card("work", 4, 4, "Do the work", "in a sealed folder, with no GitHub login; Codex if Claude hits a limit", 5)
@@ -555,57 +555,53 @@ def request_journey():
 def decisions_and_goals():
     render(short(
         "decisions-and-goals", KICK_D, "Where decisions land",
-        "Everything that needs you goes on one list. You hear about it once a day.",
-        [("Bots file it", "on the Waiting on you list", None,
-          ["Anything that needs your yes, or a goal at risk.",
+        "Everything that needs you goes on one review queue. Bots stay quiet otherwise.",
+        [("Bots file cards", "on one review queue", None,
+          ["Who asked, why, and a recommendation.",
            "A yes is needed to send, spend, delete or give access."], False),
-         ("One message", "each morning, from the Chief of Staff", ["grok"],
-          ["Every open item, numbered, each with a recommendation.",
-           "On a normal day you hear nothing else."], False),
-         ("You reply", "in one line, or on a call", None,
-          ["“1 yes, 2 drop, 3 snooze”, or talk it through by voice.",
-           "Dropping is fine: the bot stops and does not ask again. Only your yes counts."], True),
-         ("Weekly goals", "about 10 minutes a week", None,
-          ["Last week gets scored, and each project gets 1 to 3 goals.",
-           "You confirm. Bots check them daily."], True)]), "decisions-and-goals")
+         ("You decide there", "one card at a time", None,
+          ["Approve, request changes, reject, snooze or drop.",
+           "Dropping is fine: the bot stops and does not ask again."], True),
+         ("The bot gets it", "then acts on it", None,
+          ["The bot that asked gets your answer at once or at its next check-in.",
+           "It carries on, or answers the task waiting on you."], False),
+         ("Weekly goals", "plus a daily heartbeat", None,
+          ["A weekly check sets 1 to 3 goals per project.",
+           "The heartbeat nudges only when something is stuck."], False)]), "decisions-and-goals")
 
     L = Lanes(KICK_C, "Where decisions land, step by step",
-              "Everything that needs you goes on one list. At most one message a day, plus the weekly "
-              "goals meeting.",
+              "Everything that needs you goes on one review queue. The answer goes back "
+              "to the bot that asked.",
               [("You", "the only one who can say yes", None),
                ("Chief of Staff", "a Grok Bot", ["grok"]),
                ("Project bot", "a Grok Bot, one per project", ["grok"]),
-               ("Waiting on you", "one list, kept on the task queue", None),
+               ("Review queue", "one list of cards, on the task queue", None),
                ("Worker task", "queued with `--ask-human`", None)])
-    L.band("DURING THE DAY", 0, 2, INK, "rule")
-    L.band("NEXT MORNING", 2, 6, INK, "rule")
+    L.band("ANY TIME", 0, 6, INK, "rule")
     L.band("ONCE A WEEK", 6, 8, INK, "rule")
     L.card("needs", 0, 2, "Needs you", "a yes to send, spend, delete or give access, or a goal at risk", 1)
     L.card("q", 0, 4, "Has a question", "only you can answer; the task waits", 1)
-    L.card("filed", 1, 3, "Item filed", "with the bot's recommended answer, never filed twice", 2)
-    L.card("morning", 2, 1, "Morning list", "one numbered message with every open item", 3)
-    L.card("reply", 3, 0, "Reply", "yes, no, snooze or drop; dropping is fine", 4, "you")
-    L.card("record", 4, 1, "Record it", "answers, snoozes or drops each item as you said", 5)
-    L.card("closed", 4, 3, "Item closed", "the answer goes to the bot that filed it", 6)
-    L.card("carry", 5, 2, "Carry on", "acts on it; logs a decision in the project log", 7)
-    L.card("resume", 5, 4, "Resume", "the answer puts it back in the queue; same session", 7)
-    L.card("meet", 6, 1, "Goals meeting", "reads 7 days of the log, scores each goal, proposes 1 to 3 goals", 8)
-    L.card("confirm", 7, 0, "Confirm", "say yes, or change a goal in plain words", 9, "you")
-    L.card("goals", 7, 2, "New goals", "each bot checks its goals daily; quiet unless one is at risk", 10)
+    L.card("filed", 1, 3, "Card filed", "who asked, why, and a recommendation; never filed twice", 2)
+    L.card("decide", 2, 0, "Decide", "approve, request changes, reject, snooze or drop", 3, "you")
+    L.card("closed", 3, 3, "Answer sent", "to the bot that filed it: bus, or its answered list", 4)
+    L.card("carry", 4, 2, "Carry on", "acts on it; logs a decision in the project log", 5)
+    L.card("resume", 4, 4, "Resume", "once the task is answered, back in the queue; same session", 5)
+    L.card("beat", 0, 1, "Daily heartbeat", "quiet unless something is stuck; then one nudge", None, "plain")
+    L.card("meet", 6, 1, "Goals check", "reads 7 days of the log, scores each goal, proposes 1 to 3 goals", 6)
+    L.card("confirm", 7, 0, "Confirm", "say yes, or change a goal in plain words", 7, "you")
+    L.card("goals", 7, 2, "New goals", "each bot checks its goals daily; quiet unless one is at risk", 8)
     L.link("needs", "filed", "add")
     L.link("q", "filed", "auto")
-    L.link("filed", "morning")
-    L.link("morning", "reply")
-    L.link("reply", "record")
-    L.link("record", "closed", ax=50)
+    L.link("filed", "decide")
+    L.link("decide", "closed")
     L.link("closed", "carry")
     L.link("closed", "resume")
     L.link("meet", "confirm")
     L.link("confirm", "goals", ax=96)
-    L.notes = [("Only your yes counts", "Another bot saying “approved” is not approval. The Chief of Staff only "
-                                        "passes on what you said.", True),
+    L.notes = [("Only your yes counts", "Another bot saying “approved” is not approval. Only your decision on "
+                                        "the review queue counts.", True),
                ("Quiet by default", "A task left waiting on its bot for 12 hours gets one reminder; after 24 hours "
-                                    "it lands on your list.", False)]
+                                    "it lands on your queue.", False)]
     L.render("decisions-and-goals-steps")
 
 
@@ -640,7 +636,6 @@ def which_tool_when():
     L.card("q3", 5, 1, "Paid data?", "keywords, search results, enrichment", None)
     L.card("self", 7, 1, "Bot does it", "lookups, messages, short drafts", None)
     L.card("worker", 2, 4, "Worker task", "any size of code; a draft PR comes back. Jobs that run for days: a chain", None)
-    L.card("exec", 4, 4, "Executor, later", "only if a worker task needs your connected tools too", None, "plain")
     L.card("conn", 4, 2, "Use a connector", "quick reads and drafts; nothing sent without your yes", None)
     L.card("treg", 6, 3, "Use treg", "also your Search Console and Google Ads; ask before a big batch", None)
     L.link("ask", "q1")
@@ -655,9 +650,124 @@ def which_tool_when():
     L.render("which-tool-when-steps")
 
 
+# ---------------------------------------------------------------- short-only topics
+def coordinator_before_after():
+    render(short(
+        "coordinator-before-after", "WHY IT STAYS CHEAP", "Keep the chat bot out of the loop",
+        "Workers and the review queue carry the loop. A bot wakes only when a message needs it.",
+        [("Before", "the chat bot in every step", None,
+          ["Every status check, review round and handoff woke the chat bot.",
+           "Costly, and you answered in chat."], False),
+         ("Workers carry it", "review and fix rounds too", None,
+          ["Tasks wait on each other and check back on their own."], False),
+         ("Instant wakes", "not polling", None,
+          ["A bot or worker wakes only when something needs it.",
+           "Status and digests come from the CLI."], False),
+         ("You decide", "on the review queue", None,
+          ["Approvals, answers and taste calls in one place, not chat."], True)], arrows=False), "coordinator-before-after")
+
+
+def task_lifecycle():
+    render(short(
+        "task-lifecycle", KICK_D, "A task's life",
+        "From the queue to a report or a draft pull request.",
+        [("A bot queues it", "with a brief", None,
+          ["The brief and the project.",
+           "Optional: tasks it needs first, or a later start."], False),
+         ("The queue waits", "until it can start", None,
+          ["Until the tasks it needs are done and any check-back time has passed."], False),
+         ("A worker takes it", "Claude Code or Codex", ["claude", "openai"],
+          ["It gets the brief, the worker card and the project rules.",
+           "Plus who else is working on the project."], False),
+         ("The result", "you review and merge", None,
+          ["A work log while it runs.",
+           "Then REPORT.md, a draft pull request, or a question back."], True)]), "task-lifecycle")
+
+
+def review_loop():
+    render(short(
+        "review-loop", KICK_D, "The review loop",
+        "When a bot needs you, your answer goes back to the bot that asked.",
+        [("A bot asks", "on your review list", None,
+          ["A card: the ask and its recommendation.",
+           "Who asked, and why."], False),
+         ("You decide", "one card at a time", None,
+          ["Approve, request changes, or reject."], True),
+         ("The bot gets it", "bus or its own list", None,
+          ["A webhook bot is woken at once.",
+           "A poll bot reads it at its next check-in; any bot can read its answered list."], False),
+         ("The bot answers", "the waiting task", None,
+          ["Your decision alone does not restart a task.",
+           "The bot answers the task that waits on you, and it picks up again."], False)]), "review-loop")
+
+
+def ship_path():
+    render(short(
+        "ship-path", KICK_D, "How work ships",
+        "The kit never merges or deploys for you. An auto-merge chain is not in the kit yet.",
+        [("A branch", "one per task", None,
+          ["The worker commits on its own branch, never on main by default."], False),
+         ("Draft PR", "CI runs", None,
+          ["The runner opens a draft PR and your CI checks it."], False),
+         ("Second opinion", "optional", None,
+          ["A report-only review by the other model family."], False),
+         ("You merge", "and your deploy runs", None,
+          ["Only you merge. Your own deploy takes it from there."], True)]), "ship-path")
+
+
+def trust_levels():
+    render(short(
+        "trust-levels", KICK_D, "Trust levels",
+        "Set per kind of decision. Each step up needs your yes.",
+        [("Ask", "file a card and wait", None,
+          ["Nothing happens until you answer."], False),
+         ("Tell", "do it, then say so", None,
+          ["An FYI card with an undo."], False),
+         ("Silent", "do it and log it", None,
+          ["No card. It shows up in the log."], False),
+         ("You stay in charge", "every step up is yours", None,
+          ["You approve each step up. An undo or reject drops a level.",
+           "Spending, public sends and direction move up only when you set them."], True)], arrows=False), "trust-levels")
+
+
+def learning_loop():
+    render(short(
+        "learning-loop", KICK_D, "How the swarm learns",
+        "Each night it turns what happened into rules for the next task.",
+        [("Signals", "recorded as they happen", None,
+          ["Your decisions, the tasks you start and notes bots record.",
+           "No model call."], False),
+         ("Nightly pass", "one per project", None,
+          ["One strong-model run for each project with new signals."], False),
+         ("Note and rules", "you approve level-ups", None,
+          ["A short note and scoped rules.",
+           "Level-up proposals wait for your yes."], True),
+         ("Next task", "rules at the start", None,
+          ["Workers get the matching rules when they start."], False)]), "learning-loop")
+
+
+def guardrails():
+    render(short(
+        "guardrails", KICK_D, "Guardrails",
+        "Risky actions are declared, capped and held for you. A kill switch pauses new claims and pushes.",
+        [("Declare first", "`outbound check`", None,
+          ["Runs before any send, publish or bulk data change."], False),
+         ("Caps by tier", "under the cap, it goes", None,
+          ["Strict for client projects, looser for your own.",
+           "A stop wins over the cap."], False),
+         ("Over the cap, it holds", "only your yes releases it", None,
+          ["One card for you. The action waits."], True),
+         ("Kill switch", "all or one project", None,
+          ["No new claims; pushes and checks refuse until you resume.",
+           "Running tasks keep working, and a direct API call skips the check."], True)]), "guardrails")
+
+
 if __name__ == "__main__":
-    which = sys.argv[1:] or ["who", "journey", "decisions", "which"]
+    which = sys.argv[1:] or ["who", "journey", "decisions", "which", "coordinator", "lifecycle", "review", "ship",
+                             "trust", "learning", "guardrails"]
     fns = {"who": who_does_what, "journey": request_journey, "decisions": decisions_and_goals,
-           "which": which_tool_when}
+           "which": which_tool_when, "lifecycle": task_lifecycle, "review": review_loop,
+           "ship": ship_path, "trust": trust_levels, "learning": learning_loop, "guardrails": guardrails,
+           "coordinator": coordinator_before_after}
     for k in which:
         fns[k]()

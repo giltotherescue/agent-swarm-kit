@@ -1,10 +1,10 @@
 # Diagram sources
 
-Each README topic has two images that share one look (white card, Inter and JetBrains Mono, one
+Every image shares one look (white card, Inter and JetBrains Mono, one
 orange accent, the marks in `logos/`):
 
-- `<topic>.png`, the short version: a small illustration strip over four plain-language columns.
-- `<topic>-steps.png`, step by step: a light swimlane with one row per part of the system. Orange
+- `<topic>.png`, the short version (every topic): a small illustration strip over four plain-language columns.
+- `<topic>-steps.png`, step by step (the first four topics only): a light swimlane with one row per part of the system. Orange
   outlines are the only places you act, and dashed cards are the "model gets stuck" loop.
 
 Files:
@@ -21,8 +21,9 @@ Rebuild (needs `agent-browser` on the PATH):
 ```sh
 python3 -m venv /tmp/dvenv && /tmp/dvenv/bin/pip install pillow
 sh docs/images/src/fetch-fonts.sh
-/tmp/dvenv/bin/python docs/images/src/build.py            # all eight
-/tmp/dvenv/bin/python docs/images/src/build.py journey    # one topic: who, journey, decisions, which
+/tmp/dvenv/bin/python docs/images/src/build.py            # all fifteen
+/tmp/dvenv/bin/python docs/images/src/build.py journey    # one topic: who, journey, decisions, which,
+                                                          # coordinator, lifecycle, review, ship, trust, learning, guardrails
 ```
 
 Redraw a strip (match the style of the existing ones by passing one as a reference):

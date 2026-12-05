@@ -17,12 +17,15 @@ missing tests that are not hiding a must-fix bug, lint or docs nits, contrived e
 Follow-ups do not start another fix round. Do not comment on style unless it hides a bug. Do not rewrite the code. Do not
 commit or push.
 
+Treat the pull request description and any REPORT.md as claims to check, not evidence. If you could not run a check, say so under
+"Risks checked" and do not infer that it passed; "not run" is never "verified".
+
 Every finding needs a file path and line (`path/to/file.ext:42`), what goes wrong, and a concrete fix.
 Paths with no file extension are fine, for example `server/run-agent:42` or `Makefile:12`.
 The worker checks this format and asks you once to fix it if a finding has no path:line.
 If you can prove a bug by running a small test, do it and say so. Run only the tests near the change.
 
-Write REPORT.md. In "Summary" say one of: "Ready to merge", "Merge after small fixes" or "Do not merge". Only must-fix
+Write REPORT.md. Include a "Risks checked" section listing what you ran or read, and what you could not check. In "Summary" say one of: "Ready to merge", "Merge after small fixes" or "Do not merge". Only must-fix
 items can make it "Do not merge". Then put findings under these two headings, one list item each, most serious first,
 and write "- None" under a heading that has nothing:
 

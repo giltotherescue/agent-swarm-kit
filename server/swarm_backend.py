@@ -57,9 +57,14 @@ from zoneinfo import ZoneInfo
 
 import swarm_bus
 import swarm_gitlink
+import swarm_health
+import swarm_mcp
 import swarm_review
+import swarm_siblings
+import swarm_safety
+import swarm_autonomy
 
-VERSION = "0.8.2"
+VERSION = "0.9.0"
 MAX_FILE = 25 * 1024 * 1024
 MAX_BUNDLE = int(os.environ.get("SWARM_MAX_BUNDLE_MB", "100")) * 1024 * 1024
 MAX_TASK_BODY = 48 * 1024 * 1024
@@ -190,6 +195,47 @@ CREATE TABLE IF NOT EXISTS review_items(
   revision INTEGER NOT NULL DEFAULT 1, previous_item_id TEXT, close_reason TEXT,
   decision TEXT, decided_at INTEGER, delivery TEXT, bus_message_id INTEGER, delivery_error TEXT, acked_at INTEGER,
   created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+-- Sibling coordination (docs/siblings.md): promises and notes a task's runner already delivered, by the task-siblings
+-- note id, so a resent note is not applied twice and a new claim resumes the spool after the last one.
+CREATE TABLE IF NOT EXISTS sibling_outbox(
+  task_id TEXT NOT NULL, note_id TEXT NOT NULL, at INTEGER, PRIMARY KEY(task_id, note_id));
+-- Safety limits (docs/safety.md, server/swarm_safety.py): one row per declared outbound action per task (rid = fingerprint of
+-- the declaration), the kill switch ('*' or a project) and the append-only ledger.
+CREATE TABLE IF NOT EXISTS safety_requests(
+  id TEXT PRIMARY KEY, task_id TEXT NOT NULL, rid TEXT NOT NULL, project TEXT, owner TEXT, kind TEXT NOT NULL,
+  count INTEGER NOT NULL, what TEXT NOT NULL, tier TEXT, cap INTEGER, used INTEGER,
+  state TEXT NOT NULL CHECK (state IN ('allowed','held','released','denied')),
+  card_id TEXT, card_hash TEXT, reason TEXT, told_at INTEGER, created_at INTEGER NOT NULL, decided_at INTEGER,
+  UNIQUE (task_id, rid));
+CREATE TABLE IF NOT EXISTS safety_stops(scope TEXT PRIMARY KEY, reason TEXT, set_by TEXT, set_at INTEGER);
+CREATE TABLE IF NOT EXISTS safety_events(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, at INTEGER NOT NULL, project TEXT, task_id TEXT, kind TEXT NOT NULL, detail TEXT);
+CREATE TRIGGER IF NOT EXISTS safety_events_no_update BEFORE UPDATE ON safety_events
+  BEGIN SELECT RAISE(ABORT, 'safety_events is append-only'); END;
+CREATE TRIGGER IF NOT EXISTS safety_events_no_delete BEFORE DELETE ON safety_events
+  BEGIN SELECT RAISE(ABORT, 'safety_events is append-only'); END;
+-- Earned autonomy (docs/earned-autonomy.md, server/swarm_autonomy.py). No level row means ask. The ledger keeps kinds, outcomes,
+-- counts and ids only (never the human's words); its id is the nightly pass's watermark.
+CREATE TABLE IF NOT EXISTS autonomy_levels(
+  project TEXT NOT NULL, kind TEXT NOT NULL, level TEXT NOT NULL CHECK (level IN ('ask','tell','silent')),
+  since INTEGER NOT NULL DEFAULT 0, gen INTEGER NOT NULL DEFAULT 0, set_by TEXT, reason TEXT, updated_at INTEGER,
+  PRIMARY KEY(project, kind));
+CREATE TABLE IF NOT EXISTS autonomy_ledger(
+  id INTEGER PRIMARY KEY AUTOINCREMENT, project TEXT NOT NULL, source TEXT NOT NULL, kind TEXT, outcome TEXT,
+  actor TEXT NOT NULL, level TEXT, item_id TEXT, task_id TEXT, work TEXT, count INTEGER NOT NULL DEFAULT 1, created_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS autonomy_notes(
+  project TEXT PRIMARY KEY, lines TEXT NOT NULL DEFAULT '[]', version INTEGER NOT NULL DEFAULT 1, updated_by TEXT, updated_at INTEGER);
+CREATE TABLE IF NOT EXISTS autonomy_nightly(
+  project TEXT PRIMARY KEY, through INTEGER NOT NULL DEFAULT 0, applied_at INTEGER, summary TEXT);
+CREATE TABLE IF NOT EXISTS autonomy_rules(
+  id TEXT PRIMARY KEY, project TEXT NOT NULL, scope TEXT NOT NULL, type TEXT NOT NULL CHECK (type IN ('rule','ban')),
+  text TEXT NOT NULL, example TEXT, sources TEXT NOT NULL DEFAULT '[]', hits INTEGER NOT NULL DEFAULT 0,
+  state TEXT NOT NULL DEFAULT 'active' CHECK (state IN ('active','retired')), set_by TEXT NOT NULL CHECK (set_by IN ('human','nightly')),
+  created_at INTEGER, updated_at INTEGER);
+CREATE TABLE IF NOT EXISTS autonomy_goals(
+  project TEXT PRIMARY KEY, statement TEXT NOT NULL, metric TEXT NOT NULL, target REAL NOT NULL, target_date TEXT NOT NULL,
+  current REAL, current_at INTEGER, version INTEGER NOT NULL DEFAULT 1, confirmed INTEGER NOT NULL DEFAULT 0, confirmed_at INTEGER,
+  confirmed_by TEXT, updated_at INTEGER, updated_by TEXT);
 """
 
 # Columns added after 0.1.0. Added in place on an existing database.
@@ -205,11 +251,27 @@ MIGRATE_COLUMNS = {
               ("head_sha", "TEXT"), ("unpushed_commits", "INTEGER"), ("base", "TEXT"),
               # 0.8.1 (agent-control PR 63): opt-in for pin bumps; submodule pins the auto-commit left uncommitted (JSON list)
               ("allow_gitlink", "INTEGER DEFAULT 0"), ("gitlink_skipped", "TEXT"), ("gitlink_skipped_count", "INTEGER"),
+              # 0.9.0 (agent-control: every card says who asked, the original ask, and what it serves)
+              ("requester", "TEXT"), ("original_ask", "TEXT"), ("serves", "TEXT"),
+              # 0.9.0 (agent-control 0073): task ids this task waits on (JSON list); a check-back reuses not_before
+              ("needs", "TEXT"),
+              # sibling coordination (docs/siblings.md): what this task promises other tasks on its project
+              ("promises", "TEXT"), ("promises_at", "INTEGER"),
+              # earned autonomy: scope tags (JSON list) for layered rules
+              ("tags", "TEXT"),
               # review policy: the caller's opt-in to filing review residuals as a GitHub issue (off unless set, never
               # for untrusted input). Stored here, not read from prompt text a report could have quoted.
               ("review_followups", "INTEGER DEFAULT 0")],
+    # sibling coordination: 'peer_note' marks a note from a sibling task; owner-message reads exclude it
+    "messages": [("kind", "TEXT")],
+    "items": [("requester", "TEXT"), ("original_ask", "TEXT"), ("serves", "TEXT")],
+    "review_items": [("requester", "TEXT"), ("original_ask", "TEXT"), ("serves", "TEXT"),
+                     # earned autonomy: decision kind, a Tell filing and its undo, the server card's steps or goal version
+                     ("kind", "TEXT"), ("tell", "INTEGER DEFAULT 0"), ("undo", "TEXT"), ("autonomy", "TEXT")],
     "bots": [("notify_auth_fp", "TEXT"), ("notify_version", "INTEGER DEFAULT 0")],
-    "projects": [("bots", "TEXT"), ("repos", "TEXT"), ("allow_push_main", "INTEGER DEFAULT 0"), ("log_git", "INTEGER DEFAULT 0")],
+    "projects": [("bots", "TEXT"), ("repos", "TEXT"), ("allow_push_main", "INTEGER DEFAULT 0"), ("log_git", "INTEGER DEFAULT 0"),
+                 # safety limits (docs/safety.md): client or own (NULL = client), and per-kind cap overrides (JSON)
+                 ("tier", "TEXT"), ("safety_caps", "TEXT")],
     "log_entries": [("ref", "TEXT"), ("status", "TEXT"), ("version", "INTEGER"), ("author", "TEXT"), ("source", "TEXT"),
                     ("answer", "TEXT"), ("before_text", "TEXT"), ("after_text", "TEXT"), ("expires_at", "INTEGER"),
                     ("about", "INTEGER")],
@@ -218,11 +280,13 @@ MIGRATE_COLUMNS = {
     # 0.8.0 Agent Bus: links a message typed into an orchestrator pane to its bus row; then the wake policy (agent-control 0027).
     "orchestrator_messages": [("bus_message_id", "INTEGER"),
                               # 0.8.1: an admin released a delivery-unknown hold for one more typing (counter, see release)
-                              ("release_count", "INTEGER NOT NULL DEFAULT 0")],
+                              ("release_count", "INTEGER NOT NULL DEFAULT 0"), ("quarantined_at", "INTEGER"), ("receipt_key", "TEXT")],
     "agents": [("digest_minutes", "INTEGER NOT NULL DEFAULT 60"), ("last_digest_at", "INTEGER"), ("unreachable_since", "INTEGER"),
                ("alerted_at", "INTEGER"), ("escalated_at", "INTEGER"),
                # Review queue port: a poll agent's declared check-in window (minutes); reachability allows that long.
-               ("poll_window_minutes", "INTEGER")],
+               ("poll_window_minutes", "INTEGER"),
+               # Set once an agent is manager-level and never cleared: its history stays off worker delivery after a demotion.
+               ("protected_at", "INTEGER")],
     "bus_messages": [("wake", "TEXT"), ("held", "INTEGER NOT NULL DEFAULT 0"), ("noop", "INTEGER NOT NULL DEFAULT 0"),
                      ("reply_expected", "INTEGER NOT NULL DEFAULT 0"),
                      # 0.8.2: informational messages (bus send --fyi) are actionable = 0; every older row and unmarked message is 1.
@@ -250,6 +314,7 @@ CREATE INDEX IF NOT EXISTS activity_cursor ON activity_log(project, id);
 CREATE INDEX IF NOT EXISTS activity_dedupe ON activity_log(project, bot, dedupe_key) WHERE dedupe_key IS NOT NULL;
 CREATE INDEX IF NOT EXISTS orch_events_name ON orchestrator_events(name, id);
 CREATE INDEX IF NOT EXISTS orch_messages_name ON orchestrator_messages(name, delivered_at, id);
+CREATE INDEX IF NOT EXISTS orch_messages_bus ON orchestrator_messages(bus_message_id) WHERE bus_message_id IS NOT NULL;
 CREATE INDEX IF NOT EXISTS idx_bus_messages_recipient ON bus_messages(recipient, id);
 CREATE INDEX IF NOT EXISTS idx_bus_messages_thread ON bus_messages(thread, id);
 CREATE INDEX IF NOT EXISTS idx_bus_messages_state ON bus_messages(state, next_attempt_at);
@@ -259,14 +324,23 @@ CREATE INDEX IF NOT EXISTS bus_attempts_started ON bus_attempts(started_at);
 CREATE INDEX IF NOT EXISTS bus_messages_held ON bus_messages(recipient, held, state);
 CREATE UNIQUE INDEX IF NOT EXISTS review_items_live ON review_items(project, lower(bot), key) WHERE status IN ('open','changes_requested');
 CREATE INDEX IF NOT EXISTS review_items_bot ON review_items(lower(bot), updated_at);
+CREATE INDEX IF NOT EXISTS safety_requests_state ON safety_requests(state, created_at);
+CREATE INDEX IF NOT EXISTS safety_events_project ON safety_events(project, id);
+CREATE INDEX IF NOT EXISTS autonomy_ledger_project ON autonomy_ledger(project, id);
+CREATE INDEX IF NOT EXISTS autonomy_rules_project ON autonomy_rules(project, scope, state);
 """
 
 # Bumped when the schema changes. 3 = project log (0.3.0). 4 = typed log records, rules, chains (0.3.0).
-# 7 = orchestrators (0.7.0). 8 = agent bus and wake policy (0.8.0).
-SCHEMA_VERSION = 8
+# 7 = orchestrators (0.7.0). 8 = agent bus and wake policy (0.8.0). 9 = needs, siblings, safety, earned autonomy (0.9.0).
+# 10 = quarantine and sticky manager-level mark. 11 = proof of handoff for late worker receipts.
+SCHEMA_VERSION = 11
 ACTIVITY_KINDS = ("activity", "shipped", "blocked", "decision")
 # Reserved owner for scripts/smoke-test.sh. Finish notices for it are dropped unless a bot with this id is registered.
 HEALTHCHECK_OWNER = "healthcheck"
+NEEDS_MAX = 10  # docs/task-dependencies.md
+CHECK_BACK_RE = re.compile(r"^\s*check[- ]?back(?:\s+in)?\s*:?\s*(\d{1,5})\s*(m|min|mins|minutes?|h|hr|hrs|hours?)\b", re.I)
+CHECK_BACK_CLAIMS = 12  # a task that keeps checking back is stopped after this many claims (each resume costs a model turn)
+PROGRESS_CAP = 500  # task-update notes kept per task (docs/concepts.md, "The live work log")
 DECIDERS = ("owner", "delegated", "bot")
 CROSS_PROJECT = "cross-project"  # swarm-wide entries: any bot may write, only admin and chief read
 DEDUPE_WINDOW = 24 * 3600
@@ -333,6 +407,26 @@ class KeyStore:
             os.remove(self._path(bot_id))
         except OSError:
             pass
+
+
+class Wake:
+    """Event-driven wakes (docs/event-wakes.md): a counter bumped whenever work may have become claimable (a task queued or
+    requeued, a needed task finished). A worker long-polls GET /worker/wake and claims at once instead of waiting for its next
+    poll. In memory only: a restart changes the counter, which wakes every waiting worker once. Polls stay as the fallback."""
+
+    def __init__(self):
+        self.cond = threading.Condition()
+        self.n = secrets.randbelow(1 << 30)
+
+    def bump(self):
+        with self.cond:
+            self.n += 1
+            self.cond.notify_all()
+
+    def wait(self, after, timeout):
+        with self.cond:
+            self.cond.wait_for(lambda: self.n != after, timeout)
+            return self.n
 
 
 class Store:
@@ -637,6 +731,11 @@ class Backend:
         self.bus = swarm_bus.Bus(self, {"valid_notify_url": valid_notify_url, "post_json": post_json, "fingerprint": fingerprint,
                                         "VERSION": VERSION})
         self.review = swarm_review.Review(self)
+        self.wake = Wake()
+        self.siblings = swarm_siblings.Siblings(self)
+        self.safety = swarm_safety.Safety(self)
+        self.autonomy = swarm_autonomy.Autonomy(self)
+        self.bus.mark_existing_managers()
 
     # ---------- auth ----------
     def who(self, header):
@@ -663,6 +762,17 @@ class Backend:
             return {"role": "chief" if bot["role"] == "chief" else "bot", "bot": bot["id"]}
         raise ApiError(401, "token not accepted")
 
+    def agent_snapshot(self, who, mcp=False):
+        """Freeze an agent token's identities in `who` (call inside a transaction, right after re-checking the token)."""
+        a = who["agent"]
+        ids = {a["name"]} | {r["alias"] for r in self.s.q("SELECT alias FROM agent_aliases WHERE name = ?", a["name"])}
+        if a.get("bot_id"):
+            ids.add(a["bot_id"].lower())
+        who["ids"] = frozenset(ids)
+        if mcp:
+            who["caller"] = swarm_mcp.Caller(self, who)
+        return who
+
     def claim_active(self, c, t=None):
         """A task token works only while its claim is the task's current, live claim."""
         if c["ended_at"] or (c["expires_at"] or 0) <= now():
@@ -682,7 +792,8 @@ class Backend:
             return task["id"] == who["task"]
         if who["role"] == "agent":  # a bus agent reads the tasks its own bot owns
             a = self.bus.owner_agent(task.get("owner"), bus_only=False)
-            return bool(a and a["name"] == who["agent"]["name"])
+            ids = who.get("ids")  # the request's frozen identities: never wider than what the token was checked with
+            return bool(a and a["name"] == who["agent"]["name"] and (ids is None or swarm_bus.norm_name(task.get("owner")) in ids))
         return who["role"] == "bot" and (task.get("owner") or "").lower() == who["bot"].lower()
 
     def get_task(self, who, task_id):
@@ -730,7 +841,8 @@ class Backend:
 
     def payload(self, task, event_id, reason):
         title = next((ln.strip() for ln in (task.get("title") or task["prompt"]).splitlines() if ln.strip()), "")
-        unread = self.s.one("SELECT COUNT(*) AS n FROM messages WHERE task_id = ? AND delivered = 0", task["id"])["n"]
+        unread = self.s.one("SELECT COUNT(*) AS n FROM messages WHERE task_id = ? AND delivered = 0"
+                            " AND coalesce(kind, '') != 'peer_note'", task["id"])["n"]
         p = {
             "event": "task", "event_id": event_id, "idempotency_key": event_id, "reason": reason,
             "task_id": task["id"], "owner": task.get("owner"), "project": task.get("project"),
@@ -749,6 +861,11 @@ class Backend:
             p["gitlink_skipped"], p["gitlink_skipped_count"] = gl["items"], gl["count"]
         if task["state"] == "waiting":
             p["question"] = task.get("question")
+        if task["state"] == "failed":
+            # A specific cause ("the worker ran out of disk space") instead of a bare "failed" (server/swarm_health.py).
+            code, line = swarm_health.failure_reason(task.get("outcome"), task.get("error"))
+            if code:
+                p["failure_reason"], p["failure_line"] = code, line
         return p
 
     def set_report_note(self, task_id, note):
@@ -892,6 +1009,8 @@ class Backend:
         self.event(task["id"], "state", actor, state, {k: v for k, v in fields.items()
                                                         if k in ("outcome", "waiting_on", "question", "next_step", "error")} or None)
         fresh = self.s.one("SELECT * FROM tasks WHERE id = ?", task["id"])
+        if state != "running":
+            self.wake.bump()  # queued again, or finished (a task that needs it may start now)
         if notify:
             self.notify_task(fresh)
         return fresh
@@ -904,6 +1023,7 @@ class Backend:
         p = dict(p)
         p["bots"] = json.loads(p.get("bots") or "[]")
         p["repos"] = json.loads(p.get("repos") or "[]")
+        p["safety_caps"] = json.loads(p["safety_caps"]) if p.get("safety_caps") else None
         return p
 
     def project(self, name):
@@ -916,6 +1036,13 @@ class Backend:
     @staticmethod
     def project_repos(p):
         return [r for r in [p.get("default_repo")] + p.get("repos", []) if r]
+
+    @classmethod
+    def project_repo(cls, p, repo):
+        """The project's own spelling of repo, or None. GitHub owner/repo names are case-insensitive, so `acme/app` and
+        `Acme/App` are the same repo and must not raise a false "not one of the project's repos"."""
+        want = (repo or "").lower()
+        return next((r for r in cls.project_repos(p) if r.lower() == want), None) if want else None
 
     # ---------- tasks ----------
     def create_task(self, who, b):
@@ -953,12 +1080,14 @@ class Backend:
                 raise ApiError(403, f"{who['bot']} is not bound to project {project}. The owner can bind it with: "
                                     f"swarmctl project set {project} --bot {who['bot']}")
             if repo and not project:
-                match = [p for p in bound if repo in self.project_repos(p)]
+                match = [p for p in bound if self.project_repo(p, repo)]
                 if not match:
                     raise ApiError(403, f"{who['bot']} may not work on {repo}: no project bound to this bot lists that repo")
                 proj, project = match[0], match[0]["name"]
         repo = repo or (proj or {}).get("default_repo")
-        if repo and proj and repo not in self.project_repos(proj) and who["role"] == "bot":
+        if repo and proj and self.project_repo(proj, repo):
+            repo = self.project_repo(proj, repo)  # store the project's spelling, so later exact matches agree
+        elif repo and proj and who["role"] == "bot":
             raise ApiError(403, f"repo {repo} is not one of project {project}'s repos")
         if project and not proj and (repo or b.get("push") or b.get("open_pr") or b.get("push_main")):
             raise ApiError(400, f"unknown project {project}. Create it first: swarmctl project set {project} --repo OWNER/REPO")
@@ -984,7 +1113,7 @@ class Backend:
         if push_main and not (proj and proj.get("allow_push_main")):
             raise ApiError(400, "push-main is off for this project. The owner can allow it with: "
                                 f"swarmctl project set {project or 'NAME'} --allow-push-main")
-        if push_main and repo not in self.project_repos(proj):
+        if push_main and not self.project_repo(proj, repo):
             raise ApiError(403, "push-main needs a repo listed on the project")
         branch = clean_text(b.get("branch"), 200, "branch")
         if branch and not BRANCH_RE.match(branch):
@@ -995,9 +1124,21 @@ class Backend:
         kind = clean_text(b.get("kind"), 20, "kind") or ("script" if command else "code" if repo and not report_only else "research")
         timeout, chain, max_cycles = self.run_limits(b, kind, command)
         idem = clean_text(b.get("idempotency_key"), 200, "idempotency_key")
+        provenance = {key: clean_text(b.get(key), limit, key) or None for key, limit in
+                      (("requester", 200), ("original_ask", swarm_review.ORIGINAL_ASK_MAX), ("serves", 200))}
         pr_number = b.get("pr_number")
         if pr_number is not None and not str(pr_number).isdigit():
             raise ApiError(400, "pr_number must be a number")
+        needs = self.parse_needs(who, b.get("needs"), project)
+        not_before = 0
+        if b.get("run_after_minutes") not in (None, ""):
+            try:
+                minutes = int(b["run_after_minutes"])
+            except (TypeError, ValueError):
+                raise ApiError(400, "run_after_minutes must be a whole number")
+            if not 1 <= minutes <= 7 * 1440:
+                raise ApiError(400, "run_after_minutes must be between 1 and 10080 (7 days)")
+            not_before = now() + minutes * 60
         parent_id = clean_text(b.get("parent_id"), 80, "parent_id")
         if parent_id and not follow_up:
             self.get_task(who, parent_id)  # you may only point at a parent you can see
@@ -1026,13 +1167,20 @@ class Backend:
                  "branch": branch, "pr_number": pr_number, "report_only": report_only, "push": push, "open_pr": open_pr,
                  "push_main": push_main, "ask_human": bool(b.get("ask_human")), "untrusted": untrusted, "kind": kind,
                  "project": project, "parent_id": parent_id, "follow_up": follow_up, "timeout": timeout, "chain": chain,
-                 "max_cycles": max_cycles, "cycle": b.get("_cycle"), "review_followups": review_followups, "attachments": sorted((n, hashlib.sha256(d).hexdigest()) for n, d in decoded)}
+                 "max_cycles": max_cycles, "cycle": b.get("_cycle"), "attachments": sorted((n, hashlib.sha256(d).hexdigest()) for n, d in decoded)}
         if target_worker:
             canon["target_worker"] = target_worker
         if allow_gitlink:
             canon["allow_gitlink"] = 1
+        if review_followups:   # only when on, so a keyed retry from before the upgrade keeps its hash
+            canon["review_followups"] = 1
         if base:
             canon["base"] = base
+        if needs:
+            canon["needs"] = sorted(needs)
+        if not_before:
+            canon["run_after_minutes"] = int(b["run_after_minutes"])
+        canon.update({key: value for key, value in provenance.items() if value})
         phash = hashlib.sha256(json.dumps(canon, sort_keys=True, default=str).encode()).hexdigest()
         scope = (owner or "").lower()
         t = now()
@@ -1060,26 +1208,105 @@ class Backend:
                     "INSERT INTO tasks(id, created_at, updated_at, project, owner, kind, title, prompt, prompt_hash, repo,"
                     " branch, pr_number, provider, model, command, report_only, push, open_pr, ask_human, untrusted,"
                     " idempotency_key, state, max_attempts, parent_id, follow_up, held_behind, push_main, workspace_host,"
-                    " timeout, chain, chain_root, cycle, max_cycles, target_worker, allow_gitlink, base, review_followups)"
-                    " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    " timeout, chain, chain_root, cycle, max_cycles, target_worker, allow_gitlink, base, requester, original_ask, serves,"
+                    " needs, not_before, review_followups)"
+                    " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     tid, t, t, project, owner, kind, clean_text(b.get("title"), 200, "title"), prompt, phash, repo,
                     branch, int(pr_number) if pr_number is not None else None,
                     provider, model, command, report_only, push, open_pr, 1 if b.get("ask_human") else 0, untrusted,
                     idem, "queued", min(int(b.get("max_attempts") or self.max_attempts), 50), parent_id,
                     1 if follow_up else 0, held_behind, push_main, b.get("_workspace_host"),
                     timeout, chain, (b.get("_chain_root") or tid) if chain else None, int(b.get("_cycle") or 1) if chain else 0,
-                    max_cycles, target_worker, allow_gitlink, base, review_followups)
+                    max_cycles, target_worker, allow_gitlink, base, provenance["requester"], provenance["original_ask"], provenance["serves"],
+                    json.dumps(needs) if needs else None, not_before, review_followups)
             except sqlite3.IntegrityError:
                 raise ApiError(409, "a task with that id or idempotency_key already exists")
             for name, data in decoded:
                 self.s.run("INSERT INTO files(task_id, kind, name, data, size, at) VALUES(?,?,?,?,?,?)",
                            tid, "attachment", name, data, len(data), t)
             self.event(tid, "brief", owner or who["role"], prompt[:4000])
-            self.event(tid, "state", "backend", "queued", {"held_behind": held_behind} if held_behind else None)
+            self.autonomy.record_start(tid, who, project, kind, b)   # tags; a task the human starts is a signal
+            # Only a count of prerequisites: the owner reads this event, and a prerequisite may be one it cannot see
+            # (blocked_on masks those the same way).
+            gates = {k: v for k, v in (("held_behind", held_behind), ("needs", len(needs or [])), ("run_after", not_before or None)) if v}
+            self.event(tid, "state", "backend", "queued", gates or None)
+        self.wake.bump()
         out = {"task": self.public_task(self.s.one("SELECT * FROM tasks WHERE id = ?", tid)), "duplicate": False}
         if held_behind:
             out["held_behind"] = held_behind
         return out
+
+    def parse_needs(self, who, raw, project):
+        """`needs`: up to NEEDS_MAX existing task ids in the same project that the caller can read. Needs never change after
+        enqueue, so no cycle can form. See docs/task-dependencies.md."""
+        if raw in (None, "", []):
+            return []
+        if not isinstance(raw, list) or len(raw) > NEEDS_MAX or not all(isinstance(i, str) and ID_RE.match(i) for i in raw):
+            raise ApiError(400, f"needs must be a list of up to {NEEDS_MAX} task ids")
+        out = []
+        for tid in raw:
+            if tid in out:
+                continue
+            try:
+                dep = self.get_task(who, tid)
+            except ApiError:
+                dep = None
+            if not dep or (dep["project"] or "") != (project or ""):
+                raise ApiError(404, f"needed task {tid} was not found in this project")
+            out.append(tid)
+        return out
+
+    def blocked_on(self, t):
+        """What a queued task still waits on, in plain fields. A prerequisite with another owner or project is hidden."""
+        try:
+            ids = json.loads(t.get("needs") or "[]")
+        except ValueError:
+            ids = []
+        out = []
+        for tid in ids:
+            d = self.s.one("SELECT id, title, state, project, owner FROM tasks WHERE id = ?", tid)
+            if d and d["state"] == "done":
+                continue
+            if d and (d["project"] or "") == (t.get("project") or "") and (d["owner"] or "").lower() == (t.get("owner") or "").lower():
+                out.append({"id": d["id"], "title": d["title"] or "Untitled task", "state": d["state"]})
+            else:
+                out.append({"hidden": True})
+        return out
+
+    def sweep_needs(self):
+        """A queued task whose needed task ended for good: failed means the waiter fails (its owner is told); cancelled or
+        missing means it is cancelled quietly. A waiting prerequisite keeps it waiting."""
+        for t in self.s.q("SELECT * FROM tasks WHERE state = 'queued' AND needs IS NOT NULL"):
+            try:
+                ids = json.loads(t["needs"] or "[]")
+            except ValueError:
+                ids = []
+            for tid in ids:
+                d = self.s.one("SELECT id, state, project, owner FROM tasks WHERE id = ?", tid)
+                visible = d and (d["project"] or "") == (t["project"] or "") and (d["owner"] or "").lower() == (t["owner"] or "").lower()
+                name = f"needed task {tid}" if visible else "a needed task"
+                with self.s.tx():
+                    cur = self.s.one("SELECT * FROM tasks WHERE id = ? AND state = 'queued'", t["id"])
+                    if not cur:
+                        break
+                    if d and d["state"] == "failed":
+                        self.set_state(cur, "failed", "backend", outcome="needs_failed", error=f"Did not start: {name} failed.",
+                                       finished_at=now())
+                    elif not d or d["state"] == "cancelled":
+                        self.set_state(cur, "cancelled", "backend", notify=False, outcome="needs_cancelled",
+                                       error=f"Did not start: {name} was cancelled or no longer exists.", finished_at=now())
+                    else:
+                        continue
+                break
+
+    @staticmethod
+    def check_back_delay(step):
+        """`check-back: 15m <what>` (also `check back in 2h`) on a `next` status: seconds to wait, 1 minute to 24 hours."""
+        m = CHECK_BACK_RE.match(step or "")
+        if not m:
+            return None
+        n = int(m.group(1)) * (3600 if m.group(2).lower().startswith("h") else 60)
+        return min(max(n, 60), 86400)
 
     @staticmethod
     def run_limits(b, kind, command=None):
@@ -1147,6 +1374,8 @@ class Backend:
         if st == "waiting":
             if b.get("target_worker") and b["target_worker"] != parent.get("target_worker"):
                 raise ApiError(400, "a follow-up to a waiting task answers it; it cannot change the worker pin")
+            if b.get("needs") or b.get("run_after_minutes") not in (None, ""):
+                raise ApiError(400, "a follow-up to a waiting task answers it in place; it cannot add needs or a later start")
             for flag in ("push", "open_pr", "push_main"):
                 if b.get(flag) and not parent.get(flag):
                     raise ApiError(400, f"task {parent_id} is waiting for an answer. A follow-up answers it and cannot add "
@@ -1157,7 +1386,7 @@ class Backend:
             return r
         inherit = {k: parent[k] for k in ("project", "repo", "provider", "kind", "pr_number", "push", "open_pr", "push_main",
                                           "report_only", "untrusted", "ask_human", "owner", "target_worker", "allow_gitlink", "base",
-                                          "review_followups")}
+                                          "requester", "original_ask", "serves", "review_followups")}
         inherit["model"] = parent.get("session_model") or parent.get("model")
         if parent.get("command"):
             inherit["command"] = parent["command"]
@@ -1176,7 +1405,13 @@ class Backend:
         return self._create(who, body, follow_up=True, held_behind=held["id"] if held else None, public=public)
 
     def public_task(self, t, events=False):
-        out = {k: v for k, v in t.items() if k not in ("prompt_hash", "session_id")}
+        out = {k: v for k, v in t.items() if k not in ("prompt_hash", "session_id", "needs")}
+        if t.get("state") == "queued":
+            # docs/task-dependencies.md: "Waiting on <title>" and "Checks back at ..." instead of the raw gates
+            if t.get("needs"):
+                out["blocked_on"] = self.blocked_on(t)
+            if (t.get("not_before") or 0) > now():
+                out["check_back_at"] = t["not_before"]
         out["gitlink_skipped"] = self.stored_gitlinks(t)
         out["has_report"] = bool(self.s.one("SELECT 1 FROM files WHERE task_id = ? AND kind = 'report'", t["id"]))
         out["artifacts"] = [r["name"] for r in self.s.q("SELECT name FROM files WHERE task_id = ? AND kind = 'artifact' ORDER BY name", t["id"])]
@@ -1348,6 +1583,9 @@ class Backend:
                    " AND (t.target_worker IS NULL OR t.target_worker = ?)"
                    " AND NOT EXISTS (SELECT 1 FROM tasks h WHERE h.id = t.held_behind"
                    " AND h.state NOT IN ('done','failed','cancelled'))"
+                   # needs (docs/task-dependencies.md): claimable only once every needed task is done
+                   " AND NOT EXISTS (SELECT 1 FROM json_each(coalesce(t.needs, '[]')) n"
+                   " LEFT JOIN tasks d ON d.id = n.value WHERE d.state IS NOT 'done')"
                    " AND (t.target_worker IS NOT NULL OR NOT EXISTS (SELECT 1 FROM workers w"
                    " WHERE w.name = t.workspace_host AND w.name != ? AND w.last_seen > ? AND w.draining = 0))")
             args = [now(), worker, worker, now() - 3600]
@@ -1361,6 +1599,7 @@ class Backend:
                         " OR max(CASE WHEN t.attempts = 0 THEN t.created_at ELSE t.updated_at END, t.not_before) <= ?"
                         " OR (? = 0 AND t.project NOT IN (SELECT value FROM json_each(?))))")
                 args.extend([worker, gate["queued_before"], gate["primary_all"], gate["primary_list"]])
+            sql += swarm_safety.CLAIM_FILTER  # the safety kill switch pauses new work in its scope
             if projects is not None:
                 sql += " AND t.project IN (" + ",".join("?" for project in projects) + ")"
                 args.extend(projects)
@@ -1378,10 +1617,16 @@ class Backend:
             self.event(t["id"], "state", worker, "running", {"attempt": attempts, "claim_id": claim_id})
             t = self.s.one("SELECT * FROM tasks WHERE id = ?", t["id"])
         out = {k: v for k, v in t.items() if k != "prompt_hash"}
+        out["progress_protocol"] = 1
+        out["progress_last_id"] = self.progress_last_id(t["id"])
         out["task_token"] = tok
         out["attachments"] = [r["name"] for r in self.s.q("SELECT name FROM files WHERE task_id = ? AND kind = 'attachment'", t["id"])]
         out["answers"] = self.s.q("SELECT at, actor, text FROM events WHERE task_id = ? AND type = 'answer' ORDER BY id", t["id"])
         out["has_bundle"] = bool(self.s.one("SELECT 1 FROM files WHERE task_id = ? AND kind = 'bundle'", t["id"]))
+        try:
+            out.update(self.autonomy.claim_extra(t))   # earned autonomy: levels and note (brief block), rules.md text
+        except Exception as e:  # a read error must never fail the claim (the task already runs)
+            print("autonomy claim extras skipped:", repr(e), file=sys.stderr, flush=True)
         if t["parent_id"] and t["follow_up"]:
             p = self.s.one("SELECT * FROM tasks WHERE id = ?", t["parent_id"]) or {}
             rep = self.s.one("SELECT data FROM files WHERE task_id = ? AND kind = 'report' ORDER BY at DESC LIMIT 1", t["parent_id"])
@@ -1389,7 +1634,23 @@ class Backend:
                                                    "session_id", "pushed_branch", "branch", "unpushed", "repo", "pr_url", "base")}
             out["parent"]["has_bundle"] = bool(self.s.one("SELECT 1 FROM files WHERE task_id = ? AND kind = 'bundle'", t["parent_id"]))
             out["parent"]["report"] = bytes(rep["data"]).decode(errors="replace")[:300_000] if rep else None
+        self.siblings.attach_to_claim(t, out)  # docs/siblings.md; never fails the claim
         return out
+
+    def wait_wake(self, who, qs):
+        """GET /worker/wake?after=N&wait=S: returns as soon as the wake counter differs from `after`, when a queued task's
+        later start (check-back) comes due, or after `wait` seconds (at most 25). The worker then claims as usual."""
+        self.need(who, "worker")
+        try:
+            after = int(qs.get("after", -1))
+            wait = max(0.0, min(float(qs.get("wait", 20)), 25.0))
+        except ValueError:
+            raise ApiError(400, "after and wait must be numbers")
+        due = self.s.one("SELECT MIN(not_before) AS m FROM tasks WHERE state = 'queued' AND not_before > ?", now())["m"]
+        if due:
+            wait = max(0.0, min(wait, due - time.time() + 0.5))
+        n = self.wake.wait(after, wait)
+        return {"wake": n, "changed": n != after}
 
     def task_states(self, who, qs):
         self.need(who, "worker")
@@ -1405,13 +1666,76 @@ class Backend:
             if not isinstance(ack, list) or not all(isinstance(i, int) for i in ack):
                 raise ApiError(400, "ack must be a list of message ids")
             if ack:
-                self.s.run(f"UPDATE messages SET delivered = 1 WHERE task_id = ? AND id IN ({','.join('?' * len(ack))})", task_id, *ack)
-            msgs = self.s.q("SELECT id, at, sender, text FROM messages WHERE task_id = ? AND delivered = 0 ORDER BY id", task_id)
+                self.s.run(f"UPDATE messages SET delivered = 1 WHERE task_id = ? AND coalesce(kind, '') != 'peer_note'"
+                           f" AND id IN ({','.join('?' * len(ack))})", task_id, *ack)
+            # Peer notes from sibling tasks are never owner messages (docs/siblings.md): the runner reads /peer-notes.
+            msgs = self.s.q("SELECT id, at, sender, text FROM messages WHERE task_id = ? AND delivered = 0"
+                            " AND coalesce(kind, '') != 'peer_note' ORDER BY id", task_id)
             if b.get("note"):
                 self.event(task_id, "progress", t["lease_worker"] or "worker", clean_text(b["note"], 2000, "note"))
+            # A note the backend already has (same id: a resumed claim, a repeated heartbeat) is dropped first, so repeats
+            # never use up the cap. A work log, not a transcript: past PROGRESS_CAP notes per task the rest are dropped.
+            batch = self.progress_notes(b.get("notes"))
+            progress_ack = batch[-1][1].get("id") if batch else None
+            notes = [(text, meta) for text, meta in batch
+                     if not meta.get("id") or not self.s.one(
+                         "SELECT 1 FROM events WHERE task_id = ? AND type = 'progress' AND actor = 'agent' AND meta LIKE ?",
+                         task_id, f'%"id": "{meta["id"]}"%')]
+            if notes:
+                have = self.s.one("SELECT COUNT(*) AS n FROM events WHERE task_id = ? AND type = 'progress' AND actor = 'agent'",
+                                  task_id)["n"]
+                for text, meta in notes[:max(0, PROGRESS_CAP - have)]:
+                    self.event(task_id, "progress", "agent", text, meta)
             if t["lease_worker"]:
                 self.seen(t["lease_worker"])
-        return {"cancel": False, "messages": msgs, "claim_id": who["claim"]}
+        return {"cancel": False, "messages": msgs, "claim_id": who["claim"],
+                **({"progress_ack": progress_ack} if progress_ack else {})}
+
+    def outbound(self, who, task_id, b):
+        """An `outbound check` the runner relays for its live claim. The claim check and the gate share one transaction."""
+        with self.s.tx():
+            t = self.own_task(who, task_id, b.get("claim_id"))
+            try:
+                return self.safety.gate(t, b)
+            except swarm_safety.SafetyError as e:
+                raise ApiError(e.status, e.message)
+
+    def progress_last_id(self, task_id):
+        """The id of the newest task-update note stored for this task, or None: a new claim resumes the spool after it."""
+        e = self.s.one("SELECT meta FROM events WHERE task_id = ? AND type = 'progress' AND actor = 'agent' ORDER BY id DESC LIMIT 1",
+                       task_id)
+        try:
+            nid = (json.loads(e["meta"]) or {}).get("id") if e and e["meta"] else None
+        except (TypeError, ValueError):
+            return None
+        return nid if isinstance(nid, str) else None
+
+    def progress_notes(self, notes):
+        """The agent's task-update notes from a heartbeat: [(text, meta)]. One plain line each (280 characters), at most 10,
+        percent 0-100 when given. A note that looks like a secret is replaced, never stored."""
+        if notes is None:
+            return []
+        if not isinstance(notes, list) or len(notes) > 10 or not all(isinstance(n, dict) for n in notes):
+            raise ApiError(400, "notes must be a list of at most 10 {text, percent} objects")
+        out = []
+        for n in notes:
+            raw_text = n.get("text")
+            if isinstance(raw_text, str) and raw_text and not raw_text.isprintable():
+                continue
+            try:
+                text = " ".join(str(clean_text(raw_text, 2000, "notes.text") or "").split())[:280]
+            except ApiError:
+                continue  # one bad optional note is dropped; it never costs the heartbeat its lease renewal
+            if not text:
+                continue
+            if self.secret_hit(text) or swarm_gitlink.redact(text, []) != text:
+                text = "[note hidden: it looks like a secret]"
+            pct = n.get("percent")
+            ok = isinstance(pct, int) and not isinstance(pct, bool) and 0 <= pct <= 100
+            nid = n.get("id")
+            nid = nid if isinstance(nid, str) and re.fullmatch(r"[0-9a-f]{16}", nid) else None
+            out.append((text, {"source": "task-update", **({"id": nid} if nid else {}), **({"percent": pct} if ok else {})}))
+        return out
 
     def publish_check(self, who, task_id, b):
         """The runner asks right before it pushes: is this claim live and is publishing still allowed?"""
@@ -1426,9 +1750,15 @@ class Backend:
             allowed, reason = False, f"project {t['project']} no longer allows pushing"
         elif t["push_main"] and not (proj and proj.get("allow_push_main")):
             allowed, reason = False, "push-main is no longer allowed for this project"
-        elif t["push_main"] and t["repo"] not in self.project_repos(proj):
+        elif t["push_main"] and not self.project_repo(proj, t["repo"]):
             allowed, reason = False, "this repo is no longer listed on the project"
-        return {"allowed": allowed, "reason": reason, "repo": t["repo"], "branch": t["branch"], "push": bool(t["push"]),
+        stopped = False
+        if allowed:
+            # The kill switch, read live right before each push (docs/safety.md). The worker holds the work and waits.
+            refusal = self.safety.publish_refusal(t)
+            if refusal:
+                allowed, reason, stopped = False, refusal, True
+        return {"allowed": allowed, "stopped": stopped, "reason": reason, "repo": t["repo"], "branch": t["branch"], "push": bool(t["push"]),
                 "open_pr": bool(t["open_pr"]), "push_main": bool(t["push_main"]), "pr_number": t["pr_number"]}
 
     @staticmethod
@@ -1543,6 +1873,11 @@ class Backend:
                 q = clean_text(b.get("question"), 8000, "question") or "The worker needs an answer (no question text was given)."
                 on = "human" if t["ask_human"] or b.get("waiting_on") == "human" else "owner"
                 t = self.set_state(t, "waiting", actor, outcome="waiting", question=q, waiting_on=on, **common)
+            elif status == "next" and self.check_back_delay(b.get("next_step")) and t["attempts"] < max(t["max_attempts"], CHECK_BACK_CLAIMS):
+                # A check-back re-queues the same task (same folder and session) after the delay; no slot is held meanwhile.
+                step = clean_text(b.get("next_step"), 4000, "next_step")
+                t = self.set_state(t, "queued", actor, outcome="check_back", next_step=step,
+                                   not_before=now() + self.check_back_delay(step), **common)
             elif status in ("next", "limit") and t["attempts"] < t["max_attempts"]:
                 delay = 0 if status == "next" else min(3600 * 2 ** max(t["attempts"] - 1, 0), 86400)
                 step = clean_text(b.get("next_step"), 4000, "next_step")
@@ -1609,7 +1944,9 @@ class Backend:
         """Requeue running tasks whose worker stopped heartbeating; release snoozed items."""
         with self.s.tx():
             for t in self.s.q("SELECT * FROM tasks WHERE state = 'running' AND lease_until < ?", now()):
-                if t["attempts"] < t["max_attempts"]:
+                # A task that has been checking back may use the check-back claim budget, here as in finish.
+                cap = max(t["max_attempts"], CHECK_BACK_CLAIMS) if t["outcome"] == "check_back" else t["max_attempts"]
+                if t["attempts"] < cap:
                     self.set_state(t, "queued", "reaper", outcome="lost", not_before=now() + 60)
                 else:
                     self.set_state(t, "failed", "reaper", outcome="lost", error="worker stopped responding too many times")
@@ -1641,9 +1978,13 @@ class Backend:
                     if not self.s.one("SELECT 1 FROM items WHERE bot = ? AND dedupe_key = ?", bot, key):
                         iid = "i" + secrets.token_hex(6)
                         self.s.run("INSERT INTO items(id, project, bot, kind, ask, recommendation, options, links, dedupe_key, task_id,"
-                                   " created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", iid, t["project"] or "-", bot, "decision",
+                                   " created_at, updated_at, requester, original_ask, serves) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", iid,
+                                   t["project"] or "-", bot, "decision",
                                    f"Task {t['id']} has waited {age // 3600} hours on {bot} for an answer: {(t['question'] or '')[:3000]}",
-                                   "Answer it, or drop it if it is no longer needed.", "[]", "[]", key, t["id"], now(), now())
+                                   "Answer it, or drop it if it is no longer needed.", "[]", "[]", key, t["id"], now(), now(),
+                                   t["requester"] or "not recorded (task queued without one)",
+                                   t["original_ask"] or (t["title"] or t["prompt"] or "")[:500],
+                                   self.task_card_default(t, "serves"))
                     eid = f"{t['id']}:escalated:{since}"
                     p = dict(self.payload(t, eid, "alert"), event="escalated",
                              text=f"Task {t['id']} waited {age // 3600} hours on {bot}. It is now on the Waiting on you list.")
@@ -1727,11 +2068,30 @@ class Backend:
         t = now()
         with self.s.tx():
             prior = self.s.one("SELECT * FROM bots WHERE id = ?", bot_id)
+            revoked = []
+            same = self.bot(bot_id)  # any spelling: agents and MCP match bot ids without case
+            if role == "chief" and not (same and same["role"] == "chief"):
+                # A new chief: every agent tied to this id becomes a manager, so tokens handed out before (a worker may
+                # hold one for a pinned agent) stop working. The admin fetches fresh ones.
+                revoked = self.bus.agents_for_bot(bot_id)
+                tmux = self.bus.worker_backed(revoked)
+                if tmux:
+                    raise ApiError(409, f"agents {', '.join(tmux)} get their messages through a worker (wake tmux); a chief "
+                                        "bot's agent may not. Change their wake to webhook or poll first")
+                self.bus.revoke_new_managers(revoked)
+            elif role and role != "chief" and same and same["role"] == "chief":
+                # A demotion never makes these agents ordinary for worker delivery: mark them first (protected_at is
+                # sticky), and quarantine what a legacy tmux route held back so an admin can read it.
+                tied = self.bus.agents_for_bot(bot_id)
+                self.bus.mark_protected(tied, t)
+                self.bus.quarantine_protected(tied, t)
             if not prior:
                 self.s.run("INSERT INTO bots(id, role, created_at, updated_at) VALUES(?,?,?,?)", bot_id, role or "project", t, t)
                 prior = self.s.one("SELECT * FROM bots WHERE id = ?", bot_id)
             if role:
                 self.s.run("UPDATE bots SET role = ? WHERE id = ?", role, bot_id)
+                if role == "chief":
+                    self.bus.mark_protected(self.bus.agents_for_bot(bot_id), t)
             changed = False
             if url is not None and (url or None) != prior["notify_url"]:
                 self.s.run("UPDATE bots SET notify_url = ? WHERE id = ?", url or None, bot_id)
@@ -1751,7 +2111,10 @@ class Backend:
                 self.s.run("UPDATE notices SET url = ?, notify_version = ? WHERE target = ? AND state = 'pending'",
                            cur["notify_url"], cur["notify_version"], bot_id)
             self.s.run("UPDATE bots SET updated_at = ? WHERE id = ?", t, bot_id)
-        return {"bot": self.public_bot(self.s.one("SELECT * FROM bots WHERE id = ?", bot_id), who)}
+        out = {"bot": self.public_bot(self.s.one("SELECT * FROM bots WHERE id = ?", bot_id), who)}
+        if revoked:
+            out["tokens_revoked"] = revoked  # agent names whose earlier tokens no longer work
+        return out
 
     def public_bot(self, b, who=None):
         full = who is not None and who["role"] == "admin"
@@ -1796,9 +2159,14 @@ class Backend:
             allow = 1 if b.get("allow_push", cur.get("allow_push")) else 0
             allow_main = 1 if b.get("allow_push_main", cur.get("allow_push_main")) else 0
             log_git = 1 if b.get("log_git", cur.get("log_git")) else 0
+            try:
+                tier, caps = swarm_safety.clean_settings(b, cur)
+            except swarm_safety.SafetyError as e:
+                raise ApiError(e.status, e.message)
             self.s.run("INSERT OR REPLACE INTO projects(name, default_repo, default_provider, default_model, allow_push, updated_at,"
-                       " bots, repos, allow_push_main, log_git) VALUES(?,?,?,?,?,?,?,?,?,?)", name, vals["default_repo"],
-                       vals["default_provider"], vals["default_model"], allow, now(), json.dumps(bots), json.dumps(repos), allow_main, log_git)
+                       " bots, repos, allow_push_main, log_git, tier, safety_caps) VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", name,
+                       vals["default_repo"], vals["default_provider"], vals["default_model"], allow, now(), json.dumps(bots),
+                       json.dumps(repos), allow_main, log_git, tier, caps)
         return {"project": self.project(name)}
 
     def list_projects(self, who):
@@ -1817,12 +2185,21 @@ class Backend:
     def check_item_task(self, who, bot, task_id):
         """An item may link only to a task owned by the bot that files it."""
         if not task_id:
-            return
+            return None
         t = self.get_task(who, task_id) if who["role"] == "bot" else self.s.one("SELECT * FROM tasks WHERE id = ?", task_id)
         if not t:
             raise ApiError(404, "no such task")
         if t["owner"] and t["owner"].lower() != (bot or "").lower():
             raise ApiError(403, f"task {task_id} belongs to another bot")
+        return t
+
+    @staticmethod
+    def task_card_default(t, k, card_project=None):
+        """A card linked to a task inherits the task's value, else the same safe fallback a task-made card uses."""
+        if t.get(k):
+            return t[k]
+        return {"requester": t.get("owner"), "original_ask": (t.get("title") or t.get("prompt") or "")[:500] or None,
+                "serves": t.get("project") or card_project or "not recorded"}[k]
 
     def file_item(self, who, b):
         bot = clean_text(b.get("bot"), 80, "bot") or who["bot"]
@@ -1836,7 +2213,6 @@ class Backend:
                 raise ApiError(400, f"{k} is required")
         if fields["kind"] not in ("decision", "deliverable-review"):
             raise ApiError(400, "kind must be decision or deliverable-review")
-        self.check_item_task(who, bot, fields["task_id"])
         lists = {}
         for k in ("links", "options"):
             v = b.get(k) or []
@@ -1845,20 +2221,30 @@ class Backend:
             lists[k] = json.dumps([str(x)[:2000] for x in v])
         t = now()
         with self.s.tx():
+            task = self.check_item_task(who, bot, fields["task_id"])
             dropped = self.s.one("SELECT id FROM items WHERE bot = ? AND dedupe_key = ? AND status = 'dropped'", bot, fields["dedupe_key"])
             if dropped and not b.get("refile_dropped"):
                 raise ApiError(409, "the human dropped this ask. Do not file it again unless they ask for it.", {"item_id": dropped["id"]})
             cur = self.s.one("SELECT * FROM items WHERE bot = ? AND dedupe_key = ? AND status IN ('open','snoozed')", bot, fields["dedupe_key"])
+            for k, lim in (("requester", 200), ("original_ask", swarm_review.ORIGINAL_ASK_MAX), ("serves", 200)):
+                supplied = clean_text(b.get(k), lim, k)
+                fields[k] = supplied or (cur and cur[k]) or (task and self.task_card_default(task, k, fields["project"])) or None
             if cur:
                 self.s.run("UPDATE items SET project=?, kind=?, ask=?, recommendation=?, options=?, links=?, task_id=COALESCE(?, task_id),"
+                           " requester=COALESCE(?, requester), original_ask=COALESCE(?, original_ask), serves=COALESCE(?, serves),"
                            " revision = revision + 1, updated_at = ? WHERE id = ?", fields["project"], fields["kind"], fields["ask"],
-                           fields["recommendation"], lists["options"], lists["links"], fields["task_id"], t, cur["id"])
+                           fields["recommendation"], lists["options"], lists["links"], fields["task_id"], fields["requester"],
+                           fields["original_ask"], fields["serves"], t, cur["id"])
                 iid, updated = cur["id"], True
             else:
+                gaps = swarm_review.card_filing_errors(fields, "/waiting")
+                if gaps:
+                    raise ApiError(400, "This card is missing: " + "; ".join(gaps), {"errors": gaps})
                 iid, updated = "i" + secrets.token_hex(6), False
-                self.s.run("INSERT INTO items(id, project, bot, kind, ask, recommendation, options, links, dedupe_key, task_id, created_at, updated_at)"
-                           " VALUES(?,?,?,?,?,?,?,?,?,?,?,?)", iid, fields["project"], bot, fields["kind"], fields["ask"],
-                           fields["recommendation"], lists["options"], lists["links"], fields["dedupe_key"], fields["task_id"], t, t)
+                self.s.run("INSERT INTO items(id, project, bot, kind, ask, recommendation, options, links, dedupe_key, task_id, created_at, updated_at,"
+                           " requester, original_ask, serves) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", iid, fields["project"], bot,
+                           fields["kind"], fields["ask"], fields["recommendation"], lists["options"], lists["links"],
+                           fields["dedupe_key"], fields["task_id"], t, t, fields["requester"], fields["original_ask"], fields["serves"])
         return {"item": self.shape_item(self.s.one("SELECT * FROM items WHERE id = ?", iid)), "updated": updated}
 
     def list_items(self, who, qs):
@@ -1884,7 +2270,9 @@ class Backend:
                 items.append({"id": t["id"], "source": "task", "task_id": t["id"], "project": t["project"], "bot": t["owner"],
                               "kind": "decision", "ask": t["question"], "recommendation": None, "options": [], "links":
                               [x for x in (t["pr_url"],) if x], "status": "snoozed" if snoozed else "open",
-                              "snooze_until": t["human_snooze_until"] if snoozed else None, "created_at": t["updated_at"]})
+                              "snooze_until": t["human_snooze_until"] if snoozed else None, "created_at": t["updated_at"],
+                              "requester": t["requester"] or t["owner"], "original_ask": t["original_ask"] or (t["title"] or t["prompt"] or "")[:500],
+                              "serves": self.task_card_default(t, "serves")})
         for f in ("project", "bot"):
             if qs.get(f):
                 items = [i for i in items if (i.get(f) or "").lower() == qs[f].lower()]
@@ -2580,8 +2968,9 @@ class Backend:
                                 "and name the bundle in secret_bundles")
         if f["repo"]:
             f["repo"] = norm_repo(f["repo"])
-            if f["repo"] not in self.project_repos(proj):
+            if not self.project_repo(proj, f["repo"]):
                 raise ApiError(400, f"repo {f['repo']} is not one of project {f['project']}'s repos")
+            f["repo"] = self.project_repo(proj, f["repo"])
         f["provider"] = f["provider"] or "claude"
         if f["provider"] != "claude":
             raise ApiError(400, "provider must be claude: an orchestrator is one persistent Claude Code session")
@@ -2620,8 +3009,9 @@ class Backend:
             f = self.orch_fields(b)
             old = self.s.one("SELECT name FROM orchestrators WHERE name = ?", name)
             if old:  # a deleted record with the same name: its events stay, the row is replaced
+                self.hold_back_before_delete(name)
                 self.s.run("DELETE FROM orchestrators WHERE name = ?", name)
-                self.s.run("DELETE FROM orchestrator_messages WHERE name = ?", name)
+                self.s.run("DELETE FROM orchestrator_messages WHERE name = ? AND quarantined_at IS NULL", name)
             desired = "running" if b.get("start") else "stopped"
             self.s.run("INSERT INTO orchestrators(name, worker_id, project, repo, owner_bot_id, provider, model, brief, secret_bundles,"
                        " relay_agent_name, desired, state, tmux_session, created_at, updated_at, desired_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
@@ -2668,7 +3058,9 @@ class Backend:
                     raise ApiError(409, f"orchestrator {name} is still {r['state']}; wait until swarmctl orchestrator status "
                                         f"{name} shows stopped, then delete it")
                 self.s.run("UPDATE orchestrators SET deleted_at = ?, updated_at = ? WHERE name = ?", now(), now(), name)
-                self.s.run("DELETE FROM orchestrator_messages WHERE name = ? AND delivered_at IS NULL", name)
+                # Quarantined rows stay: an unlinked one has no other copy (GET /orchestrators/NAME/quarantined).
+                self.hold_back_before_delete(name)
+                self.s.run("DELETE FROM orchestrator_messages WHERE name = ? AND delivered_at IS NULL AND quarantined_at IS NULL", name)
             self.orch_event(name, f"{action}-requested", "admin")
         return {"orchestrator": self.shape_orch(self.orch_row(name)) if action != "delete" else None, "action": action}
 
@@ -2682,8 +3074,58 @@ class Backend:
         r = self.get_orch(who, name)
         events = self.s.q("SELECT at, type, actor, text FROM orchestrator_events WHERE name = ? AND at >= ? ORDER BY id DESC LIMIT 20",
                           name, r["created_at"] or 0)
-        pending = self.s.one("SELECT id, at, sender FROM orchestrator_messages WHERE name = ? AND delivered_at IS NULL ORDER BY id LIMIT 1", name)
-        return {"orchestrator": self.shape_orch(r, full=True), "events": events, "pending_message": pending}
+        pending = self.s.one("SELECT id, at, sender FROM orchestrator_messages WHERE name = ? AND delivered_at IS NULL"
+                             " AND quarantined_at IS NULL ORDER BY id LIMIT 1", name)
+        held = self.s.one("SELECT COUNT(*) AS n FROM orchestrator_messages WHERE name = ? AND delivered_at IS NULL"
+                          " AND quarantined_at IS NOT NULL", name)["n"]
+        return {"orchestrator": self.shape_orch(r, full=True), "events": events, "pending_message": pending,
+                "quarantined_messages": held}
+
+    def hold_back_before_delete(self, name):
+        """Before pending rows are deleted: unlinked rows a protected tmux agent is holding back have no other copy, so
+        quarantine them (admin-readable) instead of losing them."""
+        _, allow_unlinked = self.bus.worker_queue_routes(name)
+        if not allow_unlinked:
+            n = self.s.run("UPDATE orchestrator_messages SET quarantined_at = ? WHERE name = ? AND delivered_at IS NULL"
+                           " AND quarantined_at IS NULL AND bus_message_id IS NULL", now(), name).rowcount
+            if n:
+                self.orch_event(name, "messages-quarantined", "admin", f"{n} held-back message(s) kept for an admin before "
+                                                                       "the delete: swarmctl orchestrator quarantined NAME")
+
+    def orch_quarantined(self, who, name):
+        """Admin only: messages taken off worker delivery (a protected agent moved, retired or was demoted). Unlinked
+        ones have no copy in any bus inbox, so this is their only reader. Works after the orchestrator is deleted."""
+        self.need(who, "admin")
+        if not ORCH_NAME_RE.match(name or ""):
+            raise ApiError(404, "no such orchestrator")
+        rows = self.s.q("SELECT id, at, sender, text, bus_message_id, quarantined_at FROM orchestrator_messages"
+                        " WHERE name = ? AND delivered_at IS NULL AND quarantined_at IS NOT NULL ORDER BY id", name)
+        return {"name": name, "messages": rows}
+
+    def orch_quarantine(self, who, name, before):
+        """Preserve undelivered unlinked legacy messages whose recipient can no longer be established."""
+        self.need(who, "admin")
+        if not ORCH_NAME_RE.fullmatch(name or ""):
+            raise ApiError(404, "no such orchestrator")
+        t = now()
+        if type(before) is not int or not 0 < before <= t:
+            raise ApiError(400, "before must be a positive Unix timestamp in seconds, no later than now")
+        with self.s.tx():
+            count = self.s.run("UPDATE orchestrator_messages SET quarantined_at = ? WHERE name = ? AND at < ?"
+                               " AND delivered_at IS NULL AND quarantined_at IS NULL AND bus_message_id IS NULL",
+                               t, name, before).rowcount
+            if count:
+                self.orch_event(name, "messages-quarantined", "admin", f"{count} legacy message(s) quarantined by an admin")
+        return {"name": name, "quarantined": count}
+
+    def orch_discard(self, who, name, mid):
+        """Admin only: drop one quarantined message after reading it. Its bus original (if any) is not touched."""
+        self.need(who, "admin")
+        with self.s.tx():
+            if not self.s.run("DELETE FROM orchestrator_messages WHERE id = ? AND name = ? AND delivered_at IS NULL"
+                              " AND quarantined_at IS NOT NULL", mid, name).rowcount:
+                raise ApiError(404, f"orchestrator {name} has no quarantined message {mid}")
+        return {"id": mid, "discarded": True}
 
     def orch_logs(self, who, name, qs):
         r = self.get_orch(who, name)
@@ -2708,15 +3150,28 @@ class Backend:
             r = self.get_orch(who, name)
             if r["desired"] != "running":
                 raise ApiError(409, f"orchestrator {name} is stopped")
-            if self.s.one("SELECT 1 FROM orchestrator_messages WHERE name = ? AND delivered_at IS NULL AND bus_message_id IS NULL", name):
+            recipients, allow_unlinked = self.bus.worker_queue_routes(name)
+            if not recipients and not allow_unlinked:
+                raise ApiError(409, "no eligible tmux recipient: move the manager-level agent off worker delivery first")
+            if self.s.one("SELECT 1 FROM orchestrator_messages WHERE name = ? AND delivered_at IS NULL AND bus_message_id IS NULL"
+                          " AND quarantined_at IS NULL", name):
                 raise ApiError(409, "one message at a time: the last message has not been delivered yet")
             cur = self.s.run("INSERT INTO orchestrator_messages(name, at, sender, text) VALUES(?,?,?,?)", name, now(), sender, text)
             self.orch_event(name, "message", sender, f"message queued ({len(text)} characters)")
             bus_id = None
-            try:
-                bus_id = self.bus.mirror_orchestrator_message(name, sender, text, cur.lastrowid)
-            except Exception as e:  # the bus must never break the old path
-                print("bus mirror failed:", repr(e), file=sys.stderr, flush=True)
+            if recipients:
+                # A savepoint: a mirror that fails halfway (bus row stored, link not) must leave no orphan bus row, or the
+                # repair sweep would queue a second copy of a message the unlinked row already delivers.
+                self.s.run("SAVEPOINT orch_mirror")
+                try:
+                    bus_id = self.bus.mirror_orchestrator_message(recipients[0], sender, text, cur.lastrowid)
+                    self.s.run("RELEASE orch_mirror")
+                except Exception as e:
+                    self.s.run("ROLLBACK TO orch_mirror")
+                    self.s.run("RELEASE orch_mirror")
+                    if not allow_unlinked:
+                        raise
+                    print("bus mirror failed:", repr(e), file=sys.stderr, flush=True)
         return {"id": cur.lastrowid, "queued": True, **({"bus_id": bus_id} if bus_id else {})}
 
     def orch_release(self, who, name, mid, b):
@@ -2729,13 +3184,15 @@ class Backend:
             raise ApiError(400, "resend must be true or false")
         with self.s.tx():
             self.get_orch(who, name)
-            m = self.s.one("SELECT id, delivered_at FROM orchestrator_messages WHERE id = ? AND name = ?", mid, name)
+            m = self.s.one("SELECT id, delivered_at, quarantined_at FROM orchestrator_messages WHERE id = ? AND name = ?", mid, name)
             if not m:
                 raise ApiError(404, f"orchestrator {name} has no message {mid}")
             if m["delivered_at"]:
                 raise ApiError(409, f"message {mid} is already delivered")
+            if m["quarantined_at"] is not None:
+                raise ApiError(409, f"message {mid} has been quarantined from worker delivery")
             if resend:
-                self.s.run("UPDATE orchestrator_messages SET release_count = release_count + 1 WHERE id = ?", mid)
+                self.s.run("UPDATE orchestrator_messages SET release_count = release_count + 1, receipt_key = NULL WHERE id = ?", mid)
                 self.orch_event(name, "message-released", "admin", f"message {mid} released: it is typed once more")
             else:
                 self.s.run("UPDATE orchestrator_messages SET delivered_at = ? WHERE id = ?", now(), mid)
@@ -2803,7 +3260,8 @@ class Backend:
                                                       f"Last exit: {fresh['last_exit'] or 'unknown'}. Restart it with: "
                                                       f"swarmctl orchestrator restart {name}")
             ack = b.get("delivered_message_id")
-            if isinstance(ack, int) and not isinstance(ack, bool):
+            valid_ack_id = not r["deleted_at"] and type(ack) is int and 0 < ack <= 2**63 - 1
+            if valid_ack_id and self.bus.worker_queue_message(name, ack):
                 try:
                     self.bus.on_orchestrator_delivered(ack)
                 except Exception as e:
@@ -2816,10 +3274,13 @@ class Backend:
                         # In the same first-delivery branch, so a replayed receipt never records it twice.
                         self.orch_event(name, "message-delivered-busy", worker,
                                         f"message {ack} typed while the session was busy, after {waited}s (queued by Claude Code)")
+            elif valid_ack_id and self.bus.accept_late_worker_receipt(name, ack, b.get("delivered_receipt_key")):
+                self.orch_event(name, "message-delivered", worker, f"message {ack} typed before its route changed")
             msg = None
             if not r["deleted_at"] and r["desired"] == "running":
-                msg = self.s.one("SELECT id, at, sender, text, release_count AS release FROM orchestrator_messages"
-                                 " WHERE name = ? AND delivered_at IS NULL ORDER BY id LIMIT 1", name)
+                msg = self.bus.worker_queue_message(name)
+                if msg and b.get("worker_receipt_keys") is True:
+                    self.bus.offer_worker_receipt(msg)
         return {"desired": "stopped" if r["deleted_at"] else r["desired"], "deleted": bool(r["deleted_at"]),
                 "generation": r["generation"], "restart_generation": r["restart_generation"], "message": msg,
                 "config": {k: r[k] for k in ("project", "repo", "provider", "model", "brief", "relay_agent_name", "session_id")}
@@ -3049,6 +3510,7 @@ def background(backend, stop):
         if stop.is_set():
             break
         for job in (backend.reap, lambda: deliver_once(backend), backend.bus.flush, backend.escalate, backend.watchdog, backend.retention,
+                    backend.sweep_needs,
                     backend.weekly_export, backend.orchestrator_watch):
             try:
                 job()
@@ -3061,18 +3523,19 @@ ROUTES = []
 EVERYONE = ("admin", "chief", "bot", "worker", "task", "agent")
 
 
-def route(method, pattern, roles, doc, max_body=MAX_SMALL_BODY):
-    """roles=None means public. Role and token are checked before any body is read."""
+def route(method, pattern, roles, doc, max_body=MAX_SMALL_BODY, auth=None, raw=False):
+    """roles=None means public. Role and token are checked before any body is read. `auth(api, headers)` replaces who()
+    for one route (the MCP front door); `raw` passes the body as bytes instead of a parsed JSON object."""
     def deco(fn):
         ROUTES.append({"method": method, "rx": re.compile("^" + pattern + "$"), "fn": fn, "roles": roles,
-                       "doc": doc, "max_body": max_body, "pattern": pattern})
+                       "doc": doc, "max_body": max_body, "pattern": pattern, "auth": auth, "raw": raw})
         return fn
     return deco
 
 
 @route("GET", r"/health", None, "Liveness check, returns the version")
 def r_health(api, who, m, qs, body, h):
-    return {"ok": True, "version": VERSION}
+    return {"ok": True, "version": VERSION, "features": ["wake", "needs", "check_back"]}
 
 
 @route("GET", r"/status", ("admin", "chief", "bot"), "Counts, running and waiting tasks, items due, warnings. A project bot sees only its own")
@@ -3162,6 +3625,11 @@ def r_task_states(api, who, m, qs, body, h):
     return api.task_states(who, qs)
 
 
+@route("GET", r"/worker/wake", ("worker",), "Long-poll (`after`, `wait` up to 25 s) until new work may be claimable; then claim")
+def r_wake(api, who, m, qs, body, h):
+    return api.wait_wake(who, qs)
+
+
 @route("POST", r"/tasks/([^/]+)/heartbeat", ("task",), "Extend the lease, get new messages, acknowledge delivered ones")
 def r_heartbeat(api, who, m, qs, body, h):
     return api.heartbeat(who, m[0], body)
@@ -3221,7 +3689,7 @@ def r_projects(api, who, m, qs, body, h):
     return api.list_projects(who)
 
 
-@route("PUT", r"/projects/([^/]+)", ("admin", "chief"), "Set repo, extra repos, bound bots, provider, model, `allow_push`, `allow_push_main`")
+@route("PUT", r"/projects/([^/]+)", ("admin", "chief"), "Set repo, extra repos, bound bots, provider, model, `allow_push`, `allow_push_main`, safety `tier` and `safety_caps`")
 def r_put_project(api, who, m, qs, body, h):
     return api.put_project(who, m[0], body)
 
@@ -3353,6 +3821,24 @@ def r_orch_release(api, who, m, qs, body, h):
     return api.orch_release(who, m[0], int(m[1]), body)
 
 
+@route("GET", r"/orchestrators/([^/]+)/quarantined", ("admin",), "Messages taken off worker delivery (unlinked ones exist nowhere else). "
+       "Also after the orchestrator is deleted")
+def r_orch_quarantined(api, who, m, qs, body, h):
+    return api.orch_quarantined(who, m[0])
+
+
+@route("POST", r"/orchestrators/([^/]+)/quarantine", ("admin",), "Preserve pending unlinked messages before a Unix timestamp, off worker delivery")
+def r_orch_quarantine(api, who, m, qs, body, h):
+    return api.orch_quarantine(who, m[0], body.get("before"))
+
+
+@route("POST", r"/orchestrators/([^/]+)/quarantined/([^/]+)/discard", ("admin",), "Drop one quarantined message after reading it")
+def r_orch_discard(api, who, m, qs, body, h):
+    if not (m[1].isascii() and m[1].isdigit() and len(m[1]) <= 18):
+        raise ApiError(404, "no such message")
+    return api.orch_discard(who, m[0], int(m[1]))
+
+
 @route("POST", r"/worker/orchestrators/([^/]+)/heartbeat", ("worker",), "Supervisor on the pinned worker only: report state and the "
        "terminal tail, get the desired state, settings and one pending message")
 def r_orch_heartbeat(api, who, m, qs, body, h):
@@ -3438,16 +3924,17 @@ def r_bus_put_agent(api, who, m, qs, body, h):
     return Reply(*api.bus.put_agent(swarm_bus.norm_name(urllib.parse.unquote(m[0])), body))
 
 
-@route("DELETE", r"/bus/agents/([^/]+)", ("admin",), "Retire an agent. Its history stays")
+@route("DELETE", r"/bus/agents/([^/]+)", ("admin",), "Retire an agent. Its history stays; `quarantined` counts the worker-queue "
+       "messages taken off delivery")
 def r_bus_retire(api, who, m, qs, body, h):
     n = swarm_bus.norm_name(urllib.parse.unquote(m[0]))
-    t = now()
-    if not api.s.run("UPDATE agents SET retired_at = ?, updated_at = ? WHERE name = ? AND retired_at IS NULL", t, t, n).rowcount:
+    out = api.bus.retire(n)
+    if out is None:
         raise ApiError(404, "not found")
-    return {"ok": True, "name": n}
+    return {"ok": True, "name": n, **out}
 
 
-@route("GET", r"/bus/agents/([^/]+)/token", ("admin", "worker"), "The agent's token. Admin: any. Worker token: the `worker` query is required and the agent's orchestrator must be pinned to that worker name (the name is self-declared: the kit has one shared worker token)")
+@route("GET", r"/bus/agents/([^/]+)/token", ("admin", "worker"), "The agent's token. Admin: any. Worker token: never a manager (any bot_id, name or alias that is a chief bot), the alert agent or a human's agent; the `worker` query is required and the agent's orchestrator must be pinned to that worker name (the name is self-declared: the kit has one shared worker token)")
 def r_bus_token(api, who, m, qs, body, h):
     a = api.bus.resolve(swarm_bus.norm_name(urllib.parse.unquote(m[0])))
     if not a:
@@ -3456,7 +3943,7 @@ def r_bus_token(api, who, m, qs, body, h):
         raise ApiError(410, f"agent {a['name']} is retired")
     if who["role"] != "admin":
         o = api.orch_row(a["orchestrator"]) if a["orchestrator"] else None
-        if not o:
+        if not o or api.bus.manager_reason(a):
             raise ApiError(404, "not found")
         if not qs.get("worker"):
             raise ApiError(400, "the worker query (your worker name) is required")
@@ -3479,6 +3966,44 @@ def r_bus_rotate(api, who, m, qs, body, h):
 @route("GET", r"/bus", ("admin",), "Plain HTML view of agents and the last 100 messages. Read only; admin token only (a reverse proxy makes every request look like loopback, so there is no loopback exception)")
 def r_bus_page(api, who, m, qs, body, h):
     return ("text/html; charset=utf-8", api.bus.page().encode())
+
+
+# ---- Sibling coordination (docs/siblings.md) ----
+def sibling_call(fn, *args):
+    try:
+        return fn(*args)
+    except swarm_siblings.SiblingError as e:
+        raise ApiError(e.status, e.message)
+
+
+@route("GET", r"/tasks/([^/]+)/siblings", ("admin", "task"), "Other tasks on the same project with the same owner: "
+       "`{siblings, more, as_of}`. Task token: own task, live claim only")
+def r_siblings(api, who, m, qs, body, h):
+    return sibling_call(api.siblings.get, who, m[0])
+
+
+@route("POST", r"/tasks/([^/]+)/promises", ("admin", "task"), "Set what this task promises its siblings (`body`, up to 500 "
+       "characters, empty clears). Task token: own task, live claim only")
+def r_promises(api, who, m, qs, body, h):
+    return sibling_call(api.siblings.promise, who, m[0], body)
+
+
+@route("POST", r"/tasks/([^/]+)/sibling-message", ("admin", "task"), "Send a note (`to`, `text`) to a queued or running "
+       "sibling: same project and owner, both trusted, at most 20 unread. Task token: own task, live claim only")
+def r_sibling_message(api, who, m, qs, body, h):
+    return sibling_call(api.siblings.message, who, m[0], body)
+
+
+@route("GET", r"/tasks/([^/]+)/peer-notes", ("admin", "task"), "Notes from sibling tasks only (`pending=1`: unacknowledged). "
+       "Task token: own task, live claim only")
+def r_peer_notes(api, who, m, qs, body, h):
+    return sibling_call(api.siblings.notes, who, m[0], qs)
+
+
+@route("POST", r"/tasks/([^/]+)/peer-notes/ack", ("admin", "task"), "Acknowledge filed sibling notes (`ids`). Task token: "
+       "own task, live claim only")
+def r_peer_notes_ack(api, who, m, qs, body, h):
+    return sibling_call(api.siblings.ack, who, m[0], body)
 
 
 # ---- Review queue (docs/review-queue.md) ----
@@ -3528,6 +4053,140 @@ def r_review_ack(api, who, m, qs, body, h):
 @route("POST", r"/review/items/([^/]+)/close", REVIEW_FILERS, "Withdraw an open item (`reason`). Bot and bus agent: own only")
 def r_review_close(api, who, m, qs, body, h):
     return review_call(api.review.close, who, m[0], body)
+
+
+# ---- MCP front door (docs/mcp.md; logic in server/swarm_mcp.py) ----
+def mcp_auth(api, headers):
+    try:
+        return swarm_mcp.authenticate(api, headers)
+    except swarm_mcp.HttpError as e:
+        raise ApiError(e.status, e.message, {"hint": e.hint} if e.hint else None)
+
+
+@route("POST", r"/mcp", ("agent",), "MCP (Model Context Protocol) JSON-RPC: file, follow and answer tasks, read review cards. "
+       "Bus agent token only; every other token gets 403", auth=mcp_auth, raw=True)
+def r_mcp(api, who, m, qs, body, h):
+    return Reply(*swarm_mcp.handle(api, who, body, h))
+
+
+@route("GET", r"/mcp", None, "Always 405: the MCP endpoint has no SSE stream; POST JSON-RPC instead")
+def r_mcp_get(api, who, m, qs, body, h):
+    return Reply(405, {"error": "POST JSON-RPC messages to /mcp; this server has no SSE stream"})
+
+
+# ---- Safety limits (docs/safety.md) ----
+def safety_call(fn, *args):
+    try:
+        return fn(*args)
+    except swarm_safety.SafetyError as e:
+        raise ApiError(e.status, e.message)
+
+
+@route("POST", r"/tasks/([^/]+)/outbound", ("task",), "The runner relays one `outbound check` (`kind`, `count`, `what`, `rid`) for its live claim: "
+       "allowed, held (one review card for the human), denied or stopped")
+def r_outbound(api, who, m, qs, body, h):
+    return api.outbound(who, m[0], body)
+
+
+@route("GET", r"/safety", ("admin", "chief"), "Safety overview: kill switch rows, held requests, each project's tier and caps")
+def r_safety(api, who, m, qs, body, h):
+    return api.safety.overview(who)
+
+
+@route("PUT", r"/safety/stop", ("admin", "chief"), "Kill switch: `scope` (`*` or a project), `stopped` true or false, `reason`")
+def r_safety_stop(api, who, m, qs, body, h):
+    return safety_call(api.safety.set_stop, who, body)
+
+
+@route("GET", r"/safety/ledger", ("admin", "chief"), "The append-only safety ledger, newest first (`project`, `task_id`, `kind`, `after`, `limit`)")
+def r_safety_ledger(api, who, m, qs, body, h):
+    return api.safety.ledger(qs)
+
+
+@route("POST", r"/safety/selftest", ("admin", "chief"), "Trip each safety guard against temporary rows (rolled back); returns `ok` and each check")
+def r_safety_selftest(api, who, m, qs, body, h):
+    return api.safety.selftest()
+
+
+# ---- Earned autonomy (docs/earned-autonomy.md) ----
+AUTONOMY_READERS = ("admin", "chief", "bot")
+
+
+def autonomy_call(fn, *args):
+    try:
+        return fn(*args)
+    except swarm_autonomy.AutonomyError as e:
+        raise ApiError(e.status, e.message, e.extra)
+
+
+@route("GET", r"/autonomy/([^/]+)", AUTONOMY_READERS, "Earned autonomy for a project: each decision kind's level and evidence, "
+       "the note, the outcome goal. Bot: bound projects only")
+def r_autonomy(api, who, m, qs, body, h):
+    return autonomy_call(api.autonomy.view, who, m[0])
+
+
+@route("POST", r"/autonomy/([^/]+)/level", ("admin",), "The human sets a kind's level (`kind`, `level` ask, tell or silent)")
+def r_autonomy_level(api, who, m, qs, body, h):
+    return autonomy_call(api.autonomy.set_level, who, m[0], body)
+
+
+@route("GET", r"/autonomy/([^/]+)/ledger", ("admin", "chief"), "The signals ledger, newest first (`limit`): kinds, outcomes, ids, no text")
+def r_autonomy_ledger(api, who, m, qs, body, h):
+    return autonomy_call(api.autonomy.ledger, who, m[0], qs)
+
+
+@route("POST", r"/autonomy/([^/]+)/signals", AUTONOMY_READERS, "A bot reports what the human said: `kind`, `said` "
+       "(approve, changes, reject), `count`, `ref`. No text. 20 per project a day")
+def r_autonomy_signal(api, who, m, qs, body, h):
+    return Reply(201, autonomy_call(api.autonomy.post_signal, who, m[0], body))
+
+
+@route("GET", r"/autonomy/([^/]+)/nightly-input", ("admin", "chief"), "Input for the nightly pass: signals past the watermark "
+       "(`through`), the note, levels, eligible kinds, rules")
+def r_autonomy_input(api, who, m, qs, body, h):
+    return autonomy_call(api.autonomy.nightly_input, who, m[0])
+
+
+@route("POST", r"/autonomy/([^/]+)/nightly", ("admin", "chief"), "Apply a nightly pass: `through`, `note_version`, `note`, `core`, "
+       "`scoped`, `proposals`, `summary`. 409 stale when built from older inputs")
+def r_autonomy_nightly(api, who, m, qs, body, h):
+    return autonomy_call(api.autonomy.apply_nightly, who, m[0], body)
+
+
+@route("PUT", r"/autonomy/([^/]+)/note", ("admin",), "The human rewrites the note (`lines`, `version`; 409 stale_note on an older version)")
+def r_autonomy_note(api, who, m, qs, body, h):
+    return autonomy_call(api.autonomy.put_note, who, m[0], body)
+
+
+@route("GET", r"/autonomy/([^/]+)/rules", AUTONOMY_READERS, "Layered rules: core and tag sets (`all=1` adds retired). Bot: bound projects only")
+def r_autonomy_rules(api, who, m, qs, body, h):
+    return autonomy_call(api.autonomy.list_rules, who, m[0], qs)
+
+
+@route("POST", r"/autonomy/([^/]+)/rules", ("admin",), "The human adds a rule (`scope` core or a tag, `type` rule or ban, `text`)")
+def r_autonomy_add_rule(api, who, m, qs, body, h):
+    return Reply(201, autonomy_call(api.autonomy.add_rule, who, m[0], body))
+
+
+@route("POST", r"/autonomy/([^/]+)/rules/([^/]+)", ("admin",), "The human retires or restores a rule (`state` active or retired)")
+def r_autonomy_rule_state(api, who, m, qs, body, h):
+    return autonomy_call(api.autonomy.set_rule_state, who, m[0], m[1], body)
+
+
+@route("GET", r"/autonomy/([^/]+)/goal", AUTONOMY_READERS, "The project's outcome goal. Bot: bound projects only")
+def r_autonomy_goal(api, who, m, qs, body, h):
+    return autonomy_call(api.autonomy.get_goal, who, m[0])
+
+
+@route("PUT", r"/autonomy/([^/]+)/goal", AUTONOMY_READERS, "Draft or update the goal (`statement`, `metric`, `target`, `target_date`, "
+       "`current`, `version`, `ask` files a sign-off card)")
+def r_autonomy_put_goal(api, who, m, qs, body, h):
+    return autonomy_call(api.autonomy.put_goal, who, m[0], body)
+
+
+@route("POST", r"/autonomy/([^/]+)/goal/confirm", ("admin", "chief"), "Confirm exactly one goal `version` (409 stale if it changed)")
+def r_autonomy_confirm_goal(api, who, m, qs, body, h):
+    return autonomy_call(api.autonomy.confirm_goal, who, m[0], body)
 
 
 def permission_table():
@@ -3590,7 +4249,7 @@ class Handler(BaseHTTPRequestHandler):
                 if self.api.limiter.blocked(client):
                     raise ApiError(429, "too many failed logins from this address; wait a few minutes")
                 try:
-                    who = self.api.who(self.headers.get("Authorization"))
+                    who = r["auth"](self.api, self.headers) if r["auth"] else self.api.who(self.headers.get("Authorization"))
                 except ApiError as e:
                     if e.status == 401:
                         self.api.limiter.fail(client)
@@ -3609,7 +4268,7 @@ class Handler(BaseHTTPRequestHandler):
             if len(raw) != length:
                 raise ApiError(400, "body shorter than Content-Length")
             body_read = True
-            if r["fn"] is r_put_file:
+            if r["fn"] is r_put_file or r["raw"]:
                 body = raw
             else:
                 try:
@@ -3619,6 +4278,15 @@ class Handler(BaseHTTPRequestHandler):
                 if not isinstance(body, dict):
                     raise ApiError(400, "body must be a JSON object")
             self.headers.peer = self.client_address[0]
+            if who and who["role"] == "agent":
+                # The token was checked before the body was read. Check it again and freeze the identities it acts as
+                # (name, aliases, bot id; the MCP caller's bot and role) in one write-locked snapshot, so a promotion or alias
+                # change that revoked the token in between can never lend it the new identity.
+                with self.api.s.tx():
+                    who = r["auth"](self.api, self.headers) if r["auth"] else self.api.who(self.headers.get("Authorization"))
+                    if who["role"] != "agent":
+                        raise ApiError(403, "this token cannot do that")
+                    self.api.agent_snapshot(who, mcp=r["fn"] is r_mcp)
             res = r["fn"](self.api, who, match.groups(), qs, body, self.headers)
             if isinstance(res, Reply):
                 return self._send(res.status, res.data)

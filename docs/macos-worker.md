@@ -4,9 +4,10 @@ A spare Mac, or a Mac at home that stays on, can be a worker. It is simpler to s
 one user (you), Homebrew, and launchd (the Mac's service manager). No `sudo`, no SSH setup, no firewall
 steps.
 
-**It is less isolated than the Ubuntu worker, on purpose. Read this before you choose it.**
+**The default setup is less isolated than the Ubuntu worker.** Use [a separate task account](#isolate-task-jobs)
+if the worker holds a GitHub login or worker token that tasks must not be able to read.
 
-| | Ubuntu worker | Mac worker |
+| | Ubuntu worker | Default Mac worker |
 | --- | --- | --- |
 | Users | `agent` runs jobs, `swarm-runner` holds the GitHub login and worker token, `swarm` runs the backend | **One user, you.** Jobs run as you |
 | What a job can read | Only the `agent` user's files | **Everything you can**: your files, your GitHub login, your model logins, your keychain |
@@ -16,9 +17,8 @@ steps.
 
 So use a Mac that does nothing else: a spare Mac mini, an old laptop with its own user account, a home
 machine you do not keep private files on. Do not use your everyday laptop. The kit's promise that "a job
-never holds the long-lived worker token or the GitHub login" does **not** hold here; the trust model in
-[secrets.md](secrets.md) applies only to the Ubuntu path. For code that matters, or for anything touching
-other people's data, use Ubuntu.
+never holds the long-lived worker token or the GitHub login" does **not** hold in single-user mode.
+For the fully provisioned and hardened setup, use Ubuntu.
 
 ## Before you start
 
@@ -70,6 +70,80 @@ gh auth login && gh auth setup-git
 For Claude you can also run `claude setup-token` and put the token in `~/.config/agent-swarm/agent.env` as
 `CLAUDE_CODE_OAUTH_TOKEN=...` (one `KEY=VALUE` per line, mode 600). `--bare` mode ignores it.
 
+## Isolate task jobs
+
+This opt-in setup keeps the LaunchAgent and publishing credentials in the publisher's account and runs queued
+jobs in a different, standard macOS account and security session. It requires a local admin to provision it. It does not isolate
+orchestrators, tasks from each other, or add resource caps. Do not run untrusted orchestrators as the publisher.
+
+1. On an existing worker, drain it, wait for jobs to finish (including jobs that need their existing workspace
+   to resume), and stop the worker and cleanup LaunchAgents. Reboot before restarting them to clear old jobs
+   that might still run as the publisher. Rotate any publisher credentials previously exposed to tasks. Start
+   the separate account with empty work and backup directories; do not copy old checkouts or caches into them.
+2. In System Settings → Users & Groups, create a **Standard** account called `swarmtask`. Do not grant it sudo
+   rights or access to the publisher's files, keychain, or Homebrew installation files beyond read/execute.
+   Give the publisher a private home (`chmod 700 "$HOME"` as that account; remove any ACL granting task access).
+   Keep all publisher credentials and runner state there, or protect external locations separately.
+3. An admin creates the layout below from the same trusted kit checkout as the publisher's install. Replace
+   `PUBLISHER_SHORT_NAME` with the LaunchAgent owner's account name. Use a new directory directly under
+   `/Users/Shared`, not a task-writable existing directory or symlink. The two accounts share a dedicated group
+   only for the handoff; macOS inherits the containing directory's group without a setgid bit.
+
+   ```bash
+   publisher=PUBLISHER_SHORT_NAME
+   task=swarmtask
+   shared=swarmhandoff
+   root=/Users/Shared/agent-swarm-tasks
+   sudo dseditgroup -o create "$shared"
+   sudo dseditgroup -o edit -a "$publisher" -t user "$shared"
+   sudo dseditgroup -o edit -a "$task" -t user "$shared"
+   sudo mkdir -m 755 "$root"
+   sudo install -d -o root -g wheel -m 755 "$root/libexec" "$root/handoff"
+   sudo install -d -o "$task" -g "$shared" -m 700 "$root/work" "$root/backups"
+   sudo install -d -o "$publisher" -g "$shared" -m 750 "$root/handoff/inbox"
+   sudo install -d -o "$task" -g "$shared" -m 750 "$root/handoff/outbox"
+   sudo install -o root -g wheel -m 755 server/agent-exec server/run-agent server/swarm_cleanup.py "$root/libexec/"
+   ```
+
+4. With `sudo visudo -f /etc/sudoers.d/agent-swarm-mac`, add the one rule below. Replace `TASK_NUMERIC_UID`
+   with the output of `id -u swarmtask`. Confirm the directory is included by `/etc/sudoers` and
+   `sudo visudo -c` passes. Keep sudo's environment reset enabled; do not preserve publisher credentials in
+   the sudo environment. Neither the task user nor its group should be able to modify the helpers, their
+   parent directories, or any executable the publisher uses. Keep the entire command prefix in the rule;
+   do not grant general access to `launchctl` or root. `launchctl asuser` switches the security session,
+   and the inner `sudo` switches the UID.
+
+   ```sudoers
+   PUBLISHER_SHORT_NAME ALL=(root) NOPASSWD: NOSETENV: /bin/launchctl asuser TASK_NUMERIC_UID /usr/bin/sudo -n -u swarmtask -- /Users/Shared/agent-swarm-tasks/libexec/agent-exec --work /Users/Shared/agent-swarm-tasks/work --handoff /Users/Shared/agent-swarm-tasks/handoff *
+   ```
+
+5. In the publisher account, create `~/.config/agent-swarm/task-isolation.env` with mode `600`:
+
+   ```bash
+   SWARM_AGENT_USER=swarmtask
+   SWARM_MAC_TASK_ROOT=/Users/Shared/agent-swarm-tasks
+   ```
+
+   Sign in to `gh` only as the publisher. Install and sign in to the model CLIs as `swarmtask`, or put
+   task-safe model configuration in `$root/libexec/agent.env` (admin-owned, group `swarmhandoff`, mode `640`).
+   The publisher's `agent.env` and runtime secret cache are not shared with `swarmtask`. If tasks need their own
+   runtime secrets, provision them separately in that account. Never copy publisher credentials there.
+
+6. Log out and back in (or reboot) to pick up group changes. Keep the task user signed in with Fast User
+   Switching so its launchd user domain is available, then switch back to the publisher. Start the worker and
+   cleanup agents with the current kit, then undrain. If startup fails the isolation check, inspect the LaunchAgent
+   log and check the task user's login, permissions and sudo rule; it will not fall back while the isolation file
+   exists. While running, the worker repeats the UID and session check before every claim; if the task user signs
+   out, the worker logs it, reports itself draining and takes no new tasks until the check passes again. The
+   file-permission probes run only at startup, so restart the worker after changing permissions. Verify
+   with a script job that `id -un` reports `swarmtask`, that it cannot traverse the publisher's home
+   or read its token, and that the job's report is collected. Check a draft publish against a disposable repo if
+   this Mac publishes.
+
+On upgrade, drain and stop the worker and cleanup agents, refresh the three admin-installed helpers from the
+same release, and run the normal installer as the publisher. Keep `task-isolation.env`; removing it restores
+single-user mode on restart. Update the shared helpers before restarting the agents.
+
 ## Secrets
 
 The installer makes this Mac its own age key (`~/.config/swarm-secrets/age.key`, private, mode 600) and prints
@@ -89,10 +163,11 @@ cache fresh, and `with-secrets` works the same as on Linux.
 
 ## Tested, and not
 
-Tested here, on Linux: the setup script with stand-ins for `launchctl` and Homebrew (files, modes, settings, upgrade, uninstall, and the
+Automated tests cover the setup script with stand-ins for `launchctl` and Homebrew (files, modes, settings, upgrade, uninstall, and the
 second-worker rules); the plist files parse with a standard plist reader; the launchd wrapper loads settings, orders the secrets sync before
 the runner, and stops if the sync fails; the `vm_stat` parser, the Mac PATH and the `gtimeout` fallback; and a real single-user run, started through
-the same wrapper launchd uses: backend, runner, and one script task from queued to done.
+the same wrapper launchd uses: backend, runner, and one script task from queued to done. The isolation tests cover
+the launch arguments and startup refusal when the account or probe fails. They do not provision a real second account.
 
 **Not tested on a real Mac:** `launchctl bootstrap` itself, the plists loading under launchd, Homebrew installs, the Claude and Codex installers on macOS,
 `vm_stat` output on a real machine (the parser was written against the documented format), the login-session behaviour, and Apple silicon

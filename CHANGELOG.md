@@ -4,6 +4,279 @@ All notable changes to this kit. Versions follow semantic versioning (MAJOR.MINO
 MAJOR breaks something you set up, MINOR adds something, PATCH fixes something.
 See docs/updating-the-kit.md for how to update.
 
+## Unreleased
+
+- Upgrade the backend first (schema version 11). Moving a legacy protected agent off worker delivery now quarantines
+  its old queue copies while preserving the original bus messages. Worker heartbeats withhold and reject receipts for
+  protected copies. Upgraded supervisors can still confirm a copy handed out on an ordinary route for 90 seconds after
+  a route change, with proof of that handoff and an eligible current recipient. The backend waits before rebuilding
+  such a copy. Old supervisors and lost or expired receipts still permit redelivery.
+- Retired agents no longer block legacy orchestrator messages. The backend mirrors those messages only to an eligible
+  tmux agent and returns a conflict if the worker cannot deliver the message safely. The tmux repair sweep skips retired
+  and protected recipients before applying its batch limit and counts only copies it actually inserts.
+- Retiring a bus agent (`DELETE /bus/agents/NAME`) is a route change too: in one transaction it quarantines the
+  agent's pending worker queue copies and, for a legacy manager-level agent, the unlinked rows it was holding back, so
+  they never reach the worker once the agent is gone. The original bus messages stay queued in its inbox. The reply
+  counts them (`quarantined`), and the orchestrator's events record the count.
+- Before accepting worker heartbeats, the upgraded backend quarantines pending unlinked messages left behind by
+  identifiable retired manager-level tmux agents. This one-time repair includes messages from the retirement second
+  (the old timestamps cannot distinguish order within that second) and leaves later messages alone. For a retired
+  route no longer identifiable as protected, admins can run `swarmctl orchestrator quarantine NAME --before UNIX_SECONDS`
+  before resuming worker delivery. The command preserves undelivered, unlinked messages strictly older than the cutoff.
+- Quarantined messages are recoverable: `swarmctl orchestrator quarantined NAME` (admin, `GET
+  /orchestrators/NAME/quarantined`) shows them, including unlinked legacy rows that exist nowhere else, and
+  `swarmctl orchestrator discard NAME ID` drops one after reading. `swarmctl orchestrator status` shows the count.
+  Deleting or re-creating an orchestrator keeps its quarantined rows.
+- Manager-level is now sticky for worker delivery (`agents.protected_at`, set at startup for existing agents and whenever
+  an agent becomes manager-level). A demoted Chief's agents, or an agent whose human kind or Chief alias is removed, stay
+  off `wake tmux` and keep refusing the worker token fetch, because that token reads the whole inbox history and the
+  repair sweep would rebuild copies of mail sent while it was protected. A Chief demotion quarantines what a legacy tmux
+  route held back. Changing such an agent in place on `wake tmux` is refused (409). To give an orchestrator worker
+  delivery again, register a new agent name. This also applies to former alert agents, including agents protected
+  solely by `SWARM_BUS_ALERT_AGENT`, after it points elsewhere.
+  The mark covers agents that are manager-level when the upgraded backend first starts, and every change after that.
+  An agent demoted on an older version is not marked: rotate its token and move it to a new name if it ever was a Chief.
+- Deleting or re-creating an orchestrator first quarantines the unlinked rows a protected tmux agent is holding back,
+  instead of deleting them.
+- A legacy `POST /orchestrators/NAME/messages` whose bus mirror fails halfway now rolls the mirror back, so the repair
+  sweep can no longer queue a second copy of the same text. The repair sweep also skips agents whose orchestrator was
+  deleted, before its batch limit, instead of re-creating copies no worker will ever fetch.
+
+### Diagram accuracy fixes (PR 64 review follow-ups)
+
+- **Review loop**: the picture, both alt texts and the README no longer say a decision always arrives at once over the
+  bus and resumes the task. A webhook bot is woken at once, a poll-only bot reads it at its next check-in, and any bot can
+  read its answered list; deciding a card does not restart a task by itself, the bot answers the waiting task. The
+  "Where decisions land" pictures had the same claim and are corrected too.
+- **Trust levels**: spending, public sends and direction "move **up** only when you set them" (a reject or undo can still
+  lower a level you raised), in the picture, its alt texts and the README.
+- **Guardrails**: the picture no longer says one switch stops everything. The kill switch pauses new claims and refuses
+  pushes and `outbound check` (even under the cap); running tasks keep working, and a call that skips the check is not
+  stopped by it. README and alt texts say the same.
+- `tests/test_diagram_claims.py` checks the diagram source, alt texts and README for these claims.
+
+## 0.9.0 (2026-12-03)
+
+Everything below shipped together. Upgrade the backend first (schema version 9), then re-run worker setup.
+
+### agent-control 2026-12-03 port (worker card, siblings, needs, wakes, MCP, guardrails, earned autonomy)
+
+Port of the generic engine work merged on agent-control `main` between 08e3d0e and b9aeae1 (2026-12-03), where the kit has
+a surface. New database tables and columns are added in place (schema version 9). **Upgrade the backend before the
+workers**, then re-run worker setup to install the new in-task helpers (`task-siblings`, `outbound`).
+
+- **Worker card and project overlays** (agent-control `server/worker-card.md`): the inline worker rules are now a standing,
+  versioned card (`server/worker-card.md`, "Worker card v2": how to work, when to stop and ask, hard rules, other tasks,
+  the REPORT/AGENT_STATUS contract), rendered by `render_rules` in the worker. A project can add rules in
+  `server/projects/<name>.md`, chosen by the task's project, then its repo name; `server/projects/example.md` shows the
+  shape with fictional rules. A missing card fails the prompt build; the worker log names the card and overlay of each run.
+  `SWARM_WORKER_CARD` and `SWARM_PROJECT_OVERLAYS` point elsewhere. See docs/worker-card.md.
+- **The worker writes its own artifact** (owner rule, 2026-12-03; card v2): the worker that finishes a task leaves one
+  simple, human-digestible result in `artifacts/` (a short page with visuals where they help, or a clickable,
+  self-contained `artifacts/index.html` for a big deliverable) and links it from its Summary. Multi-task rollups get one
+  more task, a report-writer worker. Coordinators and review cards link artifacts and never relay raw reports. Only the
+  card asks for it today; serving the HTML, the report-writer template and automatic card links come with a later engine
+  port. See docs/worker-card.md and docs/review-queue.md.
+- **Task dependencies and check-backs** (agent-control 0073): `swarmctl enqueue --needs ID[,ID]` (up to 10 tasks in the
+  same project) keeps a task queued until they are all done; a needed task that fails fails the waiter, one that is
+  cancelled cancels it quietly. `check-back: 15m <what>` on a `next` status re-queues the same task after the delay (1
+  minute to 24 hours, up to 12 claims) without holding a worker; `--after-minutes N` starts a task later. Task reads show
+  `blocked_on` and `check_back_at`; `swarmctl list` shows "waiting on" and "checks back at". Not ported: following a
+  failed prerequisite to its replacement (the kit has no replacement link). See docs/task-dependencies.md.
+- **Event-driven wakes** (agent-control 0074): `GET /worker/wake` long-polls until work may be claimable (a task queued,
+  answered, re-queued or finished, or a check-back due); the worker claims at once instead of on its next poll. Polls stay
+  as the fallback (older backend, any error, or `SWARM_WAKE=0`). `/health` lists `features`. Not ported: GitHub webhooks
+  as a wake source and a wake for messages to a running task. See docs/event-wakes.md.
+- **Sibling coordination** (agent-control 0075): a claimed task gets up to 6 other tasks on the same project and owner
+  (title, short plan, what they touch, promises) and a short "Others working on this project" section. Inside a task,
+  `task-siblings` lists them, `promise "..."` posts what others may rely on, `message ID "..."` sends a peer note. Notes
+  are filed in `.task-context/sibling-notes.md` as information, never as owner instructions, and never hold a finish.
+  Untrusted, review and script tasks take no part; only display-written titles are shared. New routes under
+  `/tasks/ID/siblings|promises|sibling-message|peer-notes`. See docs/siblings.md.
+- **MCP front door** (agent-control PR 408): `POST /mcp`, stateless Streamable HTTP JSON-RPC with the same eight tools
+  as agent-control (`file_task`, `get_task_status`, `list_tasks`, `wait_for_task`, `answer_task`, `list_review_cards`,
+  `open_review_card`, `reply_review_card`). Agent Bus tokens only; admin, worker, bot and task tokens get 403, and
+  cross-site `Origin` headers are refused. `file_task` is report-only unless asked for a PR and never merges, deploys,
+  pushes to main or pins a worker, and never continues or answers a script task. `reply_review_card` withdraws only the
+  caller's own card, with a reason (the kit's queue has no comments).
+  See docs/mcp.md.
+- **Safety limits and kill switch** (agent-control 0079, docs/safety.md): each project has a tier, `client` (strict, the
+  default for unknown projects) or `own`, with per-task caps on people reached, live publishes and production records.
+  In-task `outbound check --kind send|publish|data --count N --what "..."` asks before acting (allowed, held, denied or
+  stopped; a resumed task reuses its earlier answer). Over the cap, one review card asks you; only your approve on that
+  card, exactly as filed and without edited text, releases it. `swarmctl safety stop|resume [--project P]` refuses every check, holds pushes (the task waits) and
+  pauses claims in scope. Append-only ledger and `swarmctl safety selftest`. Not ported: the other-family judge task
+  (the kit has no review chain), the `destroy` kind, and canary/rollback (the kit does not deploy).
+- **Earned autonomy, nightly learning and layered rules** (agent-control 0076-0081): per project and decision kind, Ask,
+  Tell or Silent (no row means Ask; spend, public sends and direction move only when you set them). Every human review
+  decision writes a ledger row (kind, outcome, card id, never the human's words) in the same transaction; a reject or an
+  undo drops a level. The server decides which kinds are eligible; level-up cards use a reserved `autonomy:` key and apply
+  only the exact step they name. A nightly Chief of Staff routine (routine 11) reads `/autonomy/P/nightly-input` and posts
+  a 15-line note, rules and proposals; it is refused when built from older inputs or when it copies the human's review
+  text. Rules have a `core` set and tag sets; the human's retire or restore wins. Workers get levels and matching rules at
+  claim time (`.task-context/rules.md`). Outcome goal per project, confirmed only by the human. New `swarmctl autonomy`,
+  `rules`, `goal`, and `rq file --kind --tell --undo` for Tell (FYI) cards. Not ported: dashboard, shared word list,
+  cross-project lessons, undo-rate gate, triage sort, IMPOSSIBLE log, weekly plan card. See docs/earned-autonomy.md.
+- **No morning call or morning meeting.** The voice "morning review call" and the morning meeting are removed from the
+  docs, templates and diagrams. The Chief of Staff's morning batch is gone; the review queue is where you decide. What
+  remains is a review queue nudge: at most one short pointer a day (counts and one link), only when something new
+  waits on you. It never restates the items and is not a meeting.
+- **Neutral names.** Examples, tests and one default no longer use private project or person names:
+  `SWARM_TASK_BASE_ENV` now defaults to `shopbot=SHOPBOT_TEST_BASE` (set your own), and a long bus outage escalates to
+  your registered agent of kind `human` (not one with a fixed name).
+- **README and diagrams.** The README now tells the whole story end to end: why the coordinator stays cheap, a task's
+  life, the review loop, how work ships (draft PR, you merge), trust levels, the learning loop, guardrails and MCP. The
+  "Where decisions land" and "Who does what" figures are rebuilt around the review queue. Prompts and layouts for seven
+  new codex-image figures (one per README section, plus a before/after of the coordinator) are in docs/images/src; their
+  images are not generated yet because codex-image could not make images on the build worker. No Mermaid was added.
+- **Review fixes.** Outbound verdicts match the declaration's case, including when reading older verdicts. A freedom card
+  changes levels only when approved as filed, and a request for changes no longer blocks a fresh proposal. Resumed tasks
+  restore sibling notes from the backend, even when a previous claim acknowledged them.
+
+Skipped, and why:
+
+- **Review-then-ship chain, auto-merge and auto-deploy** (agent-control `src/chain.js`): not ported. It needs a CI poller,
+  merge rights and deploy credentials that the kit keeps off workers, and half-enabled auto-merge would be worse than
+  none. Kit tasks with `--pr` still open a draft PR that you merge. Impact-based review policy (stale kit draft PR 31) is
+  part of that chain and is not revived.
+- **Quality / design review gate**: depends on the ship chain; deferred with it.
+- **Canceled tasks filing Review cards; keyed answers** (agent-control PRs 439, 444): the kit files no report cards for
+  tasks and has no keyed answers, so there is nothing to fix. A cancel already closes the task's Waiting on you items.
+- **Work-log duplicate-request and recipient-label fixes** (agent-control PRs 421, 424): the kit's work log already
+  dedupes by note id and has no recipient label.
+- **Dashboard, review app (PWA), push notifications, audits library, Now page**: the kit has no dashboard.
+
+### agent-control 2026-12-02 port (health guard, problem reasons, work log, review search, /huh)
+
+Port of the agent-control changes merged on 2026-12-02 (main at 08e3d0e), where the kit has a matching surface.
+
+- **Worker health guard** (agent-control `worker_health.py`): after a task fails on a full disk (ENOSPC) or an AI CLI that
+  will not start (the failure text must be confirmed by a health check run right then, unlike agent-control, because part
+  of that text comes from the task folder), or when the work disk drops below `SWARM_MIN_FREE_DISK_MB` (1024) or `SWARM_MIN_FREE_INODES` (2000), the
+  worker stops claiming and checks in as draining. Every `SWARM_HEALTH_RECHECK_SECONDS` (60) it re-checks free disk and runs
+  `claude --help`/`codex --help` as the agent user; the first pass lets it claim again. New `server/swarm_health.py`;
+  `agent-exec collect` now returns the end of the CLI's stderr (used only for this check, never uploaded). See
+  docs/troubleshooting.md. agent-control's admin-lane exception and `/worker-health` route are not ported: the kit has no
+  admin lane, so a tripped worker simply drains, and its state file shows `health`.
+- **Specific problem reasons** (agent-control failure routing): a failed task's notice now carries `failure_reason` and a
+  plain `failure_line` ("the worker ran out of disk space", "the AI tool failed to start", "it ran out of time"). Not ported:
+  Web Push copy, push burst control, the infrastructure-incident table and the automatic retry on another worker (the kit
+  has no push layer, and its finish rules already retry a lost worker).
+- **Live work log** (agent-control `task-update progress` and the work log): agents run `task-update progress [--percent N]
+  "plain line"`; notes go to a spool named by task id, each with a note id. The worker reads new notes through the new
+  `agent-exec progress --after-id` and sends them with its heartbeat (new `notes` field, at most 10 per heartbeat and 500
+  per task, one line of 280 characters, secrets replaced), flushes every waiting note when the run ends, and resumes after
+  `progress_last_id` (new claim field) on a later claim; the backend drops note ids it already has, stored as `progress` events from `agent`.
+  `swarmctl worklog TASK_ID` prints the plain story. The worker prompt mentions the helper. Not ported: the dashboard panel
+  and its polling. **Upgrade the backend before rolling out workers** (see docs/updating-the-kit.md). Re-run worker setup to
+  install `task-update` (`/usr/local/bin`, or `~/.local/bin` on a Mac). Workers require an explicit batch acknowledgment;
+  spool truncation is reported, and work-log terminal output escapes controls even in old notes.
+- **Verdict recovery after an unclean exit** (agent-control `review_finished_done`): a review task that wrote `done` and a
+  fresh REPORT.md is read as finished, with a warning, when the CLI then exits non-zero (a Codex stream without
+  `turn.completed`); its path:line format check still runs. Code tasks still fail (`agent_error`). Not ported: verdict
+  inference (FIX/BLOCKS, listed blockers) and the fix-round chain; the kit's reviews end in a report, not a gate.
+- **Case-insensitive repo names** (agent-control `sameGithubRepo`): enqueue, push-main checks, publish checks and
+  orchestrator repos compare owner/repo without case, and a task stores the project's spelling. `acme/app` no longer gets a
+  false "not one of the project's repos" against `Acme/App`.
+- **Review quick search** (agent-control Cmd-K search, server half): `GET /review/items?q=WORDS` and `swarmctl rq search`.
+  Every word must match the id, title, ask, body, project, bot or key; all states unless `status` is given; best first.
+- **/huh summaries** (agent-control `skills/huh`): vendored as `skills/huh/SKILL.md`; docs/review-queue.md asks filers to
+  write items in its four parts. Changed from agent-control's copy: its examples came from a private project and are
+  replaced with neutral ones (billing, report downloads, imports); the rules are unchanged.
+
+Skipped (no kit surface; the kit has `swarmctl`, the review queue and the backend, and no dashboard or PR poller):
+
+- Review detail redesign, reply files, card summaries written by a model (`review-story.js`), deep-link routing and the
+  Cmd-K palette UI, the shared Review header/ID/copy-link UX, and jump to the next card with its answer outbox: dashboard only.
+- Workers self-healing the ship step (catch-up merges of main, CI waits, red-CI fix rounds, known-flaky list, the CI gate
+  reopen): the kit has no review-then-ship chain or CI poller; a task with `--pr` only pushes and opens a draft PR.
+- Dashboard cleanup and instant wakes: not merged in agent-control at port time (branches still open on 2026-12-02); port
+  them in a later pass once they land.
+
+### Say who can use a with-secrets key
+
+- The setup guide, which-tool-when and the Chief of Staff template now say, where they recommend `with-secrets`, that
+  every task on a worker can use every key that worker can decrypt, and recommend only keys safe to share with every
+  task there (read-only or spending-capped). Docs only; no access changes (docs/secrets.md already had the limit).
+
+### agent-control Review push naming reviewed, nothing to port
+
+No code changes. agent-control's push naming change (`src/push.js` `pushNames`/`knownProjectName`, `src/push-copy.js`
+"<Project> · <Tag>" titles, batch and digest naming, `display_title_auto` 0/2) changes Web Push lock-screen copy. The kit
+has no Web Push: no subscriptions, VAPID keys, push sweep, batches, digests or lock-screen copy layer, and no task
+`display_title_auto` column. It tells bots about work through webhooks and the Agent Bus only, never a person's device.
+Building a push layer would be a new product, so this port is skipped.
+
+### Drop Executor from the setup guides
+
+- Executor is no longer suggested anywhere in the kit (README, setup guide, which-tool-when, optional services, the
+  Chief of Staff template and the which-tool-when diagram). A worker task that needs one of your tools gets an API key
+  through an encrypted bundle and `with-secrets` (docs/secrets.md).
+
+### Keep publisher credentials out of the task environment
+
+- The kit's equivalent of `run-task` is `agent-exec run`. It now gives each launch a fresh, private `GH_CONFIG_DIR` outside
+  the checkout, drops GitHub token variables (including from `agent.env`), and clears the github.com credential helper.
+- Not ported: agent-control's per-owner token exception. Tasks share the runtime bundle cache, so the cache cannot enforce
+  owner eligibility.
+- Preserve existing indexed environment Git settings when appending the GitHub credential-helper reset.
+- macOS workers can opt into a separate task account and security session; operators must provision the accounts and handoff
+  before switching. Single-user workers still cannot isolate the publisher's saved login; see `docs/macos-worker.md`.
+- With a macOS task account, the worker now re-checks before every claim that a job would run as the task UID in a security
+  session other than the publisher's (startup alone checked it before). If the task account has signed out or the check
+  fails, the worker reports itself draining and takes no new tasks until the check passes again; running tasks are left alone.
+- Draining check-ins (drain file, failed health check, failed macOS session check) now send the worker's
+  `SWARM_WORKER_PROJECTS` allowlist. The backend stores the list each claim request sends, so a drained worker used to
+  clear it, which let an admin pin an orchestrator for a project outside the allowlist.
+- An undecodable or oversized macOS session probe now counts as a failed check, so the worker reports draining instead
+  of skipping the check-in.
+- **Before upgrading:** check every `agent.env`, and `SWARM_TASK_BASE_ENV` (which feeds `agent-exec --task-env`), for
+  `GIT_CONFIG_COUNT`, `GIT_CONFIG_KEY_*` and `GIT_CONFIG_VALUE_*`, for example `grep -n GIT_CONFIG_ /etc/agent-swarm/agent.env`
+  (macOS: `~/.config/agent-swarm/agent.env` and `$SWARM_MAC_TASK_ROOT/libexec/agent.env`). `agent-exec` now keeps those
+  settings, so a count that does not match the numbered keys and values stops every task with exit 2. Earlier versions
+  silently replaced the count with 1, so a leftover file used to keep working. Fix the count or remove the lines before
+  restarting the worker.
+
+### Reviewer treats the author's summary as a claim; path-based high-risk floor not ported
+
+Port of the agent-control change (path-based `pr_high_risk` plus claim-not-evidence reviewer wording).
+
+- `templates/review-prompt.md` (used by `swarmctl review`): the PR description and any REPORT.md are claims to check, not evidence;
+  a check the reviewer could not run is reported under "Risks checked" and never inferred as passed.
+- Not ported: the high-risk path globs (`migrations/**`, `**/auth*`, `**/billing*`, `**/payments*`, `.github/workflows/**`) and the
+  dependency-only / very-small-change review rules. The kit has no poller, no `pr_high_risk` flag, no project-policy table and no
+  review tiering, so there is nothing to attach them to. Building one would add a second control plane.
+- Written against the brief, not the agent-control PR; compare names once that PR is open. Test: `tests/test_review_prompt.py`.
+
+### Cards say who asked, why, and what they serve
+
+Port of the agent-control change (contract: `requester`, `original_ask`, `serves`). The kit has no Review dashboard, `gil-item`,
+`run-task` or `report_util.py`; its card-filing paths are `swarmctl waiting add` (`POST /waiting`) and the review queue
+(`PUT /review/items`), and both are ported.
+
+- A new Waiting on you item or review-queue item must carry `requester`, `original_ask` and `serves`. A missing one is a 400 that
+  lists every gap in plain words; nothing is stored. The backend logs those rejections without logging request contents.
+  Updates keep stored provenance when a field is omitted, null or blank. Existing items do not need a backfill.
+- `swarmctl enqueue --requester WHO --ask TEXT --serves WHAT` (`--ask` is separate from `--ask-human`) stores them on the task;
+  follow-ups inherit them, and the task's Waiting cards carry them.
+- `swarmctl waiting add` and `swarmctl rq file` take `--requester`, `--original-ask`, `--serves`. Docs, templates and examples updated.
+- A task's Waiting card with no provenance falls back to the task owner, brief title or prompt excerpt, and task project.
+  For projectless tasks, `serves` uses the card project if available or says `not recorded`.
+- Enqueue deduplication includes non-empty provenance; requests without provenance keep their existing hashes.
+- **Before upgrading:** update saved nightly memory cleanup routines and card-filing scripts to supply `requester`, `original_ask`
+  and `serves` on new standalone cards. Setup does not update saved routines. See [Pulling an update](docs/updating-the-kit.md#pulling-an-update).
+- Existing databases gain the columns in place. Tests: `tests/test_card_fields.py`.
+
+### agent-control PRs 248, 259 and 274 reviewed, nothing to port
+
+No code changes. The kit has no equivalent surface for any of the three:
+
+- PR 248 / 274 (image dedupe by content key, `source_url` fallback, recheck of duplicate identity after a failed write restores a link): the kit has no
+  image or link-restoring card path. Its only dedupe is the explicit `dedupe_key` on review-queue items, and the live-row lookup
+  and the insert-only checks already run in one transaction (`file_item`).
+- PR 259 (paging past lookalike re-scope tasks, wrapping terminal reasons on phones): the kit has no re-scope tasks, no Review
+  dashboard and no phone UI for terminal reasons.
+
 ## 0.8.2
 
 Fix: the health check failed on a healthy 0.8.1 install.
@@ -17,6 +290,30 @@ Fix: the health check failed on a healthy 0.8.1 install.
 - Test: `test_healthcheck_owner_task_runs_and_sends_no_notice` in tests/test_backend.py.
 
 ## Unreleased
+
+- Docs: the seven pictures that were waiting for strips are drawn (why it stays cheap, a task's life, the review loop, how work ships, trust levels, how the swarm learns, guardrails) and linked from the README and docs/how-it-works.md. `build.py` builds all fifteen by default; strips made with codex-image.
+- MCP follow-ups keep the parent's owner, and worker credentials cannot retrieve Chief agents' bus tokens.
+- Restricted tasks no longer receive private autonomy guidance. Edited goal approvals do not confirm a goal, and Tell acknowledgments do not count as clean approval evidence.
+- Outbound checks honor registered project tiers and caps when only the project's spelling case differs.
+- **Worker and manager credentials stay apart.** The shared worker token also cannot fetch the bus token of the alert agent
+  (`SWARM_BUS_ALERT_AGENT`, default `chief`) or of a human's agent, and the Chief check covers every identity of the agent
+  (name and each alias, not only the first bot found, so it refuses more agents than MCP treats as managers). A token a worker already holds stops working when its agent
+  becomes manager-level: the backend bumps `token_gen` when a bot is made `chief` (for every agent tied to that id by
+  `bot_id`, name or alias) and when an agent's kind or aliases make it a manager. The admin fetches fresh tokens with
+  `swarmctl bus token NAME`; the `PUT` reply lists them under `tokens_revoked`. Changing `SWARM_BUS_ALERT_AGENT` revokes
+  nothing: rotate the new alert agent's token (`swarmctl bus token NAME --rotate`). New tests in tests/test_authz.py: the worker token's routes are a fixed list, the permission
+  matrix now includes a worker-fetched agent token, and neither that token nor the worker token reaches any manager route
+  or reads Chief-owned tasks over MCP. agent-control has per-worker tokens and a name-based manager list; the kit keeps
+  its shared token, so it refuses more agents at retrieval and revokes on promotion instead.
+- **Manager-level agents never use worker delivery.** A Chief (by name, alias or `bot_id`), alert or human agent cannot be
+  registered with `wake tmux` (409, the whole change rolls back), and making a bot `chief` while one of its agents is on tmux
+  is refused. Older rows of that kind get no tmux copy of new messages and the worker heartbeat withholds their
+  orchestrator's queue. Agent registration now reads the existing row, upserts and decides revocation in one transaction.
+  Every agent-token request re-checks the token after reading the body and freezes its identities (name, aliases, bot id,
+  the MCP caller's bot and role) in one locked snapshot, so a token revoked mid-request never gains the new identity.
+  Upgrade: move Chief, alert and human agents off tmux and rotate their tokens (docs/mcp.md).
+- Public text: the per-project test-base note (0.8.x) no longer names a private project; history notes in tests name no
+  reviewer or task ids.
 
 Code review policy (owner approved 2026-11-25; mirrors agent-control). See docs/code-review.md.
 
@@ -109,10 +406,11 @@ Docs note on Sandbox snapshot metadata and `ENGINE_REVISION`, ported from agent-
 
 Per-project test-base env var, ported from agent-control PR 69. See [docs/git-policy.md](docs/git-policy.md).
 
-- **`CLOZY_TEST_BASE=origin/<PR base>`** is exported for the whole task of a `clozy` task (so `test:changed` can narrow); the
-  branch is the task's `--base`, else its parent's, else `origin/main`. Unsafe names fall back to `origin/main`; a variable
-  already set (for example in `agent.env`) is left alone. Map is `SWARM_TASK_BASE_ENV` (`project=NAME,...`; default
-  `clozy=CLOZY_TEST_BASE`, empty turns it off). Update `swarm_worker.py` and `agent-exec` together.
+- **`<NAME>=origin/<PR base>`** (for example `SHOPBOT_TEST_BASE`) is exported for the whole task of a mapped project (so
+  `test:changed` can narrow); the branch is the task's `--base`, else its parent's, else `origin/main`. Unsafe names fall back
+  to `origin/main`; a variable already set (for example in `agent.env`) is left alone. Map is `SWARM_TASK_BASE_ENV`
+  (`project=NAME,...`; empty turns it off). This release shipped a one-project default map; 0.9.0 replaced it with the
+  neutral example `shopbot=SHOPBOT_TEST_BASE`. Update `swarm_worker.py` and `agent-exec` together.
 
 Primary/fallback worker routing, ported from agent-control PR 68. See [docs/multi-worker.md](docs/multi-worker.md).
 

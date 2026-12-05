@@ -8,7 +8,7 @@ from unittest.mock import patch
 from helpers import Backend
 
 FAKE_SECRET = "ghp_" + "A1b2C3d4" * 5   # matches the GitHub token pattern; not a real token
-CLOZY_HOOK = "http://127.0.0.1:9/clozy"
+SHOPBOT_HOOK = "http://127.0.0.1:9/shopbot"
 OTHER_HOOK = "http://127.0.0.1:9/other"
 CHIEF_HOOK = "http://127.0.0.1:9/chief"
 PR = "https://github.com/acme/site/pull/1"
@@ -34,9 +34,9 @@ class NoticeBase(unittest.TestCase):
         self.api = self.b.api
         self.hook = Hook()
         self.api.bus.poster = self.hook
-        self.b.bot("clozy-bot", url=CLOZY_HOOK)
+        self.b.bot("shopbot-bot", url=SHOPBOT_HOOK)
         self.b.bot("other-bot", url=OTHER_HOOK)
-        self.reg("clozy", {"kind": "bot", "wake": "webhook", "bot_id": "clozy-bot", "notices": self.notices, "aliases": ["clozy-old"]})
+        self.reg("shopbot", {"kind": "bot", "wake": "webhook", "bot_id": "shopbot-bot", "notices": self.notices, "aliases": ["shopbot-old"]})
         self.reg("other", {"kind": "bot", "wake": "webhook", "bot_id": "other-bot"})
         self.n = 0
 
@@ -85,13 +85,13 @@ class NoticeBase(unittest.TestCase):
 class BusNoticeTest(NoticeBase):
     def test_bus_agent_gets_the_finish_notice_on_the_bus_only(self):
         self.add_chief()
-        t = self.finished("clozy-bot", "tb1")
+        t = self.finished("shopbot-bot", "tb1")
         self.assertEqual(t["state"], "done")
         self.assertEqual(self.notice_rows(), [], "no bot webhook notice row, no Chief copy")
         m = self.bus_msgs()
         self.assertEqual(len(m), 1)
         m = m[0]
-        self.assertEqual((m["recipient"], m["sender"], m["thread"]), ("clozy", "agent-control", "task:tb1"))
+        self.assertEqual((m["recipient"], m["sender"], m["thread"]), ("shopbot", "agent-control", "task:tb1"))
         self.assertEqual((m["urgent"], m["reply_expected"], m["held"], m["wake"]), (1, 0, 0, "now"))
         meta = json.loads(m["meta"])
         self.assertEqual(m["client_msg_id"], meta["idempotency_key"])
@@ -106,18 +106,18 @@ class BusNoticeTest(NoticeBase):
         self.assertIn("Report: GET /tasks/tb1/report (your bus token can read it)", m["body"])
 
     def test_the_delivery_is_a_bus_message_not_a_task_notice(self):
-        self.finished("clozy-bot", "tb2")
+        self.finished("shopbot-bot", "tb2")
         self.api.bus.flush()
-        self.assertEqual([(c["url"], c["body"]["kind"]) for c in self.hook.calls], [(CLOZY_HOOK, "bus_message")])
+        self.assertEqual([(c["url"], c["body"]["kind"]) for c in self.hook.calls], [(SHOPBOT_HOOK, "bus_message")])
         p = self.hook.calls[0]["body"]
-        self.assertEqual((p["from"], p["to"], p["thread"], p["urgent"], p["reply_expected"]), ("agent-control", "clozy", "task:tb2", True, False))
+        self.assertEqual((p["from"], p["to"], p["thread"], p["urgent"], p["reply_expected"]), ("agent-control", "shopbot", "task:tb2", True, False))
         self.assertEqual(p["meta"]["notify_target"], "bus")
         self.assertEqual(self.bus_msgs()[0]["state"], "delivered")
         self.assertEqual(self.notice_rows(), [])
 
     def test_waiting_on_a_human_gets_no_chief_copy_when_the_bus_took_it(self):
         self.add_chief()
-        t = self.finished("clozy-bot", "tw1", status="waiting", question="Blue or green?", waiting_on="human")
+        t = self.finished("shopbot-bot", "tw1", status="waiting", question="Blue or green?", waiting_on="human")
         self.assertEqual((t["state"], t["waiting_on"]), ("waiting", "human"))
         self.assertEqual(self.notice_rows(), [])
         m = self.bus_msgs()
@@ -126,23 +126,23 @@ class BusNoticeTest(NoticeBase):
         self.assertEqual(json.loads(m[0]["meta"])["waiting_on"], "human")
 
     def test_owner_resolves_by_name_alias_and_bot_id(self):
-        for owner in ("clozy", "clozy-old", "clozy-bot", "CLOZY-Bot"):
+        for owner in ("shopbot", "shopbot-old", "shopbot-bot", "SHOPBOT-Bot"):
             self.finished(owner)
         m = self.bus_msgs()
-        self.assertEqual([x["recipient"] for x in m], ["clozy"] * 4)
+        self.assertEqual([x["recipient"] for x in m], ["shopbot"] * 4)
         self.assertEqual(self.notice_rows(), [])
 
     def test_healthcheck_alias_still_gets_notices_but_plain_healthcheck_is_quiet(self):
-        self.reg("clozy", {"aliases": ["clozy-old", "healthcheck"]})
+        self.reg("shopbot", {"aliases": ["shopbot-old", "healthcheck"]})
         self.finished("healthcheck", "th1")
-        self.assertEqual([m["recipient"] for m in self.bus_msgs()], ["clozy"])
-        self.reg("clozy", {"aliases": ["clozy-old"]})
+        self.assertEqual([m["recipient"] for m in self.bus_msgs()], ["shopbot"])
+        self.reg("shopbot", {"aliases": ["shopbot-old"]})
         before = len(self.bus_msgs())
         self.finished("healthcheck", "th2")
         self.assertEqual(len(self.bus_msgs()), before)
 
     def test_duplicate_notice_does_not_create_a_second_message(self):
-        t = self.finished("clozy-bot", "td1")
+        t = self.finished("shopbot-bot", "td1")
         self.api.notify_task(t)
         self.api.notify_task(self.row("td1"))
         self.assertEqual(len(self.bus_msgs()), 1)
@@ -155,7 +155,7 @@ class BusNoticeTest(NoticeBase):
 
 class InformationalNoticeTest(NoticeBase):
     def cancel(self, tid):
-        self.b.req("POST", "/tasks", {"id": tid, "prompt": "x", "owner": "clozy-bot"})
+        self.b.req("POST", "/tasks", {"id": tid, "prompt": "x", "owner": "shopbot-bot"})
         self.api.set_state(self.row(tid), "cancelled", "test")
 
     def test_cancellation_is_informational_and_never_falls_back(self):
@@ -171,7 +171,7 @@ class InformationalNoticeTest(NoticeBase):
 
     def test_cancellation_rides_the_next_done_wake_and_done_stays_deduplicated(self):
         self.cancel("tc2")
-        self.finished("clozy-bot", "td2")
+        self.finished("shopbot-bot", "td2")
         self.assertEqual([c["body"]["kind"] for c in self.hook.calls], [])
         self.api.bus.flush()
         self.assertEqual([c["body"]["kind"] for c in self.hook.calls], ["bus_message"])
@@ -187,10 +187,10 @@ class LegacyOwnerTest(NoticeBase):
     notices = "legacy"
 
     def test_legacy_agent_keeps_the_old_path(self):
-        self.finished("clozy-bot", "tl1")
+        self.finished("shopbot-bot", "tl1")
         self.assertEqual(self.bus_msgs(), [])
         rows = self.notice_rows()
-        self.assertEqual([(r["target"], r["reason"]) for r in rows], [("clozy-bot", "owner")])
+        self.assertEqual([(r["target"], r["reason"]) for r in rows], [("shopbot-bot", "owner")])
 
 
 class NoAgentOwnerTest(NoticeBase):
@@ -210,40 +210,40 @@ class NoAgentOwnerTest(NoticeBase):
                          [("chief-bot", "no_owner"), ("chief-bot", "owner_not_registered")])
 
     def test_retired_agent_no_longer_takes_notices(self):
-        self.b.req("DELETE", "/bus/agents/clozy")
-        self.finished("clozy-bot", "tr1")
+        self.b.req("DELETE", "/bus/agents/shopbot")
+        self.finished("shopbot-bot", "tr1")
         self.assertEqual(self.bus_msgs(), [])
-        self.assertEqual([r["target"] for r in self.notice_rows()], ["clozy-bot"])
+        self.assertEqual([r["target"] for r in self.notice_rows()], ["shopbot-bot"])
 
 
 class BusFailureFallbackTest(NoticeBase):
     def test_failed_bus_send_runs_the_normal_path_including_the_chief_copy(self):
         self.add_chief()
         with patch.object(self.api.bus, "send_notice", return_value=False) as sn:
-            self.finished("clozy-bot", "tf1", status="waiting", question="Which one?", waiting_on="human")
+            self.finished("shopbot-bot", "tf1", status="waiting", question="Which one?", waiting_on="human")
         self.assertEqual(sn.call_count, 1)
         self.assertEqual(self.bus_msgs(), [])
         self.assertEqual(sorted((r["target"], r["reason"]) for r in self.notice_rows()),
-                         [("chief-bot", "waiting_on_human"), ("clozy-bot", "owner")])
+                         [("chief-bot", "waiting_on_human"), ("shopbot-bot", "owner")])
 
     def test_failed_bus_send_for_a_done_task_reaches_the_owner_bot(self):
         with patch.object(self.api.bus, "send_notice", return_value=False):
-            self.finished("clozy-bot", "tf2")
-        self.assertEqual([(r["target"], r["reason"]) for r in self.notice_rows()], [("clozy-bot", "owner")])
+            self.finished("shopbot-bot", "tf2")
+        self.assertEqual([(r["target"], r["reason"]) for r in self.notice_rows()], [("shopbot-bot", "owner")])
 
     def test_missing_bus_table_falls_back_without_raising(self):
         self.add_chief()
         self.api.s.run("DROP TABLE bus_attempts")
         self.api.s.run("DROP TABLE bus_messages")
-        self.finished("clozy-bot", "tf3", status="waiting", question="Which one?", waiting_on="human")
+        self.finished("shopbot-bot", "tf3", status="waiting", question="Which one?", waiting_on="human")
         self.assertEqual(sorted((r["target"], r["reason"]) for r in self.notice_rows()),
-                         [("chief-bot", "waiting_on_human"), ("clozy-bot", "owner")])
+                         [("chief-bot", "waiting_on_human"), ("shopbot-bot", "owner")])
 
     def test_no_bus_flag_skips_the_bus(self):
-        t = self.finished("clozy-bot", "tf4")
+        t = self.finished("shopbot-bot", "tf4")
         self.assertEqual(len(self.bus_msgs()), 1)
         self.api.notify_task(t, no_bus=True)
-        self.assertEqual([(r["target"], r["reason"]) for r in self.notice_rows()], [("clozy-bot", "owner")])
+        self.assertEqual([(r["target"], r["reason"]) for r in self.notice_rows()], [("shopbot-bot", "owner")])
         self.assertEqual(len(self.bus_msgs()), 1)
 
     def test_failed_notice_message_falls_back_once_and_alerts_the_alert_agent(self):
@@ -251,7 +251,7 @@ class BusFailureFallbackTest(NoticeBase):
         self.reg("chief", {"kind": "bot", "wake": "poll"})
         self.api.s.run("UPDATE agents SET last_seen_at = ? WHERE name = 'chief'", int(time.time()))
         self.hook.status = 503
-        self.finished("clozy-bot", "tn1", status="waiting", question="Which one?", waiting_on="human")
+        self.finished("shopbot-bot", "tn1", status="waiting", question="Which one?", waiting_on="human")
         self.assertEqual(self.notice_rows(), [])
         calls = []
         real = self.api.notify_task
@@ -266,11 +266,11 @@ class BusFailureFallbackTest(NoticeBase):
         self.assertEqual(calls, [("tn1", True)])
         # the message was 3 hours old, so the escalation to the Chief bot ('alert') rides along with the two legacy notices
         self.assertEqual(sorted((r["target"], r["reason"]) for r in self.notice_rows()),
-                         [("chief-bot", "alert"), ("chief-bot", "waiting_on_human"), ("clozy-bot", "owner")])
+                         [("chief-bot", "alert"), ("chief-bot", "waiting_on_human"), ("shopbot-bot", "owner")])
         a = self.bus_msgs("sender = 'agent-control' AND recipient = 'chief'")
         self.assertEqual(len(a), 1)
         self.assertEqual(a[0]["thread"], "alerts")
-        self.assertIn("clozy is unreachable", a[0]["body"])
+        self.assertIn("shopbot is unreachable", a[0]["body"])
         # a second flush does not send it again
         self.api.bus.flush(now=later + 60)
         self.assertEqual(calls, [("tn1", True)])
@@ -280,11 +280,11 @@ class BusFailureFallbackTest(NoticeBase):
 
     def test_alias_removed_before_permanent_failure_still_sends_one_fallback_notice(self):
         self.add_chief()
-        self.reg("clozy", {"aliases": ["clozy-old", "healthcheck"]})
+        self.reg("shopbot", {"aliases": ["shopbot-old", "healthcheck"]})
         self.hook.status = 503
         self.finished("healthcheck", "th3")
         self.assertEqual(self.notice_rows(), [])
-        self.reg("clozy", {"aliases": ["clozy-old"]})  # alias gone before the retry window ends
+        self.reg("shopbot", {"aliases": ["shopbot-old"]})  # alias gone before the retry window ends
         later = int(time.time()) + 3 * 3600
         self.api.bus.flush(now=later)
         self.api.bus.flush(now=later + 60)
@@ -294,13 +294,13 @@ class BusFailureFallbackTest(NoticeBase):
 
 class ReportExcerptTest(NoticeBase):
     def test_report_excerpt_is_included(self):
-        self.finished("clozy-bot", "ts1", report="# Summary\nExcerpt line")
+        self.finished("shopbot-bot", "ts1", report="# Summary\nExcerpt line")
         b = self.bus_msgs()[0]["body"]
         self.assertIn("--- REPORT.md (excerpt) ---", b)
         self.assertIn("Excerpt line", b)
 
     def test_report_excerpt_is_dropped_when_it_looks_secret(self):
-        self.finished("clozy-bot", "ts2", report="leaked " + FAKE_SECRET)
+        self.finished("shopbot-bot", "ts2", report="leaked " + FAKE_SECRET)
         b = self.bus_msgs()[0]["body"]
         self.assertNotIn("leaked", b)
         self.assertNotIn(FAKE_SECRET, b)
@@ -308,11 +308,11 @@ class ReportExcerptTest(NoticeBase):
         self.assertIn("Report: GET /tasks/ts2/report", b)
 
     def test_no_report_means_no_excerpt(self):
-        self.finished("clozy-bot", "ts3")
+        self.finished("shopbot-bot", "ts3")
         self.assertNotIn("excerpt", self.bus_msgs()[0]["body"])
 
     def test_excerpt_is_cut_to_1500_characters(self):
-        self.finished("clozy-bot", "ts4", report="A" * 5000)
+        self.finished("shopbot-bot", "ts4", report="A" * 5000)
         b = self.bus_msgs()[0]["body"]
         self.assertEqual(b.count("A"), 1500)
 
@@ -320,9 +320,9 @@ class ReportExcerptTest(NoticeBase):
 class AgentTokenTaskAccessTest(NoticeBase):
     def setUp(self):
         super().setUp()
-        self.finished("clozy-bot", "tr1", report="# Report\nAll good")
+        self.finished("shopbot-bot", "tr1", report="# Report\nAll good")
         self.finished("other-bot", "tr2", report="# Other\nPrivate")
-        self.tok = self.token("clozy")
+        self.tok = self.token("shopbot")
 
     def test_reads_its_own_bots_task_and_report(self):
         st, out = self.b.call("GET", "/tasks/tr1", tok=self.tok)
@@ -333,8 +333,8 @@ class AgentTokenTaskAccessTest(NoticeBase):
         self.assertIn(b"All good", out)
 
     def test_reads_tasks_it_owns_by_alias_and_by_name(self):
-        self.finished("clozy-old", "tr3")
-        self.finished("clozy", "tr4")
+        self.finished("shopbot-old", "tr3")
+        self.finished("shopbot", "tr4")
         for tid in ("tr3", "tr4"):
             self.assertEqual(self.b.call("GET", f"/tasks/{tid}", tok=self.tok)[0], 200, tid)
 
@@ -358,11 +358,11 @@ class AgentTokenTaskAccessTest(NoticeBase):
         self.assertEqual(self.row("tr1")["state"], "done")
 
     def test_bad_agent_token_is_401(self):
-        self.assertEqual(self.b.call("GET", "/tasks/tr1/report", tok="ab_clozy.1.bad")[0], 401)
+        self.assertEqual(self.b.call("GET", "/tasks/tr1/report", tok="ab_shopbot.1.bad")[0], 401)
         self.assertEqual(self.b.call("GET", "/tasks/tr1/report", tok=None)[0], 401)
 
     def test_rotated_token_loses_access(self):
-        self.b.req("POST", "/bus/agents/clozy/token/rotate", {})
+        self.b.req("POST", "/bus/agents/shopbot/token/rotate", {})
         self.assertEqual(self.b.call("GET", "/tasks/tr1/report", tok=self.tok)[0], 401)
 
 

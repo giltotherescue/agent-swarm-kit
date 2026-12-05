@@ -105,7 +105,8 @@ class MigrateFrom071Test(SchemaBase):
                          {"id", "message_id", "transport", "started_at", "finished_at", "ok", "http_status", "error"})
 
     def test_orchestrator_messages_and_tasks_gain_their_columns(self):
-        self.assertIn("bus_message_id", cols(self.conn, "orchestrator_messages"))
+        for name in ("bus_message_id", "quarantined_at", "receipt_key"):
+            self.assertIn(name, cols(self.conn, "orchestrator_messages"))
         for name in ("head_sha", "unpushed_commits"):
             self.assertIn(name, cols(self.conn, "tasks"))
 
@@ -121,14 +122,14 @@ class MigrateFrom071Test(SchemaBase):
                          [("steward", 5, "admin", "hello", 6, None), ("steward", 7, "admin", "not delivered yet", None, None)])
         self.assertEqual(self.conn.execute("SELECT value FROM meta WHERE key = 'created_at'").fetchone()[0], "1700000000")
 
-    def test_schema_version_is_8(self):
-        self.assertEqual(sb.SCHEMA_VERSION, 8)
-        self.assertEqual(self.conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()[0], "8")
+    def test_schema_version_is_11(self):
+        self.assertEqual(sb.SCHEMA_VERSION, 11)
+        self.assertEqual(self.conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()[0], "11")
 
     def test_indexes_exist(self):
         idx = {r[0] for r in self.conn.execute("SELECT name FROM sqlite_master WHERE type = 'index'").fetchall()}
         for name in ("idx_bus_messages_recipient", "idx_bus_messages_thread", "idx_bus_messages_state", "idx_bus_attempts_message",
-                     "bus_messages_created", "bus_attempts_started", "bus_messages_held"):
+                     "bus_messages_created", "bus_attempts_started", "bus_messages_held", "orch_messages_bus"):
             self.assertIn(name, idx)
 
     def test_the_new_defaults_apply_to_new_rows(self):
@@ -224,7 +225,7 @@ class IdempotentMigrationTest(SchemaBase):
     def test_opening_a_fresh_file_twice_changes_nothing(self):
         self.open_store()
         first = self.snapshot()
-        self.assertEqual(first[2]["schema_version"], "8")
+        self.assertEqual(first[2]["schema_version"], "11")
         self.open_store()
         self.assertEqual(self.snapshot(), first)
 
@@ -243,11 +244,11 @@ class IdempotentMigrationTest(SchemaBase):
     def test_data_written_between_opens_survives(self):
         self.old_071().close()
         st = self.open_store()
-        st.run("INSERT INTO agents(name, kind, wake, created_at, updated_at, digest_minutes) VALUES('clozy', 'bot', 'poll', 1, 1, 15)")
-        st.run("INSERT INTO bus_messages(sender, recipient, thread, body, created_at, held, wake) VALUES('a', 'clozy', 't', 'x', 1, 1, 'digest')")
+        st.run("INSERT INTO agents(name, kind, wake, created_at, updated_at, digest_minutes) VALUES('shopbot', 'bot', 'poll', 1, 1, 15)")
+        st.run("INSERT INTO bus_messages(sender, recipient, thread, body, created_at, held, wake) VALUES('a', 'shopbot', 't', 'x', 1, 1, 'digest')")
         self.open_store()
         conn = self.raw()
-        self.assertEqual(conn.execute("SELECT digest_minutes FROM agents WHERE name = 'clozy'").fetchone()[0], 15)
+        self.assertEqual(conn.execute("SELECT digest_minutes FROM agents WHERE name = 'shopbot'").fetchone()[0], 15)
         self.assertEqual(conn.execute("SELECT held, wake FROM bus_messages").fetchone(), (1, "digest"))
 
 
@@ -260,14 +261,14 @@ class MigrateFromBusWithout0027Test(SchemaBase):
         conn.executescript(sb.SCHEMA_TABLES)
         conn.execute("INSERT INTO meta(key, value) VALUES('schema_version', '7')")
         conn.execute("INSERT INTO agents(name, kind, wake, bot_id, notices, token_gen, last_seen_at, created_at, updated_at)"
-                     " VALUES('clozy', 'bot', 'webhook', 'clozy-bot', 'bus', 3, 99, 1, 2)")
+                     " VALUES('shopbot', 'bot', 'webhook', 'shopbot-bot', 'bus', 3, 99, 1, 2)")
         conn.execute("INSERT INTO agents(name, kind, wake, created_at, updated_at, retired_at) VALUES('old-one', 'service', 'poll', 1, 2, 50)")
-        conn.execute("INSERT INTO agent_aliases(alias, name, created_at) VALUES('clozy-old', 'clozy', 1)")
+        conn.execute("INSERT INTO agent_aliases(alias, name, created_at) VALUES('shopbot-old', 'shopbot', 1)")
         conn.execute("INSERT INTO bus_messages(sender, recipient, thread, client_msg_id, body, meta, urgent, state, created_at, delivered_at,"
-                     " attempts, alerted_at) VALUES('polisher', 'clozy', 'dm:clozy+polisher', 'k1', 'old message', '{\"a\": 1}', 1,"
+                     " attempts, alerted_at) VALUES('polisher', 'shopbot', 'dm:shopbot+polisher', 'k1', 'old message', '{\"a\": 1}', 1,"
                      " 'delivered', 100, 101, 1, 150)")
-        conn.execute("INSERT INTO bus_messages(sender, recipient, thread, body, state, created_at, last_error) VALUES('polisher', 'clozy',"
-                     " 'dm:clozy+polisher', 'failed one', 'failed', 200, 'HTTP 503')")
+        conn.execute("INSERT INTO bus_messages(sender, recipient, thread, body, state, created_at, last_error) VALUES('polisher', 'shopbot',"
+                     " 'dm:shopbot+polisher', 'failed one', 'failed', 200, 'HTTP 503')")
         conn.execute("INSERT INTO bus_attempts(message_id, transport, started_at, finished_at, ok, http_status) VALUES(1, 'webhook', 100, 101, 1, 200)")
         conn.commit()
         for t, names in (("agents", AGENT_NEW), ("bus_messages", MSG_NEW)):
@@ -287,21 +288,21 @@ class MigrateFromBusWithout0027Test(SchemaBase):
         self.assertIn("bus_message_id", cols(self.conn, "orchestrator_messages"))
         self.assertEqual(self.conn.execute("SELECT name, digest_minutes, last_digest_at, unreachable_since, alerted_at, escalated_at"
                                            " FROM agents ORDER BY name").fetchall(),
-                         [("clozy", 60, None, None, None, None), ("old-one", 60, None, None, None, None)])
+                         [("old-one", 60, None, None, None, None), ("shopbot", 60, None, None, None, None)])
         self.assertEqual(self.conn.execute("SELECT id, wake, held, noop, reply_expected FROM bus_messages ORDER BY id").fetchall(),
                          [(1, None, 0, 0, 0), (2, None, 0, 0, 0)])
 
     def test_existing_rows_are_kept(self):
         self.assertEqual(self.conn.execute("SELECT name, kind, wake, bot_id, notices, token_gen, last_seen_at, retired_at FROM agents"
                                            " ORDER BY name").fetchall(),
-                         [("clozy", "bot", "webhook", "clozy-bot", "bus", 3, 99, None), ("old-one", "service", "poll", None, "legacy", 1, None, 50)])
-        self.assertEqual(self.conn.execute("SELECT alias, name FROM agent_aliases").fetchall(), [("clozy-old", "clozy")])
+                         [("old-one", "service", "poll", None, "legacy", 1, None, 50), ("shopbot", "bot", "webhook", "shopbot-bot", "bus", 3, 99, None)])
+        self.assertEqual(self.conn.execute("SELECT alias, name FROM agent_aliases").fetchall(), [("shopbot-old", "shopbot")])
         self.assertEqual(self.conn.execute("SELECT sender, recipient, client_msg_id, body, meta, urgent, state, created_at, delivered_at, attempts,"
                                            " alerted_at, last_error FROM bus_messages ORDER BY id").fetchall(),
-                         [("polisher", "clozy", "k1", "old message", '{"a": 1}', 1, "delivered", 100, 101, 1, 150, None),
-                          ("polisher", "clozy", None, "failed one", None, 0, "failed", 200, None, 0, None, "HTTP 503")])
+                         [("polisher", "shopbot", "k1", "old message", '{"a": 1}', 1, "delivered", 100, 101, 1, 150, None),
+                          ("polisher", "shopbot", None, "failed one", None, 0, "failed", 200, None, 0, None, "HTTP 503")])
         self.assertEqual(self.conn.execute("SELECT message_id, transport, ok, http_status FROM bus_attempts").fetchall(), [(1, "webhook", 1, 200)])
-        self.assertEqual(self.conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()[0], "8")
+        self.assertEqual(self.conn.execute("SELECT value FROM meta WHERE key = 'schema_version'").fetchone()[0], "11")
 
     def test_old_rows_work_with_the_bus(self):
         """An old delivered message is not held and not noop, so the new queries ignore it; an old queued one stays deliverable."""
@@ -309,8 +310,8 @@ class MigrateFromBusWithout0027Test(SchemaBase):
         st = sb.Store(self.path)
         self.addCleanup(st.db().close)
         self.assertEqual(st.q("SELECT id FROM bus_messages WHERE held = 1 OR noop = 1"), [])
-        self.assertEqual(st.one("SELECT digest_minutes FROM agents WHERE name = 'clozy'")["digest_minutes"], 60)
-        self.assertEqual(st.one("SELECT token_gen FROM agents WHERE name = 'clozy'")["token_gen"], 3)
+        self.assertEqual(st.one("SELECT digest_minutes FROM agents WHERE name = 'shopbot'")["digest_minutes"], 60)
+        self.assertEqual(st.one("SELECT token_gen FROM agents WHERE name = 'shopbot'")["token_gen"], 3)
 
 
 if __name__ == "__main__":

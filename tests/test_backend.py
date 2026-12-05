@@ -216,7 +216,8 @@ class BackendTest(unittest.TestCase):
 
     def test_waiting_list_dedupe_and_drop(self):
         body = {"project": "web", "kind": "deliverable-review", "ask": "Review the About page?",
-                "recommendation": "Publish", "links": ["https://example.com/a"], "dedupe_key": "about-v1"}
+                "recommendation": "Publish", "links": ["https://example.com/a"], "dedupe_key": "about-v1",
+                "requester": "Sam", "original_ask": "Review the About page", "serves": "website goal"}
         a = self.req("POST", "/waiting", body, tok=self.web)
         b = self.req("POST", "/waiting", dict(body, ask="Review the revised About page?"), tok=self.web)
         self.assertEqual(a["item"]["id"], b["item"]["id"])

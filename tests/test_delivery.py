@@ -1,4 +1,4 @@
-"""Trigger keys out of the database (must-fix 3), delivery rules (CoS 3, Astra 8, 23, 24, 25), reminders and watchdog."""
+"""Trigger keys out of the database (must-fix 3), delivery rules (CoS 3, review 8, 23, 24, 25), reminders and watchdog."""
 import json
 import os
 import sqlite3
@@ -172,7 +172,7 @@ class DeliveryTest(unittest.TestCase):
         self.assertEqual([(g[0], g[2]["event"], g[2]["reason"], g[2]["notify_target"]) for g in got],
                          [("/web", "item_answer", "owner", "web")])
 
-    # ---- Astra 24: snoozing a task-derived entry works ----
+    # ---- review 24: snoozing a task-derived entry works ----
     def test_snooze_task_waiting_on_human(self):
         tid = self.b.req("POST", "/tasks", {"prompt": "pricing call", "ask_human": True}, tok=self.web)["task"]["id"]
         c = self.b.claim()

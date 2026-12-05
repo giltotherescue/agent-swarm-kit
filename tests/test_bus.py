@@ -4,14 +4,17 @@ Kit differences: whole-second timestamps, no cron (`api.bus.flush(now=...)` is t
 `api.bus.poster`. Only fake values are used: 127.0.0.1, example.com and a made-up token string.
 """
 import json
+import os
 import re
+import subprocess
+import sys
 import time
 import unittest
 
-from helpers import ADMIN, WORKER, Backend, sb
+from helpers import ADMIN, SERVER, WORKER, Backend, sb
 
 FAKE_SECRET = "sk-ant-" + "x" * 30   # matches the sk- pattern in config/secret-patterns.txt; not a real key
-HOOK = "http://127.0.0.1:9/clozy"
+HOOK = "http://127.0.0.1:9/shopbot"
 MIN = 60
 HOUR = 3600
 DAY = 86400
@@ -27,7 +30,7 @@ def beat(b, name, **body):
 
 
 class BusCase(unittest.TestCase):
-    """chief (poll, seen), clozy (webhook), polisher (tmux, running), gil (human, poll), quiet (service, poll)."""
+    """chief (poll, seen), shopbot (webhook), polisher (tmux, running), owner1 (human, poll), quiet (service, poll)."""
     orch_name = "polisher"
 
     def setUp(self):
@@ -39,17 +42,17 @@ class BusCase(unittest.TestCase):
         self.status = 200
         self.bus.poster = self.poster
         self.t0 = int(time.time())
-        self.b.bot("clozy-bot", url=HOOK)
+        self.b.bot("shopbot-bot", url=HOOK)
         self.b.bot("app-bot", projects=("app",))
         self.b.req("POST", "/worker/claim", {"worker": "w1"}, tok=WORKER)
         self.add_orch(self.orch_name)
-        for name, body in (("clozy", {"kind": "bot", "wake": "webhook", "bot_id": "clozy-bot", "aliases": ["clozy-bot@relay", "@Clozy-Old"]}),
+        for name, body in (("shopbot", {"kind": "bot", "wake": "webhook", "bot_id": "shopbot-bot", "aliases": ["shopbot-bot@relay", "@Shopbot-Old"]}),
                            ("chief", {"kind": "bot", "wake": "poll"}),
                            ("polisher", {"kind": "orchestrator", "wake": "tmux", "orchestrator": self.orch_name}),
-                           ("gil", {"kind": "human", "wake": "poll"}),
+                           ("owner1", {"kind": "human", "wake": "poll"}),
                            ("quiet", {"kind": "service", "wake": "poll"})):
             self.b.req("PUT", f"/bus/agents/{name}", body, expect=201)
-        self.tok = {n: self.b.req("GET", f"/bus/agents/{n}/token")["token"] for n in ("clozy", "chief", "polisher", "gil", "quiet")}
+        self.tok = {n: self.b.req("GET", f"/bus/agents/{n}/token")["token"] for n in ("shopbot", "chief", "polisher", "owner1", "quiet")}
         self.b.req("GET", "/bus/agents", tok=self.tok["chief"])   # chief checks in
 
     def add_orch(self, name):
@@ -119,8 +122,8 @@ class RegistrationTest(BusCase):
         put("C", {"kind": "bot", "wake": "poll"}, 400)
         put("z", {"kind": "bot", "wake": "poll"}, 400)
         put("x" * 33, {"kind": "bot", "wake": "poll"}, 400)
-        put("zz", {"kind": "bot", "wake": "webhook", "bot_id": "clozy-bot"}, 403, tok=WORKER)
-        put("zz", {"kind": "bot", "wake": "webhook", "bot_id": "clozy-bot"}, 403, tok=self.tok["chief"])
+        put("zz", {"kind": "bot", "wake": "webhook", "bot_id": "shopbot-bot"}, 403, tok=WORKER)
+        put("zz", {"kind": "bot", "wake": "webhook", "bot_id": "shopbot-bot"}, 403, tok=self.tok["chief"])
         self.assertIsNone(self.agent("zz"))
 
     def test_notify_url_must_be_valid_for_webhook_agents(self):
@@ -136,7 +139,7 @@ class RegistrationTest(BusCase):
         self.assertNotIn("notify", json.dumps(a))
         put = lambda n, body, expect: self.b.req("PUT", f"/bus/agents/{n}", body, expect=expect)  # noqa: E731
         put("chief", {"aliases": ["old-zed"]}, 409)          # alias used by another agent
-        put("chief", {"aliases": ["clozy"]}, 409)            # alias equal to another agent's name
+        put("chief", {"aliases": ["shopbot"]}, 409)            # alias equal to another agent's name
         put("old-zed", {"kind": "bot", "wake": "poll"}, 409)  # name equal to an alias
         put("chief", {"aliases": ["boss"]}, 200)
         put("chief", {"aliases": ["lead"]}, 200)
@@ -145,10 +148,10 @@ class RegistrationTest(BusCase):
 
     def test_digest_minutes_floor(self):
         for v in (0, 1, 4, -1, True, "5", 10 ** 9):
-            self.b.req("PUT", "/bus/agents/clozy", {"digest_minutes": v}, expect=400)
-        self.assertEqual(self.b.req("PUT", "/bus/agents/clozy", {"digest_minutes": 5})["digest_minutes"], 5)
-        self.api.s.run("UPDATE agents SET digest_minutes = 0 WHERE name = 'clozy'")   # legacy row
-        self.assertEqual([a for a in self.get("/bus/agents")["agents"] if a["name"] == "clozy"][0]["digest_minutes"], 5)
+            self.b.req("PUT", "/bus/agents/shopbot", {"digest_minutes": v}, expect=400)
+        self.assertEqual(self.b.req("PUT", "/bus/agents/shopbot", {"digest_minutes": 5})["digest_minutes"], 5)
+        self.api.s.run("UPDATE agents SET digest_minutes = 0 WHERE name = 'shopbot'")   # legacy row
+        self.assertEqual([a for a in self.get("/bus/agents")["agents"] if a["name"] == "shopbot"][0]["digest_minutes"], 5)
 
     def test_retire_hides_agent_and_bumps_nothing_else(self):
         self.b.req("DELETE", "/bus/agents/quiet")
@@ -159,34 +162,34 @@ class RegistrationTest(BusCase):
 
 class TokenTest(BusCase):
     def test_token_scoping_and_rotation(self):
-        self.assertRegex(self.tok["clozy"], r"^ab_clozy\.1\.[0-9a-f]{64}$")
-        self.get("/bus/agents", "clozy")
-        for bad in ("ab_clozy.1.deadbeef", "nope", "ab_clozy.x.y", "ab_nobody.1.abc"):
+        self.assertRegex(self.tok["shopbot"], r"^ab_shopbot\.1\.[0-9a-f]{64}$")
+        self.get("/bus/agents", "shopbot")
+        for bad in ("ab_shopbot.1.deadbeef", "nope", "ab_shopbot.x.y", "ab_nobody.1.abc"):
             self.b.req("GET", "/bus/agents", tok=bad, expect=401)
-        self.assertEqual(self.bus.token_for("clozy"), self.tok["clozy"])
+        self.assertEqual(self.bus.token_for("shopbot"), self.tok["shopbot"])
         # an agent token cannot mint, rotate, register or retire
-        self.b.req("GET", "/bus/agents/chief/token", tok=self.tok["clozy"], expect=403)
-        self.b.req("POST", "/bus/agents/clozy/token/rotate", tok=self.tok["clozy"], expect=403)
-        self.b.req("PUT", "/bus/agents/clozy", {"description": "x"}, tok=self.tok["clozy"], expect=403)
-        self.b.req("DELETE", "/bus/agents/chief", tok=self.tok["clozy"], expect=403)
-        fresh = self.b.req("POST", "/bus/agents/clozy/token/rotate")["token"]
-        self.assertRegex(fresh, r"^ab_clozy\.2\.")
-        self.b.req("GET", "/bus/agents", tok=self.tok["clozy"], expect=401)
+        self.b.req("GET", "/bus/agents/chief/token", tok=self.tok["shopbot"], expect=403)
+        self.b.req("POST", "/bus/agents/shopbot/token/rotate", tok=self.tok["shopbot"], expect=403)
+        self.b.req("PUT", "/bus/agents/shopbot", {"description": "x"}, tok=self.tok["shopbot"], expect=403)
+        self.b.req("DELETE", "/bus/agents/chief", tok=self.tok["shopbot"], expect=403)
+        fresh = self.b.req("POST", "/bus/agents/shopbot/token/rotate")["token"]
+        self.assertRegex(fresh, r"^ab_shopbot\.2\.")
+        self.b.req("GET", "/bus/agents", tok=self.tok["shopbot"], expect=401)
         self.get("/bus/agents", fresh)
-        self.b.req("DELETE", "/bus/agents/clozy")
+        self.b.req("DELETE", "/bus/agents/shopbot")
         self.b.req("GET", "/bus/agents", tok=fresh, expect=401)
-        self.send("chief", expect=410, to="clozy", body="hi")
-        self.b.req("GET", "/bus/agents/clozy/token", expect=410)
-        self.b.req("POST", "/bus/agents/clozy/token/rotate", expect=410)
+        self.send("chief", expect=410, to="shopbot", body="hi")
+        self.b.req("GET", "/bus/agents/shopbot/token", expect=410)
+        self.b.req("POST", "/bus/agents/shopbot/token/rotate", expect=410)
         self.assertGreater(self.agent("chief")["last_seen_at"], 0)
 
     def test_agent_token_acts_as_itself_only(self):
-        out = self.send("chief", expect=201, to="quiet", body="hi", **{"from": "gil"})
+        out = self.send("chief", expect=201, to="quiet", body="hi", **{"from": "owner1"})
         self.assertEqual(out["from"], "chief")
-        out = self.send(ADMIN, expect=201, to="chief", body="as alias", **{"from": "@Clozy-Old"})
-        self.send(ADMIN, expect=201, to="chief", body="free", **{"from": "Gil <3>"})
-        self.assertEqual(out["from"], "clozy")
-        self.assertEqual([r["sender"] for r in self.rows("SELECT sender FROM bus_messages WHERE body IN ('as alias','free') ORDER BY id")], ["clozy", "Gil 3"])
+        out = self.send(ADMIN, expect=201, to="chief", body="as alias", **{"from": "@Shopbot-Old"})
+        self.send(ADMIN, expect=201, to="chief", body="free", **{"from": "Owner <3>"})
+        self.assertEqual(out["from"], "shopbot")
+        self.assertEqual([r["sender"] for r in self.rows("SELECT sender FROM bus_messages WHERE body IN ('as alias','free') ORDER BY id")], ["shopbot", "Owner 3"])
 
     def test_worker_token_only_for_pinned_orchestrator_agent(self):
         w = self.b.req("GET", "/bus/agents/polisher/token?worker=w1", tok=WORKER)
@@ -194,7 +197,7 @@ class TokenTest(BusCase):
         self.b.req("GET", "/bus/agents/polisher/token", tok=WORKER, expect=400)   # the worker name is required
         self.b.req("GET", "/bus/agents/polisher/token?worker=w2", tok=WORKER, expect=404)
         self.b.req("GET", "/bus/agents/chief/token?worker=w1", tok=WORKER, expect=404)
-        self.b.req("GET", "/bus/agents/clozy/token", tok=WORKER, expect=404)
+        self.b.req("GET", "/bus/agents/shopbot/token", tok=WORKER, expect=404)
         self.b.req("GET", "/bus/agents/nobody/token", tok=WORKER, expect=404)
         self.b.req("POST", "/bus/agents/polisher/token/rotate", tok=WORKER, expect=403)
         self.b.req("POST", "/bus/send", {"to": "chief", "body": "x"}, tok=WORKER, expect=403)
@@ -207,9 +210,9 @@ class TokenTest(BusCase):
     def test_token_strings_only_in_the_token_response(self):
         self.b.bot("plain")   # bot tokens are not bus tokens
         toks = list(self.tok.values())
-        a = self.send("chief", expect=201, to="clozy", body="hello", urgent=True)
+        a = self.send("chief", expect=201, to="shopbot", body="hello", urgent=True)
         self.flush()
-        seen = [self.b.call("PUT", "/bus/agents/clozy", {"description": "d"})[1], self.get("/bus/agents"), self.get(f"/bus/messages/{a['id']}"),
+        seen = [self.b.call("PUT", "/bus/agents/shopbot", {"description": "d"})[1], self.get("/bus/agents"), self.get(f"/bus/messages/{a['id']}"),
                 self.get("/bus/threads/" + a["thread"]), self.get("/bus/inbox?agent=chief&all=1"),
                 self.b.call("GET", "/bus", tok=ADMIN)[1], self.b.call("DELETE", "/bus/agents/quiet")[1]]
         dump = "\n".join(json.dumps(x) if not isinstance(x, bytes) else x.decode() for x in seen)
@@ -219,49 +222,49 @@ class TokenTest(BusCase):
             self.assertNotIn(t.split(".")[2], dump)
 
     def test_secret_is_separate_from_the_admin_token(self):
-        self.get("/bus/agents", "clozy")
+        self.get("/bus/agents", "shopbot")
         path = self.b.tmp + "/bus-token-secret"
         with open(path) as fh:
             sec = fh.read().strip()
         self.assertGreaterEqual(len(sec), 32)
         self.assertNotIn(ADMIN, sec)
         self.api.admin_token = "rotated-admin-token-for-tests"
-        self.assertTrue(self.bus.agent_from_token(self.tok["clozy"]))   # rotating the admin token leaves bus tokens alone
+        self.assertTrue(self.bus.agent_from_token(self.tok["shopbot"]))   # rotating the admin token leaves bus tokens alone
         self.bus._secret = "other-secret-".ljust(40, "y")
-        self.assertIsNone(self.bus.agent_from_token(self.tok["clozy"]))
+        self.assertIsNone(self.bus.agent_from_token(self.tok["shopbot"]))
 
 
 class SendValidationTest(BusCase):
     def test_empty_oversize_secret_and_bad_fields_are_refused_and_not_stored(self):
         before = self.count()
-        self.send("clozy", expect=400, to="chief", body="")
-        self.send("clozy", expect=400, to="chief", body="   \n")
-        self.send("clozy", expect=400, to="chief")
-        self.send("clozy", expect=400, to="chief", body=5)
-        self.send("clozy", expect=400, to="chief", body="\x1b\r\x00")
-        big = self.send("clozy", expect=413, to="chief", body="x" * 3701)
+        self.send("shopbot", expect=400, to="chief", body="")
+        self.send("shopbot", expect=400, to="chief", body="   \n")
+        self.send("shopbot", expect=400, to="chief")
+        self.send("shopbot", expect=400, to="chief", body=5)
+        self.send("shopbot", expect=400, to="chief", body="\x1b\r\x00")
+        big = self.send("shopbot", expect=413, to="chief", body="x" * 3701)
         self.assertIn("put long text in a file", big["error"])
-        self.send("clozy", expect=400, to="chief", body=f"key {FAKE_SECRET}")
-        self.send("clozy", expect=400, to="chief", body="ok", meta={"k": FAKE_SECRET})
-        self.send("clozy", expect=400, to="chief", body="ok", meta=["list"])
-        self.send("clozy", expect=400, to="chief", body="ok", meta="text")
-        self.send("clozy", expect=413, to="chief", body="ok", meta={"k": "x" * 9000})
-        self.send("clozy", expect=400, to="chief", body="x", thread="Bad Thread")
-        self.send("clozy", expect=400, to="chief", body="x", thread="-leading")
-        self.send("clozy", expect=400, to="chief", body="x", client_msg_id="a b")
-        self.send("clozy", expect=400, to="chief", body="x", client_msg_id="a" * 101)
-        self.send("clozy", expect=201, to="chief", body="x" * 3700)
+        self.send("shopbot", expect=400, to="chief", body=f"key {FAKE_SECRET}")
+        self.send("shopbot", expect=400, to="chief", body="ok", meta={"k": FAKE_SECRET})
+        self.send("shopbot", expect=400, to="chief", body="ok", meta=["list"])
+        self.send("shopbot", expect=400, to="chief", body="ok", meta="text")
+        self.send("shopbot", expect=413, to="chief", body="ok", meta={"k": "x" * 9000})
+        self.send("shopbot", expect=400, to="chief", body="x", thread="Bad Thread")
+        self.send("shopbot", expect=400, to="chief", body="x", thread="-leading")
+        self.send("shopbot", expect=400, to="chief", body="x", client_msg_id="a b")
+        self.send("shopbot", expect=400, to="chief", body="x", client_msg_id="a" * 101)
+        self.send("shopbot", expect=201, to="chief", body="x" * 3700)
         self.assertEqual(self.count(), before + 1)
 
     def test_meta_round_trip_and_limits(self):
-        self.send("clozy", expect=201, to="chief", body="meta", meta={"a": 1})
+        self.send("shopbot", expect=201, to="chief", body="meta", meta={"a": 1})
         msgs = self.get("/bus/inbox", "chief")["messages"]
         self.assertEqual(msgs[-1]["meta"], {"a": 1})
-        self.send("clozy", expect=201, to="chief", body="meta", meta={"k": "x" * 7000})
+        self.send("shopbot", expect=201, to="chief", body="meta", meta={"k": "x" * 7000})
 
     def test_control_characters_are_stripped_everywhere(self):
-        for to in ("polisher", "clozy", "chief"):
-            self.send("gil", expect=201, to=to, body=EVIL, urgent=True)
+        for to in ("polisher", "shopbot", "chief"):
+            self.send("owner1", expect=201, to=to, body=EVIL, urgent=True)
         self.flush()
         for m in self.rows("SELECT body FROM bus_messages"):
             self.assertIsNone(CTRL.search(m["body"]))
@@ -293,20 +296,20 @@ class SendValidationTest(BusCase):
         self.assertTrue(om.endswith("x" * 3700))
 
     def test_unknown_name_404_with_did_you_mean_and_aliases_resolve(self):
-        for to in ("clozy-bot@relay", " @Clozy-Old ", "CLOZY"):
-            self.assertEqual(self.send("chief", expect=201, to=to, body="via")["to"], "clozy")
+        for to in ("shopbot-bot@relay", " @Shopbot-Old ", "SHOPBOT"):
+            self.assertEqual(self.send("chief", expect=201, to=to, body="via")["to"], "shopbot")
         before = self.count()
-        status, out = self.send("chief", to="cloz", body="x")
+        status, out = self.send("chief", to="shopb", body="x")
         self.assertEqual(status, 404)
-        self.assertRegex(out["error"], "unknown agent cloz")
-        self.assertEqual(out["did_you_mean"], ["clozy"])
+        self.assertRegex(out["error"], "unknown agent shopb")
+        self.assertEqual(out["did_you_mean"], ["shopbot"])
         self.assertEqual(self.send("chief", to="zzzz-nothing", body="x")[1]["did_you_mean"], [])
         self.assertEqual(self.count(), before)
 
     def test_default_thread_is_a_sorted_dm(self):
-        out = self.send("clozy", expect=201, to="chief", body="hi")
-        self.assertEqual(out["thread"], "dm:chief+clozy")
-        self.assertEqual(self.send("chief", expect=201, to="clozy", body="hi")["thread"], "dm:chief+clozy")
+        out = self.send("shopbot", expect=201, to="chief", body="hi")
+        self.assertEqual(out["thread"], "dm:chief+shopbot")
+        self.assertEqual(self.send("chief", expect=201, to="shopbot", body="hi")["thread"], "dm:chief+shopbot")
 
     def test_idempotent_client_msg_id(self):
         a = self.send("chief", expect=201, to="quiet", body="once", client_msg_id="c-1")
@@ -315,22 +318,22 @@ class SendValidationTest(BusCase):
         self.assertEqual(d["id"], a["id"])
         self.assertEqual(self.count(), 1)
         # the key is per sender
-        self.assertNotIn("duplicate", self.send("gil", expect=201, to="quiet", body="once", client_msg_id="c-1"))
+        self.assertNotIn("duplicate", self.send("owner1", expect=201, to="quiet", body="once", client_msg_id="c-1"))
 
     def test_queue_limit_per_recipient_is_100(self):
         self.fill("chief", 100)
-        self.send("clozy", expect=429, to="chief", body="one more")
-        self.send("clozy", expect=201, to="quiet", body="other recipient is fine")
+        self.send("shopbot", expect=429, to="chief", body="one more")
+        self.send("shopbot", expect=201, to="quiet", body="other recipient is fine")
 
     def test_noop_cannot_be_urgent(self):
-        self.send("clozy", expect=400, to="chief", body="hb", noop=True, urgent=True)
-        self.send("clozy", expect=400, to="chief", body="hb", noop=True, meta={"blocker": True})
+        self.send("shopbot", expect=400, to="chief", body="hb", noop=True, urgent=True)
+        self.send("shopbot", expect=400, to="chief", body="hb", noop=True, meta={"blocker": True})
 
 
 class WebhookDeliveryTest(BusCase):
     def test_send_stores_then_flush_posts_payload_and_logs_attempt(self):
-        out = self.send("chief", expect=201, to="clozy", body="ship it", client_msg_id="c-1", urgent=True)
-        self.assertEqual((out["to"], out["from"], out["thread"], out["state"], out["wake"]), ("clozy", "chief", "dm:chief+clozy", "queued", "now"))
+        out = self.send("chief", expect=201, to="shopbot", body="ship it", client_msg_id="c-1", urgent=True)
+        self.assertEqual((out["to"], out["from"], out["thread"], out["state"], out["wake"]), ("shopbot", "chief", "dm:chief+shopbot", "queued", "now"))
         self.assertTrue(self.bus.wake.is_set())
         self.assertEqual(self.posts, [])
         self.assertEqual(self.flush()["retried"], 1)
@@ -340,30 +343,30 @@ class WebhookDeliveryTest(BusCase):
         self.assertEqual(p["headers"]["Idempotency-Key"], f"bus:{out['id']}")
         body = p["body"]
         self.assertEqual(body, {
-            "kind": "bus_message", "idempotency_key": f"bus:{out['id']}", "id": out["id"], "from": "chief", "to": "clozy",
-            "thread": "dm:chief+clozy", "body": "ship it", "urgent": True, "reply_expected": True, "created_at": body["created_at"],
+            "kind": "bus_message", "idempotency_key": f"bus:{out['id']}", "id": out["id"], "from": "chief", "to": "shopbot",
+            "thread": "dm:chief+shopbot", "body": "ship it", "urgent": True, "reply_expected": True, "created_at": body["created_at"],
             "meta": None, "newer_in_thread": 0, "thread_latest_id": out["id"],
             "ack": {"method": "POST", "path": f"/bus/messages/{out['id']}/ack"},
-            "reply": {"method": "POST", "path": "/bus/send", "to": "chief", "thread": "dm:chief+clozy"}, "etiquette": body["etiquette"]})
+            "reply": {"method": "POST", "path": "/bus/send", "to": "chief", "thread": "dm:chief+shopbot"}, "etiquette": body["etiquette"]})
         g = self.get(f"/bus/messages/{out['id']}", "chief")
         self.assertEqual(g["state"], "delivered")
         self.assertTrue(g["delivered_at"])
         self.assertEqual([(a["transport"], a["ok"], a["http_status"]) for a in g["attempts"]], [("webhook", True, 200)])
         # duplicate: same message, no second webhook
-        d = self.send("chief", expect=200, to="clozy", body="ship it", client_msg_id="c-1", urgent=True)
+        d = self.send("chief", expect=200, to="shopbot", body="ship it", client_msg_id="c-1", urgent=True)
         self.flush(5)
         self.assertEqual((d["duplicate"], d["id"], len(self.posts), self.count()), (True, out["id"], 1, 1))
 
     def test_bot_key_is_sent_as_authorization(self):
-        self.b.req("PUT", "/bots/clozy-bot", {"role": "project", "notify_url": HOOK, "notify_auth": "fake-trigger-key"})
-        self.send("chief", expect=201, to="clozy", body="x", urgent=True)
+        self.b.req("PUT", "/bots/shopbot-bot", {"role": "project", "notify_url": HOOK, "notify_auth": "fake-trigger-key"})
+        self.send("chief", expect=201, to="shopbot", body="x", urgent=True)
         self.flush()
         self.assertEqual(self.posts[0]["headers"].get("Authorization"), "Bearer fake-trigger-key")
         self.assertNotIn("fake-trigger-key", json.dumps(self.posts[0]["body"]))
 
     def test_failure_schedules_backoff_and_retry_delivers(self):
         self.status = 500
-        out = self.send("chief", expect=201, to="clozy", body="hello", urgent=True)
+        out = self.send("chief", expect=201, to="shopbot", body="hello", urgent=True)
         self.flush()
         m = self.msg(out["id"])
         self.assertEqual((m["state"], m["attempts"], m["last_error"], m["next_attempt_at"]), ("queued", 1, "HTTP 500", self.t0 + 60))
@@ -379,7 +382,7 @@ class WebhookDeliveryTest(BusCase):
 
     def test_network_error_is_retried(self):
         self.status = "raise"
-        out = self.send("chief", expect=201, to="clozy", body="hello", urgent=True)
+        out = self.send("chief", expect=201, to="shopbot", body="hello", urgent=True)
         self.flush()
         m = self.msg(out["id"])
         self.assertEqual((m["state"], m["attempts"]), ("queued", 1))
@@ -387,7 +390,7 @@ class WebhookDeliveryTest(BusCase):
 
     def test_backoff_steps_then_failed_and_sender_alerted_once(self):
         self.status = 503
-        out = self.send("chief", expect=201, to="clozy", body="hello", urgent=True)
+        out = self.send("chief", expect=201, to="shopbot", body="hello", urgent=True)
         t, expect_next = 0, [60, 300, 900, 3600]
         for i, gap in enumerate(expect_next):
             self.flush(t)
@@ -402,14 +405,14 @@ class WebhookDeliveryTest(BusCase):
         al = self.alerts()
         self.assertEqual(len(al), 1)   # the 5 minute urgent alert already told the sender; not repeated on failure
         self.assertEqual((al[0]["recipient"], al[0]["client_msg_id"]), ("chief", f"urgent:{out['id']}"))
-        self.assertRegex(al[0]["body"], f"#{out['id']} to clozy")
+        self.assertRegex(al[0]["body"], f"#{out['id']} to shopbot")
         self.flush(t + 1000)
         self.assertEqual(len(self.alerts("recipient = 'chief' AND client_msg_id LIKE '%:%'")), 1)
         self.assertTrue(any(x["from"] == "agent-control" for x in self.get("/bus/inbox", "chief")["messages"]))
 
     def test_now_message_fails_by_age_after_two_hours_and_sender_is_told(self):
         self.status = 500
-        out = self.send("chief", expect=201, to="clozy", body="hello", urgent=True)
+        out = self.send("chief", expect=201, to="shopbot", body="hello", urgent=True)
         self.age(out["id"], 3 * HOUR)
         self.flush()
         self.assertEqual(self.msg(out["id"])["state"], "failed")
@@ -419,7 +422,7 @@ class WebhookDeliveryTest(BusCase):
         self.assertRegex(al[0]["body"], "failed: HTTP 500")
 
     def test_lease_prevents_double_send(self):
-        out = self.send("chief", expect=201, to="clozy", body="hello", urgent=True)
+        out = self.send("chief", expect=201, to="shopbot", body="hello", urgent=True)
         self.api.s.run("UPDATE bus_messages SET lease_until = ? WHERE id = ?", self.t0 + 60, out["id"])
         self.assertIsNone(self.bus.webhook_round(out["id"], now=self.t0))
         self.assertEqual(self.flush()["retried"], 0)
@@ -429,13 +432,13 @@ class WebhookDeliveryTest(BusCase):
         self.assertEqual(len(self.posts), 1)
 
     def test_orphan_with_expired_lease_is_picked_up(self):
-        out = self.send("chief", expect=201, to="clozy", body="hello", urgent=True)
+        out = self.send("chief", expect=201, to="shopbot", body="hello", urgent=True)
         self.api.s.run("UPDATE bus_messages SET lease_until = ? WHERE id = ?", self.t0 - 10, out["id"])   # a crashed round left it
         self.flush()
         self.assertEqual((self.msg(out["id"])["state"], len(self.posts)), ("delivered", 1))
 
     def test_webhook_round_refuses_message_older_than_24h(self):
-        out = self.send("chief", expect=201, to="clozy", body="hello", urgent=True)
+        out = self.send("chief", expect=201, to="shopbot", body="hello", urgent=True)
         self.age(out["id"], 25 * HOUR)
         self.assertEqual(self.bus.webhook_round(out["id"], now=self.t0)["error"], "expired")
         self.assertEqual(self.posts, [])
@@ -445,24 +448,24 @@ class WebhookDeliveryTest(BusCase):
 
 class WakePolicyTest(BusCase):
     def test_wake_types(self):
-        self.assertEqual(self.send("chief", expect=201, to="clozy", body="a", urgent=True)["wake"], "now")
-        self.assertEqual(self.send("chief", expect=201, to="clozy", body="b", meta={"blocker": True})["wake"], "now")
-        self.assertEqual(self.send("chief", expect=201, to="clozy", body="c")["wake"], "digest")
-        self.assertEqual(self.send("clozy", expect=201, to="chief", body="d")["wake"], "inbox")
+        self.assertEqual(self.send("chief", expect=201, to="shopbot", body="a", urgent=True)["wake"], "now")
+        self.assertEqual(self.send("chief", expect=201, to="shopbot", body="b", meta={"blocker": True})["wake"], "now")
+        self.assertEqual(self.send("chief", expect=201, to="shopbot", body="c")["wake"], "digest")
+        self.assertEqual(self.send("shopbot", expect=201, to="chief", body="d")["wake"], "inbox")
         self.assertEqual(self.send("chief", expect=201, to="polisher", body="e")["wake"], "now")
-        noop = self.send("chief", expect=201, to="clozy", body="hb", noop=True)
+        noop = self.send("chief", expect=201, to="shopbot", body="hb", noop=True)
         self.assertEqual((noop["wake"], noop["state"]), ("never", "delivered"))
         held = self.rows("SELECT held FROM bus_messages WHERE body = 'c'")[0]["held"]
         self.assertEqual(held, 1)
 
     def test_orchestrator_question_is_urgent(self):
-        out = self.send("polisher", expect=201, to="clozy", body="need X?", reply_expected=True)
+        out = self.send("polisher", expect=201, to="shopbot", body="need X?", reply_expected=True)
         self.assertEqual(out["wake"], "now")
         self.assertTrue(self.msg(out["id"])["urgent"])
 
     def test_digest_waits_for_interval_then_sends_one_post(self):
-        a = self.send("chief", expect=201, to="clozy", body="a")["id"]
-        b = self.send("chief", expect=201, to="clozy", body="b")["id"]
+        a = self.send("chief", expect=201, to="shopbot", body="a")["id"]
+        b = self.send("chief", expect=201, to="shopbot", body="b")["id"]
         self.flush(30 * MIN)
         self.assertEqual(self.posts, [])
         self.assertEqual(self.flush(61 * MIN)["digests"], 1)
@@ -474,51 +477,51 @@ class WakePolicyTest(BusCase):
         self.assertEqual(len(self.posts), 1)
 
     def test_failed_digest_does_not_count_and_is_retried(self):
-        a = self.send("chief", expect=201, to="clozy", body="a")["id"]
+        a = self.send("chief", expect=201, to="shopbot", body="a")["id"]
         self.status = 500
         self.flush(61 * MIN)
-        self.assertIsNone(self.agent("clozy")["last_digest_at"])
+        self.assertIsNone(self.agent("shopbot")["last_digest_at"])
         self.assertEqual((self.msg(a)["state"], self.msg(a)["attempts"]), ("queued", 1))
         self.status = 200
         self.flush(61 * MIN + 61)
         self.assertEqual(self.msg(a)["state"], "delivered")
 
     def test_urgent_delivery_carries_pending_held_messages(self):
-        h = self.send("chief", expect=201, to="clozy", body="held")["id"]
-        u = self.send("chief", expect=201, to="clozy", body="now", urgent=True)["id"]
+        h = self.send("chief", expect=201, to="shopbot", body="held")["id"]
+        u = self.send("chief", expect=201, to="shopbot", body="now", urgent=True)["id"]
         self.flush()
         self.assertEqual(len(self.posts), 1)
         self.assertEqual((self.posts[0]["body"]["pending_count"], self.posts[0]["body"]["pending"][0]["id"]), (1, h))
         self.assertEqual({self.msg(h)["state"], self.msg(u)["state"]}, {"delivered"})
 
     def test_digest_minimum_of_five_applies_to_a_stored_zero(self):
-        self.api.s.run("UPDATE agents SET digest_minutes = 0 WHERE name = 'clozy'")
-        self.send("chief", expect=201, to="clozy", body="a")
+        self.api.s.run("UPDATE agents SET digest_minutes = 0 WHERE name = 'shopbot'")
+        self.send("chief", expect=201, to="shopbot", body="a")
         self.flush(2 * MIN)
         self.assertEqual(len(self.posts), 0)
         self.flush(6 * MIN)
         self.assertEqual(len(self.posts), 1)
-        self.send("chief", expect=201, to="clozy", body="b")
+        self.send("chief", expect=201, to="shopbot", body="b")
         self.flush(7 * MIN)
         self.assertEqual(len(self.posts), 1)   # one minute after the last digest: not again
 
     def test_noop_and_held_do_not_use_up_the_immediate_wake_for_an_answer(self):
-        self.send("clozy", expect=201, to="chief", thread="q1", body="need X?", reply_expected=True)
-        self.assertEqual(self.send("chief", expect=201, to="clozy", thread="q1", body="hb", noop=True)["wake"], "never")
-        self.assertEqual(self.send("chief", expect=201, to="clozy", thread="q1", body="here is X")["wake"], "now")
-        self.assertEqual(self.send("chief", expect=201, to="clozy", thread="q1", body="more")["wake"], "digest")
+        self.send("shopbot", expect=201, to="chief", thread="q1", body="need X?", reply_expected=True)
+        self.assertEqual(self.send("chief", expect=201, to="shopbot", thread="q1", body="hb", noop=True)["wake"], "never")
+        self.assertEqual(self.send("chief", expect=201, to="shopbot", thread="q1", body="here is X")["wake"], "now")
+        self.assertEqual(self.send("chief", expect=201, to="shopbot", thread="q1", body="more")["wake"], "digest")
 
     def test_held_claim_requires_created_within_24h(self):
-        old = self.send("chief", expect=201, to="clozy", body="old")["id"]
-        fresh = self.send("chief", expect=201, to="clozy", body="fresh")["id"]
+        old = self.send("chief", expect=201, to="shopbot", body="old")["id"]
+        fresh = self.send("chief", expect=201, to="shopbot", body="fresh")["id"]
         self.age(old, 25 * HOUR)
         self.api.s.run("UPDATE bus_messages SET lease_until = NULL WHERE id = ?", old)
-        rows = self.bus.claim_held("clozy", self.t0, expire=False)
+        rows = self.bus.claim_held("shopbot", self.t0, expire=False)
         self.assertEqual([m["id"] for m in rows], [fresh])
         self.assertIsNone(self.msg(old)["lease_until"])
         self.assertEqual(self.msg(old)["state"], "queued")
         # with expire (the default) the old one is failed first
-        self.bus.claim_held("clozy", self.t0)
+        self.bus.claim_held("shopbot", self.t0)
         self.assertEqual(self.msg(old)["state"], "failed")
 
 
@@ -552,18 +555,18 @@ class PollAndAckTest(BusCase):
 
     def test_access_control(self):
         a = self.send("polisher", expect=201, to="chief", body="private", thread="x-1")
-        self.get(f"/bus/messages/{a['id']}", "clozy", expect=404)
-        self.b.req("POST", f"/bus/messages/{a['id']}/ack", tok=self.tok["clozy"], expect=404)
+        self.get(f"/bus/messages/{a['id']}", "shopbot", expect=404)
+        self.b.req("POST", f"/bus/messages/{a['id']}/ack", tok=self.tok["shopbot"], expect=404)
         self.b.req("POST", f"/bus/messages/{a['id']}/ack", tok=self.tok["polisher"], expect=404)   # the sender cannot ack
         self.get(f"/bus/messages/{a['id']}", "polisher")
         self.get("/bus/messages/9999", "polisher", expect=404)
         self.get("/bus/messages/abc", expect=404)
-        self.assertEqual(self.get("/bus/threads/x-1", "clozy")["messages"], [])
+        self.assertEqual(self.get("/bus/threads/x-1", "shopbot")["messages"], [])
         self.assertEqual(len(self.get("/bus/threads/x-1", "polisher")["messages"]), 1)
         self.assertEqual(len(self.get("/bus/threads/x-1")["messages"]), 1)
         self.b.req("GET", "/bus/inbox", expect=400)
         self.assertEqual(len(self.get("/bus/inbox?agent=chief")["messages"]), 1)
-        self.assertEqual(self.get("/bus/inbox", "clozy")["messages"], [])
+        self.assertEqual(self.get("/bus/inbox", "shopbot")["messages"], [])
         self.b.req("POST", f"/bus/messages/{a['id']}/ack")
         self.b.req("GET", "/bus/messages/1", tok=WORKER, expect=403)
 
@@ -615,27 +618,372 @@ class TmuxTest(BusCase):
         self.assertTrue(r2["queued"])
         self.assertNotIn("bus_id", r2)
 
+    def test_legacy_protected_agent_detach_quarantines_copies_but_not_bus_message(self):
+        private = self.send("chief", expect=201, to="polisher", body="private plan")["id"]
+        copy = self.om_rows()[0]["id"]
+        unlinked = self.api.s.run("INSERT INTO orchestrator_messages(name, at, sender, text) VALUES(?,?,?,?)",
+                                  "polisher", self.t0, "admin", "older unlinked message").lastrowid
+        self.api.s.run("UPDATE agents SET kind = 'human' WHERE name = 'polisher'")
+        self.b.req("PUT", "/bus/agents/helper", {"kind": "orchestrator", "wake": "tmux", "orchestrator": "polisher"}, expect=201)
+        ordinary = self.send("chief", expect=201, to="helper", body="ordinary")["id"]
+        ordinary_copy = self.om_rows()[-1]["id"]
+        self.add_orch("second")
+        self.b.req("PUT", "/bus/agents/polisher", {"orchestrator": "second"}, expect=409)
+        self.assertIsNone(self.om_rows()[0]["quarantined_at"])
+        self.assertEqual(beat(self.b, "polisher", delivered_message_id=copy)["message"]["id"], ordinary_copy)
+        self.assertEqual(self.msg(private)["state"], "queued")
+
+        self.b.req("PUT", "/bus/agents/polisher", {"wake": "poll"})
+        for mid in (copy, unlinked):
+            self.assertEqual(beat(self.b, "polisher", delivered_message_id=mid)["message"]["id"], ordinary_copy)
+            row = self.api.s.one("SELECT quarantined_at, delivered_at FROM orchestrator_messages WHERE id = ?", mid)
+            self.assertIsNotNone(row["quarantined_at"])
+            self.assertIsNone(row["delivered_at"])
+        self.assertEqual(self.msg(private)["state"], "queued")
+        self.assertEqual(self.rows("SELECT * FROM bus_attempts WHERE message_id = ?", private), [])
+        self.assertIsNone(beat(self.b, "polisher", delivered_message_id=ordinary_copy)["message"])
+        self.assertEqual(self.msg(ordinary)["state"], "delivered")
+        inbox = self.get("/bus/inbox", "polisher")["messages"]
+        self.assertEqual([(m["id"], m["body"]) for m in inbox], [(private, "private plan")])
+
+    def test_retiring_a_protected_agent_quarantines_its_held_copies(self):
+        """Retire is a detach too: old rows the protected agent held back must not become deliverable once it is gone."""
+        private = self.send("chief", expect=201, to="polisher", body="private plan")["id"]
+        copy = self.om_rows()[0]["id"]
+        unlinked = self.api.s.run("INSERT INTO orchestrator_messages(name, at, sender, text) VALUES(?,?,?,?)",
+                                  "polisher", self.t0, "admin", "older unlinked message").lastrowid
+        self.api.s.run("UPDATE agents SET kind = 'human' WHERE name = 'polisher'")
+        self.assertIsNone(beat(self.b, "polisher")["message"], "held while the protected agent is on the route")
+
+        self.b.req("DELETE", "/bus/agents/polisher")
+        for mid in (copy, unlinked):
+            self.assertIsNone(beat(self.b, "polisher", delivered_message_id=mid)["message"])
+            row = self.api.s.one("SELECT quarantined_at, delivered_at FROM orchestrator_messages WHERE id = ?", mid)
+            self.assertIsNotNone(row["quarantined_at"])
+            self.assertIsNone(row["delivered_at"])
+        self.assertEqual(self.msg(private)["state"], "queued")
+        self.assertEqual(self.rows("SELECT * FROM bus_attempts WHERE message_id = ?", private), [])
+        self.assertNotIn("tmux_repaired", self.flush(MIN))
+        self.b.req("DELETE", "/bus/agents/polisher", expect=404)
+        # The route itself works again for new messages, which the retired agent never held.
+        out = self.b.req("POST", "/orchestrators/polisher/messages", {"text": "after retire"})
+        self.assertEqual(beat(self.b, "polisher")["message"]["id"], out["id"])
+
+    def _held_rows(self):
+        private = self.send("chief", expect=201, to="polisher", body="private plan")["id"]
+        copy = self.om_rows()[0]["id"]
+        unlinked = self.api.s.run("INSERT INTO orchestrator_messages(name, at, sender, text) VALUES(?,?,?,?)",
+                                  "polisher", self.t0, "admin", "older unlinked message").lastrowid
+        return private, copy, unlinked
+
+    def _assert_quarantined(self, private, *mids):
+        for mid in mids:
+            self.assertIsNone(beat(self.b, "polisher", delivered_message_id=mid)["message"])
+            row = self.api.s.one("SELECT quarantined_at, delivered_at FROM orchestrator_messages WHERE id = ?", mid)
+            self.assertIsNotNone(row["quarantined_at"])
+            self.assertIsNone(row["delivered_at"])
+        self.assertEqual(self.msg(private)["state"], "queued")
+
+    def _worker_token(self, name, expect=200):
+        return self.b.req("GET", f"/bus/agents/{name}/token?worker=w1", tok=WORKER, expect=expect)
+
+    def test_losing_protection_in_place_is_refused_and_keeps_rows_held(self):
+        """A legacy human tmux agent may not turn ordinary on its route: that would let the worker fetch its token (its
+        whole inbox history) and let the repair sweep rebuild copies of mail sent while it was protected."""
+        private, copy, unlinked = self._held_rows()
+        self.api.s.run("UPDATE agents SET kind = 'human' WHERE name = 'polisher'")
+        self.assertIsNone(beat(self.b, "polisher")["message"])
+        err = self.b.req("PUT", "/bus/agents/polisher", {"kind": "orchestrator"}, expect=409)["error"]
+        self.assertIn("former manager-level agent", err)
+        self.assertIsNone(beat(self.b, "polisher")["message"])
+        self.assertEqual(self.msg(private)["state"], "queued")
+        # Off the worker route first, then ordinary: still never back on tmux, and never a worker-fetchable token.
+        self.b.req("PUT", "/bus/agents/polisher", {"wake": "poll"})
+        self._assert_quarantined(private, copy, unlinked)
+        self.b.req("PUT", "/bus/agents/polisher", {"kind": "orchestrator"})
+        self.b.req("PUT", "/bus/agents/polisher", {"wake": "tmux", "orchestrator": "polisher"}, expect=409)
+        self._worker_token("polisher", expect=404)
+        self.assertIsNotNone(self.agent("polisher")["protected_at"])
+        # A fresh identity takes over worker delivery with no history.
+        self.b.req("PUT", "/bus/agents/polisher-2", {"kind": "orchestrator", "wake": "tmux", "orchestrator": "polisher"}, expect=201)
+        self.assertTrue(self._worker_token("polisher-2")["token"])
+
+    def test_demoting_a_chief_bot_keeps_its_agents_history_off_the_worker(self):
+        self.b.req("PUT", "/bus/agents/polisher", {"aliases": ["boss-bot"]})
+        private, copy, unlinked = self._held_rows()
+        self.b.bot("boss-bot")
+        self.api.s.run("UPDATE bots SET role = 'chief' WHERE id = 'boss-bot'")   # legacy: promoted before the tmux refusal
+        self.assertIsNone(beat(self.b, "polisher")["message"])
+        self.b.req("PUT", "/bots/boss-bot", {"role": "project"})
+        self._assert_quarantined(private, copy, unlinked)
+        self.assertNotIn("tmux_repaired", self.flush(MIN))   # no rebuilt copy of the manager-era message
+        self.assertEqual(self.rows("SELECT id FROM orchestrator_messages WHERE bus_message_id = ? AND quarantined_at IS NULL",
+                                   private), [])
+        self.assertIsNone(beat(self.b, "polisher")["message"])
+        self._worker_token("polisher", expect=404)
+        self.b.req("POST", "/orchestrators/polisher/messages", {"text": "after demotion"}, expect=409)
+        self.assertEqual(self.b.req("GET", "/orchestrators/polisher")["quarantined_messages"], 2)
+
+    def test_promotion_then_demotion_keeps_the_mark(self):
+        self.b.req("PUT", "/bus/agents/helper", {"kind": "bot", "wake": "poll", "aliases": ["lead-bot"]}, expect=201)
+        self._worker_token("helper", expect=404)   # no orchestrator: never fetchable anyway
+        self.b.bot("lead-bot", role="chief")
+        self.assertIsNotNone(self.agent("helper")["protected_at"])
+        self.b.req("PUT", "/bots/lead-bot", {"role": "project"})
+        self.b.req("PUT", "/bus/agents/helper", {"wake": "tmux", "orchestrator": "polisher"}, expect=409)
+
+    def test_startup_marks_legacy_manager_agents(self):
+        """Rows from before the mark (or the alert agent of an older environment) are marked when the backend starts."""
+        self.api.s.run("UPDATE agents SET kind = 'human', protected_at = NULL WHERE name = 'polisher'")
+        self.bus.mark_existing_managers()
+        self.api.s.run("UPDATE agents SET kind = 'orchestrator' WHERE name = 'polisher'")   # e.g. a later env change
+        self._worker_token("polisher", expect=404)
+        self.assertIsNone(beat(self.b, "polisher")["message"])
+
+    def test_former_alert_agent_still_needs_a_new_worker_name(self):
+        self.bus.alert_agent = "polisher"
+        self.bus.mark_existing_managers()
+        self.bus.alert_agent = "chief"
+        self._worker_token("polisher", expect=404)
+        error = self.b.req("PUT", "/bus/agents/polisher", {"wake": "tmux", "orchestrator": "polisher"}, expect=409)
+        self.assertIn("former alert agents", error["error"])
+        self.assertIn("register a new agent name", error["error"])
+
+    def test_late_receipt_stops_repair_only_for_the_copy_offered_on_that_route(self):
+        self.add_orch("helper")
+        message = self.send("chief", 201, to="polisher", body="route change")
+        self.age(message["id"], 60)
+        legacy_reply = beat(self.b, "polisher")["message"]
+        self.assertNotIn("receipt_key", legacy_reply)
+        offered = beat(self.b, "polisher", worker_receipt_keys=True)["message"]
+        self.assertEqual(legacy_reply["id"], offered["id"])
+        self.assertEqual(beat(self.b, "polisher", worker_receipt_keys=True)["message"]["receipt_key"], offered["receipt_key"])
+        self.b.req("PUT", "/bus/agents/polisher", {"orchestrator": "helper"})
+        self.assertNotIn("tmux_repaired", self.flush(1))
+        self.assertFalse(self.bus.tmux_enqueue(self.msg(message["id"]), self.agent("polisher")))
+        self.assertIsNone(beat(self.b, "polisher")["message"])
+        for route, key in (("helper", offered["receipt_key"]), ("polisher", None), ("polisher", "0" * 32)):
+            self.assertIsNone(beat(self.b, route, delivered_message_id=offered["id"], delivered_receipt_key=key)["message"])
+            self.assertEqual(self.msg(message["id"])["state"], "queued")
+        for _ in range(2):
+            beat(self.b, "polisher", delivered_message_id=offered["id"], delivered_receipt_key=offered["receipt_key"])
+        self.assertEqual(self.msg(message["id"])["state"], "delivered")
+        self.assertEqual(len(self.rows("SELECT id FROM bus_attempts WHERE message_id = ?", message["id"])), 1)
+        self.assertNotIn("tmux_repaired", self.flush(180))
+        self.assertIsNone(beat(self.b, "helper")["message"])
+        self.assertEqual(len(self.get("/orchestrators/polisher/quarantined")["messages"]), 1)
+
+    def test_unoffered_and_expired_copies_do_not_stop_repair(self):
+        self.add_orch("helper")
+        first = self.send("chief", 201, to="polisher", body="offered")
+        second = self.send("chief", 201, to="polisher", body="not offered")
+        offered = beat(self.b, "polisher", worker_receipt_keys=True)["message"]
+        unoffered = self.rows("SELECT id FROM orchestrator_messages WHERE bus_message_id = ?", second["id"])[0]["id"]
+        self.b.req("PUT", "/bus/agents/polisher", {"orchestrator": "helper"})
+        beat(self.b, "polisher", delivered_message_id=unoffered, delivered_receipt_key=offered["receipt_key"])
+        self.assertEqual(self.msg(second["id"])["state"], "queued")
+        self.assertTrue(self.bus.tmux_enqueue(self.msg(second["id"]), self.agent("polisher")))
+        self.api.s.run("UPDATE orchestrator_messages SET quarantined_at = ? WHERE id = ?", self.t0 - 90, offered["id"])
+        self.age(first["id"], 60)
+        self.assertEqual(self.flush(1)["tmux_repaired"], 1)
+        beat(self.b, "polisher", delivered_message_id=offered["id"], delivered_receipt_key=offered["receipt_key"])
+        self.assertEqual(self.msg(first["id"])["state"], "queued")
+        copies = self.rows("SELECT name FROM orchestrator_messages WHERE bus_message_id = ? AND quarantined_at IS NULL", first["id"])
+        self.assertEqual(copies, [{"name": "helper"}])
+
+    def test_late_receipt_cannot_mark_a_now_protected_recipient_delivered(self):
+        self.add_orch("helper")
+        message = self.send("chief", 201, to="polisher", body="route change")
+        offered = beat(self.b, "polisher", worker_receipt_keys=True)["message"]
+        self.b.req("PUT", "/bus/agents/polisher", {"orchestrator": "helper"})
+        self.bus.alert_agent = "polisher"
+        beat(self.b, "polisher", delivered_message_id=offered["id"], delivered_receipt_key=offered["receipt_key"])
+        self.assertEqual(self.msg(message["id"])["state"], "queued")
+        self.assertIsNone(beat(self.b, "helper", worker_receipt_keys=True)["message"])
+
+    def test_startup_quarantines_legacy_unlinked_messages_on_retired_protected_routes(self):
+        store = self.api.s
+        store.run("DELETE FROM meta WHERE key = 'bus_retired_route_quarantine_v1'")
+        store.run("UPDATE agents SET kind = 'human', retired_at = ? WHERE name = 'polisher'", self.t0)
+        self.add_orch("helper")
+        store.run("UPDATE agents SET wake = 'tmux', orchestrator = 'helper', retired_at = ? WHERE name = 'quiet'", self.t0)
+
+        def legacy_message(route, at, text, delivered_at=None):
+            return store.run("INSERT INTO orchestrator_messages(name, at, sender, text, delivered_at) VALUES(?,?,?,?,?)",
+                             route, at, "admin", text, delivered_at).lastrowid
+
+        older = legacy_message("polisher", self.t0 - 1, "old held message")
+        boundary = legacy_message("polisher", self.t0, "same second as retirement")
+        newer = legacy_message("polisher", self.t0 + 1, "after retirement")
+        delivered = legacy_message("polisher", self.t0 - 2, "already delivered", self.t0 - 1)
+        ordinary = legacy_message("helper", self.t0 - 1, "ordinary route")
+
+        sb.Backend(store, self.api.public_url, self.api.keys)
+
+        self.assertIsNotNone(self.agent("polisher")["protected_at"])
+        self.assertEqual(beat(self.b, "polisher")["message"]["id"], newer)
+        for mid in (older, boundary):
+            self.assertEqual(beat(self.b, "polisher", delivered_message_id=mid)["message"]["id"], newer)
+            self.assertIsNone(store.one("SELECT delivered_at FROM orchestrator_messages WHERE id = ?", mid)["delivered_at"])
+        self.assertEqual(beat(self.b, "helper")["message"]["id"], ordinary)
+        held = self.get("/orchestrators/polisher/quarantined")["messages"]
+        self.assertEqual({row["id"]: row["text"] for row in held},
+                         {older: "old held message", boundary: "same second as retirement"})
+        self.assertIsNone(store.one("SELECT quarantined_at FROM orchestrator_messages WHERE id = ?", delivered)["quarantined_at"])
+
+        self.assertIsNone(beat(self.b, "polisher", delivered_message_id=newer)["message"])
+        self.b.req("PUT", "/bus/agents/helper", {"kind": "orchestrator", "wake": "tmux", "orchestrator": "helper"}, expect=201)
+        store.run("UPDATE agents SET kind = 'human' WHERE name = 'helper'")
+        self.b.req("DELETE", "/bus/agents/helper")
+        after_retire = legacy_message("helper", self.agent("helper")["retired_at"], "new message within retirement second")
+        sb.Backend(store, self.api.public_url, self.api.keys)
+        self.assertEqual(beat(self.b, "helper")["message"]["id"], after_retire)
+
+    def test_quarantined_messages_are_counted_readable_by_admin_and_survive_delete(self):
+        private, copy, unlinked = self._held_rows()
+        self.api.s.run("UPDATE agents SET kind = 'human' WHERE name = 'polisher'")
+        self.assertEqual(self.b.req("DELETE", "/bus/agents/polisher")["quarantined"], 2)
+        self.assertEqual(self.b.req("GET", "/orchestrators/polisher")["quarantined_messages"], 2)
+        ev = [e for e in self.b.req("GET", "/orchestrators/polisher")["events"] if e["type"] == "messages-quarantined"]
+        self.assertEqual(len(ev), 1)
+        self.assertNotIn("private plan", ev[0]["text"])
+        q = self.b.req("GET", "/orchestrators/polisher/quarantined")["messages"]
+        self.assertEqual([(x["id"], x["bus_message_id"]) for x in q], [(copy, private), (unlinked, None)])
+        self.assertEqual(q[1]["text"], "older unlinked message")
+        for tok in (self.tok["chief"], WORKER):
+            self.assertIn(self.b.call("GET", "/orchestrators/polisher/quarantined", tok=tok)[0], (401, 403, 404))
+        self.b.req("POST", "/orchestrators/polisher/stop")
+        beat(self.b, "polisher", state="stopped")
+        self.b.req("POST", "/orchestrators/polisher/delete")
+        q = self.b.req("GET", "/orchestrators/polisher/quarantined")["messages"]
+        self.assertEqual([x["id"] for x in q], [copy, unlinked], "an orchestrator delete keeps them")
+        self.b.req("POST", f"/orchestrators/polisher/quarantined/{unlinked}/discard")
+        self.b.req("POST", f"/orchestrators/polisher/quarantined/{unlinked}/discard", expect=404)
+        self.assertEqual([x["id"] for x in self.b.req("GET", "/orchestrators/polisher/quarantined")["messages"]], [copy])
+        self.assertEqual(self.msg(private)["state"], "queued")
+
+    def test_manual_sweep_preserves_legacy_rows_from_an_unrecognizable_retired_route(self):
+        store = self.api.s
+        cutoff = self.t0 - 10
+        store.run("UPDATE agents SET retired_at = ? WHERE name = 'polisher'", cutoff - 1)
+
+        def queue(name, at, text, delivered=None):
+            return store.run("INSERT INTO orchestrator_messages(name, at, sender, text, delivered_at) VALUES(?,?,?,?,?)",
+                             name, at, "admin", text, delivered).lastrowid
+
+        old = queue("polisher", cutoff - 1, "older unlinked message")
+        newer = queue("polisher", cutoff, "at the cutoff")
+        queue("polisher", cutoff - 2, "already typed", delivered=cutoff - 1)
+        queue("helper", cutoff - 2, "another route")
+        self.b.req("PUT", "/bus/agents/replacement", {"kind": "orchestrator", "wake": "tmux", "orchestrator": "polisher"}, expect=201)
+        linked = self.send("chief", 201, to="replacement", body="linked")
+        store.run("UPDATE orchestrator_messages SET at = ? WHERE bus_message_id = ?", cutoff - 2, linked["id"])
+        path = "/orchestrators/polisher/quarantine"
+        for before in (None, True, str(cutoff), 0, self.t0 + 100, 10**40):
+            self.b.req("POST", path, {"before": before}, expect=400)
+        for tok in (self.tok["chief"], WORKER):
+            self.assertIn(self.b.call("POST", path, {"before": cutoff}, tok=tok)[0], (401, 403, 404))
+        result = subprocess.run([sys.executable, os.path.join(SERVER, "swarmctl"), "orchestrator", "quarantine", "polisher",
+                                 "--before", str(cutoff), "--json"], capture_output=True, text=True, timeout=10,
+                                env={**os.environ, "SWARM_URL": self.b.base, "SWARM_TOKEN_FILE": os.path.join(self.b.tmp, "admin")})
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(json.loads(result.stdout), {"name": "polisher", "quarantined": 1})
+        self.assertEqual(self.b.req("POST", path, {"before": cutoff})["quarantined"], 0)
+        self.assertEqual(beat(self.b, "polisher")["message"]["id"], newer)
+        self.assertIn("linked", beat(self.b, "polisher", delivered_message_id=newer)["message"]["text"])
+        rows = self.get("/orchestrators/polisher/quarantined")["messages"]
+        self.assertEqual([(row["id"], row["text"]) for row in rows], [(old, "older unlinked message")])
+
+    def test_deleting_an_orchestrator_keeps_rows_a_protected_agent_holds_back(self):
+        _, _, unlinked = self._held_rows()
+        self.api.s.run("UPDATE agents SET kind = 'human' WHERE name = 'polisher'")
+        self.b.req("POST", "/orchestrators/polisher/stop")
+        beat(self.b, "polisher", state="stopped")
+        self.b.req("POST", "/orchestrators/polisher/delete")
+        q = self.b.req("GET", "/orchestrators/polisher/quarantined")["messages"]
+        self.assertIn(unlinked, [x["id"] for x in q])
+        self.add_orch("polisher")   # re-created with the same name: still kept, still never served
+        self.assertIn(unlinked, [x["id"] for x in self.b.req("GET", "/orchestrators/polisher/quarantined")["messages"]])
+        self.assertIsNone(beat(self.b, "polisher")["message"])
+        self.assertEqual(self.b.call("POST", "/orchestrators/polisher/quarantined/99999999999999999999/discard")[0], 404)
+
+    def test_retiring_an_ordinary_agent_keeps_unlinked_rows_and_quarantines_its_copies(self):
+        mid = self.send("chief", expect=201, to="polisher", body="for the pane")["id"]
+        copy = self.om_rows()[0]["id"]
+        self.b.req("DELETE", "/bus/agents/polisher")
+        self.assertIsNotNone(self.api.s.one("SELECT quarantined_at FROM orchestrator_messages WHERE id = ?", copy)["quarantined_at"])
+        out = self.b.req("POST", "/orchestrators/polisher/messages", {"text": "unlinked"})
+        self.assertEqual(beat(self.b, "polisher")["message"]["id"], out["id"])
+        self.assertEqual(self.msg(mid)["state"], "queued")
+
+    def test_retired_protected_agent_does_not_block_unlinked_admin_messages(self):
+        self.api.s.run("UPDATE agents SET kind = 'human' WHERE name = 'polisher'")
+        self.b.req("DELETE", "/bus/agents/polisher")
+        out = self.b.req("POST", "/orchestrators/polisher/messages", {"text": "first"})
+        self.assertNotIn("bus_id", out)
+        self.assertEqual(beat(self.b, "polisher")["message"]["id"], out["id"])
+        self.assertIsNone(beat(self.b, "polisher", delivered_message_id=out["id"])["message"])
+        self.b.req("POST", "/orchestrators/polisher/messages", {"text": "next"})
+
+    def test_admin_message_mirrors_to_first_eligible_agent_not_manager_or_poll_agent(self):
+        for name, wake in (("aa-manager", "tmux"), ("bb-poll", "poll")):
+            self.b.req("PUT", f"/bus/agents/{name}", {"kind": "orchestrator", "wake": wake,
+                                                     "orchestrator": "polisher"}, expect=201)
+        self.api.s.run("UPDATE agents SET kind = 'human' WHERE name = 'aa-manager'")
+        out = self.b.req("POST", "/orchestrators/polisher/messages", {"text": "for the pane"})
+        self.assertEqual(self.msg(out["bus_id"])["recipient"], "polisher")
+        self.assertEqual(beat(self.b, "polisher")["message"]["id"], out["id"])
+        self.assertIsNone(beat(self.b, "polisher", delivered_message_id=out["id"])["message"])
+        self.assertEqual(self.msg(out["bus_id"])["state"], "delivered")
+
+    def test_admin_message_to_protected_route_is_refused_without_queueing(self):
+        self.api.s.run("UPDATE agents SET kind = 'human' WHERE name = 'polisher'")
+        self.b.req("POST", "/orchestrators/polisher/messages", {"text": "for the pane"}, expect=409)
+        self.assertEqual(self.rows("SELECT * FROM orchestrator_messages"), [])
+        self.assertEqual(self.count(), 0)
+
+    def test_wrong_queue_copy_cannot_ride_or_ack_and_rebinding_gets_a_fresh_copy(self):
+        self.add_orch("second")
+        mid = self.send("chief", expect=201, to="polisher", body="move me")["id"]
+        stale_route = self.agent("polisher")
+        old = self.om_rows()[0]["id"]
+        wrong = self.api.s.run("INSERT INTO orchestrator_messages(name, at, sender, text, bus_message_id) VALUES(?,?,?,?,?)",
+                               "second", self.t0, "chief", "move me", mid).lastrowid
+        self.assertIsNone(beat(self.b, "second", delivered_message_id=wrong)["message"])
+        self.assertEqual(self.msg(mid)["state"], "queued")
+
+        self.b.req("PUT", "/bus/agents/polisher", {"orchestrator": "second"})
+        self.bus.tmux_enqueue(self.msg(mid), stale_route)
+        self.assertEqual([row["id"] for row in self.om_rows()], [old, wrong])
+        self.assertIsNone(beat(self.b, "polisher", delivered_message_id=old)["message"])
+        self.flush(MIN)
+        fresh = beat(self.b, "second", delivered_message_id=wrong)["message"]["id"]
+        self.assertNotIn(fresh, (old, wrong))
+        self.assertEqual(self.msg(mid)["state"], "queued")
+        self.assertIsNone(beat(self.b, "second", delivered_message_id=fresh)["message"])
+        self.assertEqual(self.msg(mid)["state"], "delivered")
+
 
 class ExpiryTest(BusCase):
     def test_poll_and_tmux_messages_expire_after_24h_and_are_never_typed(self):
-        a = self.send("clozy", expect=201, to="gil", body="for gil")["id"]
-        b = self.send("clozy", expect=201, to="polisher", body="for polisher")["id"]
-        c = self.send("clozy", expect=201, to="chief", body="for chief")["id"]
+        a = self.send("shopbot", expect=201, to="owner1", body="for owner1")["id"]
+        b = self.send("shopbot", expect=201, to="polisher", body="for polisher")["id"]
+        c = self.send("shopbot", expect=201, to="chief", body="for chief")["id"]
         self.flush(DAY - 60)
         self.assertEqual(self.rows("SELECT * FROM bus_messages WHERE state = 'failed'"), [])
         self.flush(DAY + 60)
-        failed = self.rows("SELECT * FROM bus_messages WHERE state = 'failed' AND sender = 'clozy' ORDER BY id")
-        self.assertEqual([m["recipient"] for m in failed], ["gil", "polisher", "chief"])
+        failed = self.rows("SELECT * FROM bus_messages WHERE state = 'failed' AND sender = 'shopbot' ORDER BY id")
+        self.assertEqual([m["recipient"] for m in failed], ["owner1", "polisher", "chief"])
         self.assertTrue(all(m["last_error"] == "not picked up within 24 hours; expired" for m in failed))
         self.assertEqual(self.rows("SELECT * FROM orchestrator_messages WHERE bus_message_id = ? AND delivered_at IS NULL", b), [])
         self.assertEqual(beat(self.b, "polisher", state="running")["message"], None)   # never typed
         to_chief = self.alerts("recipient = 'chief'")
         self.assertTrue(to_chief and all("unreachable" in m["body"] for m in to_chief), [m["body"] for m in to_chief])
-        self.assertGreaterEqual(len(self.alerts("recipient = 'clozy'")), 1)   # the sender is told too
+        self.assertGreaterEqual(len(self.alerts("recipient = 'shopbot'")), 1)   # the sender is told too
         self.assertEqual((a, c), (a, c))
 
     def test_expiry_never_touches_delivered_read_leased_or_in_flight(self):
-        mk = lambda body: self.send("clozy", expect=201, to="chief", body=body)["id"]  # noqa: E731
+        mk = lambda body: self.send("shopbot", expect=201, to="chief", body=body)["id"]  # noqa: E731
         dele, read, flight, lease, plain = mk("delivered"), mk("read"), mk("inflight"), mk("leased"), mk("plain")
         self.api.s.run("UPDATE bus_messages SET created_at = ?", self.t0 - 30 * HOUR)
         self.api.s.run("UPDATE bus_messages SET delivered_at = ? WHERE id = ?", self.t0, dele)   # race: delivered_at set, state not yet moved
@@ -649,14 +997,14 @@ class ExpiryTest(BusCase):
         self.assertEqual(st[plain], "failed")
 
     def test_expire_message_is_conditional_on_the_row_state(self):
-        mid = self.send("clozy", expect=201, to="chief", body="x")["id"]
+        mid = self.send("shopbot", expect=201, to="chief", body="x")["id"]
         row = self.msg(mid)
         self.get("/bus/inbox", "chief")   # delivered meanwhile
         self.assertFalse(self.bus.expire_message(row, self.t0 + 2 * DAY))
         self.assertEqual(self.msg(mid)["state"], "delivered")
 
     def test_expired_held_messages_fail_and_never_ride_along(self):
-        old = self.send("chief", expect=201, to="clozy", body="old")["id"]
+        old = self.send("chief", expect=201, to="shopbot", body="old")["id"]
         self.age(old, 25 * HOUR)
         self.flush()
         m = self.msg(old)
@@ -664,14 +1012,14 @@ class ExpiryTest(BusCase):
         self.assertEqual(self.posts, [])
 
     def test_expired_urgent_realerts_the_sender(self):
-        out = self.send("clozy", expect=201, to="polisher", body="now!", urgent=True)["id"]
+        out = self.send("shopbot", expect=201, to="polisher", body="now!", urgent=True)["id"]
         self.flush(6 * MIN)
-        self.assertEqual([a["client_msg_id"] for a in self.alerts("recipient = 'clozy'")], [f"urgent:{out}"])
+        self.assertEqual([a["client_msg_id"] for a in self.alerts("recipient = 'shopbot'")], [f"urgent:{out}"])
         self.assertTrue(self.msg(out)["alerted_at"])
         self.flush(25 * HOUR)
         m = self.msg(out)
         self.assertEqual(m["state"], "failed")
-        self.assertEqual(sorted(a["client_msg_id"] for a in self.alerts("recipient = 'clozy'")), sorted([f"urgent:{out}", f"failed:{out}"]))
+        self.assertEqual(sorted(a["client_msg_id"] for a in self.alerts("recipient = 'shopbot'")), sorted([f"urgent:{out}", f"failed:{out}"]))
         self.assertEqual(self.rows("SELECT * FROM orchestrator_messages WHERE bus_message_id = ? AND delivered_at IS NULL", out), [])
 
 
@@ -680,12 +1028,12 @@ class ReachabilityTest(BusCase):
         return self.send(who, expect=201, to=to, body=body, **kw).get("warning")
 
     def test_poll_agent_unseen(self):
-        w = self.warn("quiet", "gil", "a")
-        self.assertRegex(w, r"^gil is unreachable: has not checked in.*Stored; it will be delivered when gil is reachable\.$")
-        self.get("/bus/agents", "gil")
-        self.assertIsNone(self.warn("quiet", "gil", "b"))
-        self.api.s.run("UPDATE agents SET last_seen_at = ? WHERE name = 'gil'", self.t0 - 11 * MIN)
-        self.assertIsNotNone(self.warn("quiet", "gil", "c"))
+        w = self.warn("quiet", "owner1", "a")
+        self.assertRegex(w, r"^owner1 is unreachable: has not checked in.*Stored; it will be delivered when owner1 is reachable\.$")
+        self.get("/bus/agents", "owner1")
+        self.assertIsNone(self.warn("quiet", "owner1", "b"))
+        self.api.s.run("UPDATE agents SET last_seen_at = ? WHERE name = 'owner1'", self.t0 - 11 * MIN)
+        self.assertIsNotNone(self.warn("quiet", "owner1", "c"))
         self.assertEqual(self.count(), 3)   # always stored
 
     def test_orchestrator_reasons(self):
@@ -706,20 +1054,20 @@ class ReachabilityTest(BusCase):
         self.assertRegex(self.warn("chief", "polisher"), r"orchestrator not found")
 
     def test_webhook_reasons(self):
-        self.api.s.run("UPDATE bots SET notify_url = NULL WHERE id = 'clozy-bot'")
-        self.assertRegex(self.warn("chief", "clozy", "g", urgent=True), r"no valid notify_url")
-        self.api.s.run("UPDATE bots SET notify_url = ? WHERE id = 'clozy-bot'", HOOK)
+        self.api.s.run("UPDATE bots SET notify_url = NULL WHERE id = 'shopbot-bot'")
+        self.assertRegex(self.warn("chief", "shopbot", "g", urgent=True), r"no valid notify_url")
+        self.api.s.run("UPDATE bots SET notify_url = ? WHERE id = 'shopbot-bot'", HOOK)
         self.api.s.run("DELETE FROM bus_attempts")
         self.api.s.run("UPDATE bus_messages SET state = 'delivered'")
         self.status = 502
         for body in ("h", "i", "j"):   # one failed attempt each
-            self.assertIsNone(self.warn("chief", "clozy", body, urgent=True))
+            self.assertIsNone(self.warn("chief", "shopbot", body, urgent=True))
             self.flush()
-        w = self.warn("chief", "clozy", "k", urgent=True)
+        w = self.warn("chief", "shopbot", "k", urgent=True)
         self.assertRegex(w, r"last 3 webhook attempts failed \(latest: HTTP 502\)")
         self.status = 200
         self.flush(70)   # a success clears it
-        self.assertIsNone(self.warn("chief", "clozy", "l", urgent=True))
+        self.assertIsNone(self.warn("chief", "shopbot", "l", urgent=True))
 
     def test_alert_agent_told_after_15_minutes_once_per_hour(self):
         self.b.req("PUT", "/bus/agents/idle", {"kind": "service", "wake": "poll"}, expect=201)   # never checks in
@@ -737,20 +1085,20 @@ class ReachabilityTest(BusCase):
         self.assertEqual(len(self.alerts("recipient = 'chief'")), 2)   # next hour: again
 
     def test_recovery_clears_the_episode(self):
-        self.warn("gil", "quiet")
+        self.warn("owner1", "quiet")
         self.assertTrue(self.agent("quiet")["unreachable_since"])
         self.get("/bus/agents", "quiet")
         self.flush(60)
         self.assertIsNone(self.agent("quiet")["unreachable_since"])
 
     def test_human_agents_never_alert_or_escalate(self):
-        self.api.s.run("UPDATE agents SET last_seen_at = ? WHERE name = 'gil'", self.t0 - 5 * HOUR)
-        self.warn("polisher", "gil", "fyi")
+        self.api.s.run("UPDATE agents SET last_seen_at = ? WHERE name = 'owner1'", self.t0 - 5 * HOUR)
+        self.warn("polisher", "owner1", "fyi")
         self.flush(20 * MIN)
         self.flush(4 * HOUR)
         self.assertEqual(self.alerts(), [])
         self.assertEqual(self.rows("SELECT * FROM notices WHERE key LIKE 'alert:bus%'"), [])
-        g = self.agent("gil")
+        g = self.agent("owner1")
         self.assertEqual((g["unreachable_since"], g["alerted_at"], g["escalated_at"]), (None, None, None))
 
     def test_reachability_function(self):
@@ -762,38 +1110,38 @@ class ReachabilityTest(BusCase):
 
 class AlertTest(BusCase):
     def test_urgent_undelivered_after_5_minutes_alerts_the_sender_and_never_loops(self):
-        out = self.send("clozy", expect=201, to="polisher", body="now!", urgent=True)["id"]
+        out = self.send("shopbot", expect=201, to="polisher", body="now!", urgent=True)["id"]
         self.flush(60)
         self.assertEqual(self.alerts(), [])
         self.flush(6 * MIN)
         al = self.alerts()
-        self.assertEqual((len(al), al[0]["client_msg_id"], al[0]["recipient"]), (1, f"urgent:{out}", "clozy"))
+        self.assertEqual((len(al), al[0]["client_msg_id"], al[0]["recipient"]), (1, f"urgent:{out}", "shopbot"))
         self.assertRegex(al[0]["body"], f"Urgent message #{out} to polisher .* still undelivered after 5 minutes")
         self.flush(20 * MIN)
         self.assertEqual(len(self.alerts()), 1)
 
     def test_failed_message_alerts_sender_with_failed_key(self):
-        out = self.send("clozy", expect=201, to="gil", body="x")["id"]
+        out = self.send("shopbot", expect=201, to="owner1", body="x")["id"]
         self.api.s.run("UPDATE bus_messages SET state = 'failed', last_error = 'boom' WHERE id = ?", out)
         self.flush()
-        al = self.alerts("recipient = 'clozy'")
+        al = self.alerts("recipient = 'shopbot'")
         self.assertEqual([a["client_msg_id"] for a in al], [f"failed:{out}"])
-        self.assertRegex(al[0]["body"], f"#{out} to gil .* failed: boom")
+        self.assertRegex(al[0]["body"], f"#{out} to owner1 .* failed: boom")
         self.assertTrue(al[0]["urgent"])
         self.flush(10)
-        self.assertEqual(len(self.alerts("recipient = 'clozy'")), 1)
+        self.assertEqual(len(self.alerts("recipient = 'shopbot'")), 1)
 
     def test_alert_to_a_retired_or_unknown_sender_is_skipped(self):
-        out = self.send(ADMIN, to="gil", body="x", **{"from": "ghost-sender"})
+        out = self.send(ADMIN, to="owner1", body="x", **{"from": "ghost-sender"})
         self.assertEqual(out[0], 201)
         self.api.s.run("UPDATE bus_messages SET state = 'failed', last_error = 'x'")
         self.flush()
         self.assertEqual(self.alerts("recipient = 'ghost-sender'"), [])
 
     def test_rejected_alert_enqueue_stays_retryable(self):
-        u = self.send("clozy", expect=201, to="chief", body="urgent", urgent=True)["id"]
+        u = self.send("shopbot", expect=201, to="chief", body="urgent", urgent=True)["id"]
         self.age(u, 10 * MIN)
-        self.fill("clozy", 100)   # the alert to the sender will be rejected with 429
+        self.fill("shopbot", 100)   # the alert to the sender will be rejected with 429
         s1 = self.flush()
         self.assertIsNone(self.msg(u)["alerted_at"])
         self.assertGreaterEqual(s1.get("alertFailures", 0), 1)
@@ -803,16 +1151,16 @@ class AlertTest(BusCase):
         self.assertEqual(len(self.rows("SELECT * FROM bus_messages WHERE client_msg_id = ?", f"urgent:{u}")), 1)
 
     def test_rejected_ops_alert_does_not_use_up_the_hourly_claim(self):
-        self.api.s.run("UPDATE bots SET notify_url = NULL WHERE id = 'clozy-bot'")
-        self.send("gil", expect=201, to="clozy", body="x", urgent=True)
+        self.api.s.run("UPDATE bots SET notify_url = NULL WHERE id = 'shopbot-bot'")
+        self.send("owner1", expect=201, to="shopbot", body="x", urgent=True)
         self.fill("chief", 100, created=self.t0 + 19 * MIN)   # chief (the alert agent) is full: 429
         self.flush(20 * MIN)
-        self.assertIsNone(self.agent("clozy")["alerted_at"])
+        self.assertIsNone(self.agent("shopbot")["alerted_at"])
         self.assertEqual(self.alerts("recipient = 'chief' AND client_msg_id LIKE 'unreachable:%'"), [])
         self.api.s.run("DELETE FROM bus_messages WHERE thread = 'fill'")
         self.flush(21 * MIN)
-        self.assertEqual(len(self.alerts("recipient = 'chief' AND client_msg_id LIKE 'unreachable:clozy:%'")), 1)
-        self.assertTrue(self.agent("clozy")["alerted_at"])
+        self.assertEqual(len(self.alerts("recipient = 'chief' AND client_msg_id LIKE 'unreachable:shopbot:%'")), 1)
+        self.assertTrue(self.agent("shopbot")["alerted_at"])
 
     def test_alert_agent_is_never_alerted_about_itself(self):
         self.api.s.run("UPDATE agents SET last_seen_at = ? WHERE name = 'chief'", self.t0 - HOUR)
@@ -823,11 +1171,11 @@ class AlertTest(BusCase):
     def test_missing_alert_agent_falls_back_to_the_chief_notice(self):
         self.b.bot("cos", role="chief", url="http://127.0.0.1:9/cos")
         self.b.req("DELETE", "/bus/agents/chief")
-        self.api.s.run("UPDATE bots SET notify_url = NULL WHERE id = 'clozy-bot'")
-        self.send("gil", expect=201, to="clozy", body="x", urgent=True)
+        self.api.s.run("UPDATE bots SET notify_url = NULL WHERE id = 'shopbot-bot'")
+        self.send("owner1", expect=201, to="shopbot", body="x", urgent=True)
         self.flush(20 * MIN)
         self.assertEqual(self.alerts("recipient = 'chief'"), [])
-        self.assertTrue(self.rows("SELECT * FROM notices WHERE key LIKE 'alert:bus:unreachable:clozy%'"))
+        self.assertTrue(self.rows("SELECT * FROM notices WHERE key LIKE 'alert:bus:unreachable:shopbot%'"))
 
 
 class RetentionTest(BusCase):
@@ -869,8 +1217,8 @@ class PageTest(BusCase):
         text = html.decode() if isinstance(html, bytes) else str(html)
         self.assertIn("Agent Bus", text)
         self.assertNotIn("<script>alert(1)</script>", text)
-        self.assertIn("clozy", text)
-        for tok in (self.tok["chief"], WORKER, self.tok["clozy"]):
+        self.assertIn("shopbot", text)
+        for tok in (self.tok["chief"], WORKER, self.tok["shopbot"]):
             self.assertEqual(self.b.call("GET", "/bus", tok=tok)[0], 403)
 
     def test_page_without_a_token_is_refused_even_from_loopback(self):

@@ -66,14 +66,29 @@ Switching versions means moving the `current` link, which happens in one step. I
    cat VERSION
    ```
 
-4. Re-run the setup script. It keeps your settings and tokens. Before switching it **drains** the worker (stops it taking new tasks) and waits for running tasks to end, up to `--max-wait` seconds (default an hour). If tasks are still running then, it stops and changes nothing; run it again later.
+4. Before switching to the release that requires card provenance, update your saved nightly memory cleanup routines using section 3
+   of [the routine templates](../templates/routine-prompts.md). Setup does not replace saved routines. Check other saved routines and
+   scripts that file new Waiting or Review Queue cards. Have them send `requester` (who asked), `original_ask` (the request as quoted
+   or summarized), and `serves` (the client, goal, or channel). For chat asks, take these from the conversation. Stage any scripts
+   using the new `swarmctl` flags before the switch and run them only once the new CLI is installed. Missing fields on new standalone
+   cards cause a 400 after the switch; existing cards do not need a backfill. Make scripts check the response and surface failures.
+   After switching, use `sudo journalctl -u swarm-backend.service --grep 'card filing rejected'` to find requests rejected for
+   missing card fields, even if the caller ignored the 400. The log lists the endpoint and missing fields, not the request contents.
+   Fix the routine or script and refile any rejected card that is still needed.
+
+5. Re-run the setup script. It keeps your settings and tokens. Before switching it **drains** the worker (stops it taking new tasks) and waits for running tasks to end, up to `--max-wait` seconds (default an hour). If tasks are still running then, it stops and changes nothing; run it again later.
+
+   For the live work log update, **upgrade the backend before updating separate worker hosts**. If the backend and a worker
+   share a host, update that host first. A new worker needs the backend to advertise work-log support on its claim and
+   acknowledge each batch; without support, notes stay in the task folder and the finish warns if any are pending. If a
+   worker was upgraded first, upgrade the backend before the worker takes new claims; finished tasks don't replay their notes.
 
    ```bash
    sudo bash scripts/setup-worker.sh
    sudo bash /opt/agent-swarm-kit/current/scripts/smoke-test.sh
    ```
 
-5. Compare your `swarm.env` with the new example and add any new settings you want:
+6. Compare your `swarm.env` with the new example and add any new settings you want:
 
    ```bash
    diff /etc/agent-swarm/swarm.env /opt/agent-swarm-kit/current/config/swarm.env.example
@@ -300,7 +315,8 @@ Bots notice friction first. When a bot sees something worth changing in the kit:
 ```bash
 swarmctl waiting add --project agent-swarm-kit --bot MY-BOT-ID --kind deliverable-review \
   --ask "Review this kit improvement?" --rec "Merge it" --link https://github.com/YOUR-ACCOUNT/agent-swarm-kit/pull/N \
-  --key kit-improvement-short-name
+  --key kit-improvement-short-name \
+  --requester HUMAN-OR-BOT --original-ask "WHAT WAS ASKED" --serves agent-swarm-kit
 ```
 
 3. The human reviews, then merges or drops it. A dropped improvement is not filed again.

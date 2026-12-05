@@ -5,6 +5,7 @@ Homebrew, the real Claude and Codex installers, vm_stat on a real Mac. See docs/
 import importlib.machinery
 import importlib.util
 import os
+from pathlib import Path
 import plistlib
 import shutil
 import socket
@@ -13,6 +14,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 KIT = os.path.abspath(os.path.join(HERE, ".."))
@@ -55,6 +57,149 @@ class Helpers(unittest.TestCase):
         self.assertEqual(ax.timeout_command("p", lambda n, path=None: "/x/gtimeout" if n == "gtimeout" else None), "gtimeout")
         self.assertEqual(ax.timeout_command("p", lambda n, path=None: None), "timeout")
 
+    def test_worker_uses_explicit_mac_security_session_and_task_user(self):
+        with mock.patch.object(sys, "platform", "darwin"), mock.patch.object(sw, "AGENT_USER", "swarmtask"), \
+                mock.patch.dict(os.environ, {"SWARM_MAC_TASK_UID": "12345"}):
+            self.assertEqual(sw.as_agent(), [
+                "sudo", "-n", "--", "/bin/launchctl", "asuser", "12345", "/usr/bin/sudo", "-n", "-u", "swarmtask", "--",
+                sw.AGENT_EXEC, "--work", sw.WORK, "--handoff", sw.HANDOFF,
+            ])
+
+    @unittest.skipUnless(sys.platform == "darwin", "uses the macOS Security framework")
+    def test_agent_exec_reports_the_mac_security_session(self):
+        session = subprocess.check_output([sys.executable, ax.__file__, "--mac-session-id"], text=True)
+        self.assertGreater(int(session), 0)
+
+
+class SessionRecheck(unittest.TestCase):
+    """The worker re-checks the task account's UID and security session before every claim (swarm-launchd checks once)."""
+
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        for patcher in (mock.patch.object(sys, "platform", "darwin"), mock.patch.object(sw, "AGENT_USER", "swarmtask"),
+                        mock.patch.dict(os.environ, {"SWARM_MAC_TASK_UID": str(os.getuid())})):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def fake_run(self, publisher="101", task="202", task_exit=0):
+        """subprocess.run stand-in: the publisher probe prints `publisher`; the task probe runs its real /bin/sh check
+        (UID test, then the task agent-exec) with a stub agent-exec that prints `task`."""
+        stub = os.path.join(self.tmp, "agent-exec")
+        with open(stub, "w") as fh:
+            fh.write(f'#!/bin/sh\n[ "$1" = --mac-session-id ] && echo "{task}"; exit {task_exit}\n')
+        os.chmod(stub, 0o755)
+        self.calls = []
+        real_run = subprocess.run
+
+        def run(cmd, **kw):
+            self.calls.append(cmd)
+            if cmd == [os.path.join(sw.HERE, "agent-exec"), "--mac-session-id"]:
+                return subprocess.CompletedProcess(cmd, 0, publisher + "\n", "")
+            prefix = sw.as_agent() + ["exec", ".", "--"]
+            self.assertEqual(cmd[:len(prefix)], prefix)
+            return real_run(cmd[len(prefix):], **kw)
+        return mock.patch.object(sw, "AGENT_EXEC", stub), mock.patch.object(sw.subprocess, "run", run)
+
+    def check(self, **kwargs):
+        exec_patch, run_patch = self.fake_run(**kwargs)
+        with exec_patch, run_patch:
+            return sw.mac_isolation_ok()
+
+    def test_passes_with_task_uid_and_a_different_session(self):
+        self.assertTrue(self.check())
+        self.assertEqual(self.calls[1][:6], ["sudo", "-n", "--", "/bin/launchctl", "asuser", str(os.getuid())])
+
+    def test_fails_when_the_task_shares_the_publisher_session(self):
+        self.assertFalse(self.check(task="101"))
+
+    def test_fails_when_the_task_probe_fails_or_prints_garbage(self):
+        for kwargs in ({"task_exit": 1}, {"task": "not-a-number"}, {"task": "0"}, {"task": ""}, {"publisher": "x"}):
+            with self.subTest(kwargs=kwargs):
+                self.assertFalse(self.check(**kwargs))
+
+    def test_undecodable_or_oversized_probe_output_is_a_failed_probe(self):
+        """Both used to raise ValueError (UnicodeDecodeError; int() past Python's digit limit) out of the check."""
+        for out in (b"\xff\xfe\n", b"9" * 5000 + b"\n", b"9" * 11 + b"\n"):
+            with self.subTest(out=out[:8]):
+                cmd = [sys.executable, "-c", f"import sys; sys.stdout.buffer.write({out!r})"]
+                self.assertIsNone(sw._session_id(cmd))
+        self.assertEqual(sw._session_id([sys.executable, "-c", "print(4242)"]), 4242)
+
+    def test_fails_when_the_job_runs_as_another_uid(self):
+        with mock.patch.dict(os.environ, {"SWARM_MAC_TASK_UID": str(os.getuid() + 1)}):
+            self.assertFalse(self.check())
+
+    def test_no_check_without_a_task_account_or_off_mac(self):
+        with mock.patch.object(sw.subprocess, "run", side_effect=AssertionError("no probe")):
+            with mock.patch.dict(os.environ, {"SWARM_MAC_TASK_UID": ""}):
+                self.assertTrue(sw.mac_isolation_ok())
+            with mock.patch.object(sys, "platform", "linux"):
+                self.assertTrue(sw.mac_isolation_ok())
+
+    def run_loop(self, results, isolation=None, drain=False, projects=None, healthy=True):
+        """Run main() for len(results) claim rounds with mac_isolation_ok returning each result in turn (or calling
+        `isolation`), optionally with the drain file present, healthy() returning `healthy` and SWARM_WORKER_PROJECTS set to `projects`."""
+        calls = []
+
+        class Stop(Exception):
+            pass
+
+        sleeps = iter(range(len(results) - 1))
+
+        def sleep(_):
+            if next(sleeps, None) is None:
+                raise Stop
+
+        def api(method, path, body=None, **kw):
+            calls.append(body)
+            return {"task": None}
+        with mock.patch.object(sw.os, "getuid", return_value=501), mock.patch.object(sw, "stop_leftovers"), \
+                mock.patch.object(sw, "write_state"), mock.patch.object(sw, "healthy", return_value=healthy), \
+                mock.patch.object(sw, "mac_isolation_ok", side_effect=isolation or results), \
+                mock.patch.object(sw, "api", api), mock.patch.object(sw, "PROJECTS", projects), mock.patch.object(sw, "WAKE", False), \
+                mock.patch.object(sw.time, "sleep", sleep), mock.patch.object(sw, "RUNNER_DIR", self.tmp), \
+                mock.patch.object(sw, "DRAIN_FILE", os.path.join(self.tmp, "drain")), mock.patch.object(sw, "log"):
+            if drain:
+                open(os.path.join(self.tmp, "drain"), "w").close()
+            with self.assertRaises(Stop):
+                sw.main()
+            if drain:
+                os.remove(os.path.join(self.tmp, "drain"))
+        return calls
+
+    def test_worker_drains_instead_of_claiming_when_the_check_fails_and_resumes_after(self):
+        calls = self.run_loop([False, True])
+        self.assertEqual(calls[0], {"worker": sw.NAME, "draining": True})
+        self.assertNotIn("draining", calls[1])
+
+    def test_drain_check_ins_keep_the_project_allowlist(self):
+        """The backend stores the allowlist each check-in sends; a drain check-in without it used to clear it."""
+        want = {"worker": sw.NAME, "draining": True, "projects": ["alpha", "beta"]}
+        self.assertEqual(self.run_loop([False, True], projects=" alpha, beta ,")[0], want)
+        self.assertEqual(self.run_loop([None], drain=True, projects="alpha,beta"), [want])
+        self.assertEqual(self.run_loop([True], healthy=False, projects="alpha,beta"), [want])
+        self.assertEqual(self.run_loop([True], projects="alpha,beta")[0], {"worker": sw.NAME, "projects": ["alpha", "beta"]})
+        self.assertEqual(self.run_loop([False])[0], {"worker": sw.NAME, "draining": True})
+
+    def test_broken_probe_output_reports_draining(self):
+        """Undecodable or oversized task-probe output is a failed check, so the worker sends the draining check-in
+        instead of letting ValueError skip it."""
+        bad = UnicodeDecodeError("utf-8", b"\xff", 0, 1, "invalid start byte")
+        for task_probe in (bad, subprocess.CompletedProcess([], 0, "9" * 5000 + "\n", "")):
+            with self.subTest(task_probe=type(task_probe).__name__):
+                def run(cmd, *a, _task=task_probe, **kw):
+                    if cmd == [os.path.join(sw.HERE, "agent-exec"), "--mac-session-id"]:
+                        return subprocess.CompletedProcess(cmd, 0, "101\n", "")
+                    if isinstance(_task, Exception):
+                        raise _task
+                    return _task
+                real_check = sw.mac_isolation_ok
+                # run_loop fakes getuid() as 501, which pwd cannot resolve on Linux CI; take the prefix from the real UID.
+                launch = sw.as_agent()
+                with mock.patch.object(sw.subprocess, "run", run), mock.patch.object(sw, "as_agent", return_value=launch):
+                    calls = self.run_loop([None], isolation=lambda: real_check())
+                self.assertEqual(calls, [{"worker": sw.NAME, "draining": True}])
 
 class SetupScript(unittest.TestCase):
     def setUp(self):
@@ -165,6 +310,7 @@ class SetupScript(unittest.TestCase):
         self.run_setup("--uninstall")
         self.assertEqual(os.listdir(f"{self.home}/Library/LaunchAgents"), [])
 
+    @unittest.skipUnless(sys.platform == "linux", "checks the Linux platform guard")
     def test_refuses_on_linux_without_the_test_switch(self):
         env = {k: v for k, v in self.env.items() if k != "SWARM_MAC_FORCE"}
         r = subprocess.run(["bash", SETUP, "--with-backend"], capture_output=True, text=True, env=env)
@@ -225,6 +371,66 @@ class SingleUserRun(unittest.TestCase):
 
 
 class Wrapper(unittest.TestCase):
+    def isolated_wrapper(self, user=None, probe_exit=0, task_session=202, role="worker"):
+        temp = tempfile.TemporaryDirectory(prefix="swarm-task-test-", dir="/tmp")
+        self.addCleanup(temp.cleanup)
+        root = Path(temp.name)
+        home = root / "publisher"
+        layout = root / "tasks"
+        conf = home / ".config/agent-swarm"
+        tools = home / ".local/bin"
+        kit = home / "kit"
+        for folder in (conf, tools, kit / "server", layout / "libexec", layout / "handoff/inbox", layout / "handoff/outbox"):
+            folder.mkdir(parents=True)
+        (layout / "handoff/outbox").chmod(0o550)
+        for name in ("agent-exec", "run-agent", "swarm_cleanup.py"):
+            (layout / "libexec" / name).touch(mode=0o755)
+        agent_exec = kit / "server/agent-exec"
+        agent_exec.write_text('#!/bin/sh\n[ "$1" = --mac-session-id ] && echo 101\n')
+        agent_exec.chmod(0o755)
+        (conf / "swarm.env").write_text(f"SWARM_RUNNER_DIR={home}/runner\nSWARM_WORKER_TOKEN_FILE={conf}/worker.token\n")
+        (conf / "task-isolation.env").write_text(f"SWARM_AGENT_USER={user or 'swarmtask'}\nSWARM_MAC_TASK_ROOT={layout}\n")
+        for name, script in {
+            "id": 'case "$*" in "-u swarmtask") echo 12345;; "-Gn swarmtask") echo staff;; *) /usr/bin/id "$@";; esac',
+            "sudo": f'printf "%s\\n" "$@" > "{layout}/sudo.args"; echo {task_session}; exit {probe_exit}',
+            "swarm-sync-secrets": 'echo sync',
+            "fakepy": 'printf "%s\\n" "$SWARM_AGENT_USER" "$SWARM_WORK_DIR" "$SWARM_HANDOFF_DIR" '
+                      '"$SWARM_RUN_AGENT" "$SWARM_AGENT_CLEANUP" "$SWARM_BACKUP_DIR"',
+        }.items():
+            path = tools / name
+            path.write_text(f"#!/bin/sh\n{script}\n")
+            path.chmod(0o755)
+        env = dict(os.environ, HOME=str(home), SWARM_MAC_CONF=str(conf), SWARM_MAC_KIT=str(kit),
+                   SWARM_PYTHON=str(tools / "fakepy"))
+        result = subprocess.run([os.path.join(KIT, "server", "macos", "swarm-launchd"), role],
+                                env=env, capture_output=True, text=True)
+        return result, layout
+
+    def test_isolation_routes_worker_and_cleanup_through_separate_account(self):
+        for role in ("worker", "cleanup"):
+            with self.subTest(role=role):
+                result, layout = self.isolated_wrapper(role=role)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                sudo_args = (layout / "sudo.args").read_text().splitlines()
+                self.assertEqual(sudo_args[:18], [
+                    "-n", "--", "/bin/launchctl", "asuser", "12345", "/usr/bin/sudo", "-n", "-u", "swarmtask", "--",
+                    str(layout / "libexec/agent-exec"), "--work", str(layout / "work"),
+                    "--handoff", str(layout / "handoff"), "exec", ".", "--",
+                ])
+                self.assertEqual(result.stdout.splitlines()[-6:], [
+                    "swarmtask", str(layout / "work"), str(layout / "handoff"), str(layout / "libexec/run-agent"),
+                    str(layout / "libexec/swarm_cleanup.py"), str(layout / "backups"),
+                ])
+
+    def test_isolation_rejects_same_user_same_session_and_failed_permission_probe(self):
+        user = subprocess.check_output(["/usr/bin/id", "-un"], text=True).strip()
+        for kwargs in ({"user": user}, {"task_session": 101}, {"probe_exit": 1}):
+            with self.subTest(kwargs=kwargs):
+                result, _ = self.isolated_wrapper(**kwargs)
+                self.assertEqual(result.returncode, 78)
+                self.assertIn("task isolation check failed", result.stderr)
+                self.assertNotIn("sync\n", result.stdout)
+
     def test_wrapper_loads_settings_puts_gnu_tools_first_and_syncs_before_the_runner(self):
         home = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, home, True)

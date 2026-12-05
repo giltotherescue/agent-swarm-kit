@@ -104,7 +104,7 @@ def read_report(report, follow_pointer=True):
 
 
 class EveryOwnerQuestionSurfaces(unittest.TestCase):
-    """Review t20261124160625-b67032: a second owner question in Open questions could go unseen."""
+    """Review finding: a second owner question in Open questions could go unseen."""
 
     def test_writer_rule_requires_pointer(self):
         for rel in ("templates/task-brief.md", "docs/concepts.md"):
@@ -165,7 +165,7 @@ def result_handler_step5(report, task_id, owner_only, call):
 
 
 class DoneReportQuestionsGoToWaiting(unittest.TestCase):
-    """Review t20261124211526-930bcc: /tasks/TASK_ID/answer returns 409 for a done task, so the result
+    """Review finding: /tasks/TASK_ID/answer returns 409 for a done task, so the result
     handler must file owner-only questions on a done report as Waiting items, not task answers."""
 
     def test_step5_forbids_task_answer_and_files_items(self):
@@ -211,10 +211,38 @@ class DoneReportQuestionsGoToWaiting(unittest.TestCase):
         self.assertEqual(out["item"]["status"], "answered")
 
 
+class WithSecretsBoundary(unittest.TestCase):
+    """PR 52 follow-up: each place that recommends with-secrets must say the key is shared by every
+    task on the worker and recommend only keys safe to share with all of them."""
+
+    PLACES = (
+        ("SETUP-WITH-GROKBOT.md", "**A worker task that needs one of their tools.**"),
+        ("docs/which-tool-when.md", "A worker task that needs one of your tools"),
+        ("templates/chief-of-staff.md", "Which tool when"),
+    )
+
+    def test_boundary_stated_where_recommended(self):
+        for rel, head in self.PLACES:
+            text = read(rel)
+            if head.startswith("**"):  # a bold-led paragraph, up to the next blank line
+                m = re.search(re.escape(head) + r".*?(?=\n\n|\Z)", text, re.S)
+                text = m.group(0) if m else None
+            else:
+                text = section(text, head)
+            self.assertIsNotNone(text, rel)
+            body = flat(text)
+            self.assertIn("with-secrets", body, rel)
+            self.assertIn("every task on that worker can use every key", body.lower(), rel)
+            self.assertIn("safe to share with", body, rel)
+
+    def test_secrets_guide_keeps_honest_limit(self):
+        self.assertIn("can use every secret that the worker key can decrypt", flat(read("docs/secrets.md")))
+
+
 class Formatting(unittest.TestCase):
     def test_new_template_sections_wrapped(self):
         for rel, heads in (
-            ("templates/chief-of-staff.md", ("Live calls with the human", "Messages to managers",
+            ("templates/chief-of-staff.md", ("Messages to managers",
                                              "Push work to workers")),
             ("templates/project-bot-brief.md", ("Messages to managers",)),
         ):

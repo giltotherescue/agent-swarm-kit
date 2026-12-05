@@ -16,19 +16,39 @@ import hashlib
 import json
 import re
 import secrets
+import sys
 import time
 
-TYPES = ("decision", "copy", "creative", "social_post", "deliverable", "pr")
+import swarm_autonomy
+
+TYPES = ("decision", "copy", "creative", "social_post", "deliverable", "pr", "fyi")
 OPEN = ("open", "changes_requested")
 ACTIONS = {"approve": "approved", "changes": "changes_requested", "request_changes": "changes_requested", "reject": "rejected"}
 KEY_RE = re.compile(r"^[A-Za-z0-9._:+-]{1,200}$")
 PROJECT_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$")
-FILER_FIELDS = ("type", "title", "ask", "body", "recommendation", "options", "links")
-LIMITS = {"title": 200, "ask": 4000, "body": 100000, "recommendation": 2000}
+FILER_FIELDS = ("type", "title", "ask", "body", "recommendation", "options", "links", "requester", "original_ask", "serves",
+                "kind", "tell", "undo")
+LIMITS = {"title": 200, "ask": 4000, "body": 100000, "recommendation": 2000, "requester": 200, "original_ask": 2000, "serves": 200,
+          "undo": 1000}
 MAX_OPTIONS = 12
 MAX_LINKS = 20
 LIST_MAX = 500
 STALE_MSG = "This item changed since you opened it. Read it again and decide on the current version."
+
+
+CARD_FIELDS = (("requester", "who asked for this (a person, bot or channel)"),
+               ("original_ask", "a quote or short summary of the request that started this"),
+               ("serves", "which client, goal or channel this serves"))
+ORIGINAL_ASK_MAX = 2000
+
+
+def card_filing_errors(values, route):
+    """List missing card fields and log the rejection without including request values."""
+    missing = [(k, why) for k, why in CARD_FIELDS if not isinstance(values.get(k), str) or not values[k].strip()]
+    if missing:
+        names = ", ".join(k for k, _ in missing)
+        print(f"card filing rejected on {route}: missing {names}", file=sys.stderr, flush=True)
+    return [f"{k} is required: {why}" for k, why in missing]
 
 
 def now():
@@ -47,6 +67,38 @@ def content_hash(ask, options, recommendation):
 def row_hash(r):
     return content_hash(r["ask"], json.loads(r["options"] or "[]"), r["recommendation"])
 
+
+# Quick search (agent-control's Review quick search, 2026-12-02): every word of the query must appear, case insensitively
+# (ASCII case folding, as SQLite's lower()), in the item's id, title, ask, body, project, bot or key; title hits rank first.
+SEARCH_FIELDS = ("id", "title", "ask", "body", "project", "bot", "key")
+SEARCH_HAY = " || char(10) || ".join(f"coalesce({f}, '')" for f in SEARCH_FIELDS)
+SEARCH_MAX_WORDS = 12
+SEARCH_DEFAULT = 30
+SEARCH_SCAN = 2000
+
+
+def search_words(q):
+    """The query's words, ASCII-lowercased, at most 12. Empty for no query."""
+    if not isinstance(q, str):
+        return []
+    return [ascii_lower(w) for w in q[:500].split()][:SEARCH_MAX_WORDS]
+
+
+def ascii_lower(s):
+    return "".join(c.lower() if "A" <= c <= "Z" else c for c in s)
+
+
+def search_score(r, words):
+    """Higher is better: the exact id, the whole query in the title, each word in the title, an item still open."""
+    whole = " ".join(words)
+    title = ascii_lower(r["title"] or r["ask"] or "")
+    score = 1000 if ascii_lower(r["id"]) == whole else 0
+    if whole in title:
+        score += 40
+    score += 10 * sum(1 for w in words if w in title)
+    if r["status"] in OPEN:
+        score += 2
+    return score
 
 class ReviewError(Exception):
     def __init__(self, status, message, **extra):
@@ -67,6 +119,8 @@ class Review:
         if who["role"] in ("admin", "chief"):
             return None
         if who["role"] == "agent":
+            if who.get("ids") is not None:  # frozen with the token check (Backend.agent_snapshot)
+                return set(who["ids"])
             a = who["agent"]
             ids = {a["name"]} | {r["alias"] for r in self.s.q("SELECT alias FROM agent_aliases WHERE name = ?", a["name"])}
             if a.get("bot_id"):
@@ -147,7 +201,7 @@ class Review:
         return out
 
     def parse(self, b, cur):
-        """The filer fields after this request: a field left out keeps its stored value, null clears it."""
+        """Omitted fields keep their stored values; null clears a field except for provenance."""
         errors = []
         f = {}
         for k in FILER_FIELDS:
@@ -157,16 +211,32 @@ class Review:
                 f[k] = self._options(b[k], errors)
             elif k == "links":
                 f[k] = self._links(b[k], errors)
-            elif k == "type":
+            elif k in ("type", "kind"):
                 f[k] = b[k]
+            elif k == "tell":
+                f[k] = 1 if b[k] is True else 0 if b[k] in (False, None) else b[k]
             else:
                 f[k] = self._text(b, k, errors)
         f["type"] = f["type"] or "decision"
         if f["type"] not in TYPES:
             errors.append("type must be one of " + ", ".join(TYPES))
         f["options"], f["links"] = f["options"] or [], f["links"] or []
+        # Earned autonomy (docs/earned-autonomy.md): the decision kind, and a Tell filing (done already, with its undo).
+        if f["kind"] is not None and f["kind"] not in swarm_autonomy.KINDS:
+            errors.append("kind must be one of " + ", ".join(swarm_autonomy.KINDS))
+        f["tell"] = f["tell"] or 0
+        if f["tell"] not in (0, 1):
+            errors.append("tell must be true or false")
+        elif f["tell"] and (not f["undo"] or not f["kind"]):
+            errors.append("a Tell filing (tell: true) needs kind and undo (how to undo what was done)")
         if not f["title"] and not f["ask"]:
             errors.append("title or ask is required")
+        if cur:
+            for k, _ in CARD_FIELDS:
+                if f[k] is None:
+                    f[k] = cur[k]
+        else:
+            errors += card_filing_errors(f, "/review/items")
         f["ask"] = f["ask"] or f["title"]
         f["title"] = f["title"] or (f["ask"] or "")[:200]
         if errors:
@@ -185,6 +255,8 @@ class Review:
             errors.append("key is required: 1-200 characters A-Za-z0-9._:+-")
         if errors:
             raise ReviewError(400, "; ".join(errors), errors=errors)
+        if key.lower().startswith(swarm_autonomy.RESERVED_PREFIX):
+            raise ReviewError(403, "keys starting with autonomy: are reserved for the server", code="autonomy_key_reserved")
         bot = self.filer(who, b)
         t = now()
         with self.s.tx():
@@ -198,15 +270,19 @@ class Review:
                     return 200, {"item": self.shape(live, who), "result": "unchanged"}
                 reopened = live["status"] == "changes_requested"
                 self.s.run("UPDATE review_items SET type=?, title=?, ask=?, body=?, recommendation=?, options=?, links=?, status='open',"
-                           " revision = revision + 1, updated_at = ? WHERE id = ?", f["type"], f["title"], f["ask"], f["body"],
-                           f["recommendation"], json.dumps(f["options"]), json.dumps(f["links"]), t, live["id"])
+                           " requester=?, original_ask=?, serves=?, kind=?, tell=?, undo=?, revision = revision + 1, updated_at = ?"
+                           " WHERE id = ?", f["type"], f["title"],
+                           f["ask"], f["body"], f["recommendation"], json.dumps(f["options"]), json.dumps(f["links"]),
+                           f["requester"], f["original_ask"], f["serves"], f["kind"], f["tell"], f["undo"], t, live["id"])
                 iid, result, status = live["id"], "reopened" if reopened else "updated", 200
             else:
                 iid, result, status = "r" + secrets.token_hex(8), "created", 201
                 self.s.run("INSERT INTO review_items(id, project, bot, key, type, title, ask, body, recommendation, options, links,"
-                           " status, revision, previous_item_id, created_at, updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,'open',1,?,?,?)",
+                           " requester, original_ask, serves, status, revision, previous_item_id, created_at, updated_at, kind, tell, undo)"
+                           " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,'open',1,?,?,?,?,?,?)",
                            iid, project, bot, key, f["type"], f["title"], f["ask"], f["body"], f["recommendation"],
-                           json.dumps(f["options"]), json.dumps(f["links"]), latest["id"] if latest else None, t, t)
+                           json.dumps(f["options"]), json.dumps(f["links"]), f["requester"], f["original_ask"], f["serves"],
+                           latest["id"] if latest else None, t, t, f["kind"], f["tell"], f["undo"])
         out = {"item": self.shape(self.s.one("SELECT * FROM review_items WHERE id = ?", iid), who), "result": result}
         if latest and not live and latest["status"] == "rejected":
             out["warning"] = "the previous item for this key was rejected; this re-files it as a new item"
@@ -217,7 +293,9 @@ class Review:
         d = json.loads(r["decision"]) if r["decision"] else None
         return {"id": r["id"], "project": r["project"], "bot": r["bot"], "key": r["key"], "type": r["type"], "title": r["title"],
                 "ask": r["ask"], "body": r["body"], "recommendation": r["recommendation"], "options": json.loads(r["options"] or "[]"),
-                "links": json.loads(r["links"] or "[]"), "status": r["status"], "revision": r["revision"],
+                "links": json.loads(r["links"] or "[]"), "requester": r["requester"], "original_ask": r["original_ask"],
+                "serves": r["serves"], "kind": r.get("kind"), "tell": bool(r.get("tell")), "undo": r.get("undo"),
+                "status": r["status"], "revision": r["revision"],
                 "previous_item_id": r["previous_item_id"], "content_hash": row_hash(r), "decision": d,
                 "delivery": {"state": r["delivery"], "bus_message_id": r["bus_message_id"], "error": r["delivery_error"],
                              "acked_at": r["acked_at"]} if d else None,
@@ -225,7 +303,9 @@ class Review:
 
     def list(self, who, qs):
         where, args = [], []
-        status = qs.get("status") or "open"
+        words = search_words(qs.get("q"))
+        # A search looks across every state unless a status is given; a plain list shows open items.
+        status = qs.get("status") or ("all" if words else "open")
         groups = {"open": ("open",), "changes_requested": ("changes_requested",), "pending": OPEN,
                   "decided": ("approved", "rejected", "changes_requested"), "answered": ("approved", "rejected", "changes_requested"),
                   "approved": ("approved",), "rejected": ("rejected",), "closed": ("closed",)}
@@ -249,11 +329,23 @@ class Review:
         elif qs.get("bot"):
             where.append("lower(bot) = lower(?)")
             args.append(qs["bot"])
+        for w in words:
+            where.append("instr(lower(" + SEARCH_HAY + "), ?) > 0")
+            args.append(w)
         try:
-            lim = max(1, min(int(qs.get("limit") or 200), LIST_MAX))
+            lim = max(1, min(int(qs.get("limit") or (SEARCH_DEFAULT if words else 200)), LIST_MAX))
         except ValueError:
             lim = 200
         sql = "SELECT * FROM review_items" + (" WHERE " + " AND ".join(where) if where else "")
+        if words:
+            # Rank the newest SEARCH_SCAN matches, plus an exact id match however old; `total` counts every match.
+            total = self.s.one("SELECT COUNT(*) AS n FROM (" + sql + ")", *args)["n"]
+            rows = self.s.q(sql + " ORDER BY updated_at DESC, rowid DESC LIMIT ?", *args, SEARCH_SCAN)
+            exact = self.s.one(sql + (" AND " if where else " WHERE ") + "lower(id) = ?", *args, " ".join(words))
+            if exact and all(r["id"] != exact["id"] for r in rows):
+                rows.append(exact)
+            ranked = sorted(rows, key=lambda r: (-search_score(r, words), -(r["updated_at"] or 0), r["id"]))
+            return {"items": [self.shape(r, who) for r in ranked[:lim]], "total": total}
         total = self.s.one("SELECT COUNT(*) AS n FROM (" + sql + ")", *args)["n"]
         rows = self.s.q(sql + " ORDER BY updated_at DESC, rowid DESC LIMIT ?", *args, lim)
         return {"items": [self.shape(r, who) for r in rows], "total": total}
@@ -302,6 +394,11 @@ class Review:
             self.s.run("UPDATE review_items SET status = ?, decision = ?, decided_at = ?, delivery = 'pending', bus_message_id = NULL,"
                        " delivery_error = NULL, acked_at = NULL, updated_at = ? WHERE id = ?",
                        ACTIONS[action], json.dumps(decision), t, t, cur["id"])
+            # Earned autonomy: the ledger row (kind, outcome, ids; never the note) and any level move, in this transaction.
+            try:
+                self.be.autonomy.on_decision(cur, decision, who, t)
+            except swarm_autonomy.AutonomyError as e:
+                raise ReviewError(e.status, e.message, **e.extra)
         self.deliver(cur["id"])
         return {"item": self.shape(self.s.one("SELECT * FROM review_items WHERE id = ?", cur["id"]), who)}
 
@@ -315,6 +412,8 @@ class Review:
         if pointer_only:
             return head + "\n\nThe decision text could not go on the bus; read the full record." + tail
         parts = [head, f"Type: {r['type']} · decided by {d['by']}", f"Title: {r['title']}"]
+        if r.get("tell") and d["action"] == "reject":
+            parts.append(f"Undo asked (this kind dropped one level). How to undo, as you filed it:\n{r.get('undo') or ''}")
         if d.get("option"):
             parts.append(f"Chosen option: {d['option']}")
         if d.get("note"):

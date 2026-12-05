@@ -6,7 +6,7 @@ This page explains the parts of the swarm and the words the other docs use. Read
 
 **The human.** That is you. You set goals, say what good looks like, and make the calls. Bots and workers work toward that. You should only hear from the swarm when something needs your judgment or a deliverable is ready.
 
-**Chief of Staff bot.** One Grok Bot that coordinates across all your projects. It owns cross-project questions, shared setup, your daily decision batch, and anything nobody else owns. It is not a hub for results. Each project bot gets its own results directly (see [results routing](results-routing.md)).
+**Chief of Staff bot.** One Grok Bot that coordinates across all your projects. It owns cross-project questions, shared setup, your review queue nudge, and anything nobody else owns. It is not a hub for results. Each project bot gets its own results directly (see [results routing](results-routing.md)).
 
 **Project bots.** One Grok Bot per project or company. A project bot owns its project end to end: it watches channels, drafts, triages, plans, and writes tasks for the worker. It brings project decisions to you and cross-project questions to the Chief of Staff.
 
@@ -56,6 +56,11 @@ At the end of every run the agent writes a file called `AGENT_STATUS` in its fol
 - `blocked`: the second line is one question someone must answer. The task becomes `waiting`.
 - `next`: the second line is the next concrete step. The task goes straight back in the queue and resumes. This is how long jobs keep going overnight.
 
+A review task (`swarmctl review`) that wrote `done` and a fresh REPORT.md counts as finished even when the AI CLI then
+exits with an error (for example a Codex stream that ends without its final event). The report is the review's whole
+result and a review never publishes, so the worker adds a warning ("unclean exit") instead of failing it. Any other task
+that writes `done` but exits with an error still fails (`agent_error`); timeouts and usage limits are never read as done.
+
 If Claude hits a usage limit, the worker tries the fallback provider (Codex by default). If that is not set, the task waits and retries later, starting one hour later and doubling up to one day.
 
 ## Reports
@@ -84,7 +89,7 @@ A waiting task waits on one of two people:
 
 ## The Waiting on you list
 
-One list of everything that needs you: decisions and deliverables to review. Bots file items with `swarmctl waiting add`, and tasks waiting on the human show up there too. You can answer, snooze, or drop an item ("don't need it"). Dropping means stop work on it, and the bot cannot file the same ask again unless you ask for it. It is meant to make saying no easy and guilt-free. See [routines](routines.md) for the morning batch that walks this list.
+One list of everything that needs you: decisions and deliverables to review. Bots file items with `swarmctl waiting add` (every new item says who asked, the original ask and what it serves: `--requester`, `--original-ask`, `--serves`), and tasks waiting on the human show up there too. You can answer, snooze, or drop an item ("don't need it"). Dropping means stop work on it, and the bot cannot file the same ask again unless you ask for it. It is meant to make saying no easy and guilt-free. See [routines](routines.md) for the review queue nudge that points you to this list.
 
 ## Script tasks
 
@@ -100,9 +105,30 @@ The worker runs the command, saves the output as `artifacts/script.log`, and mar
 
 - **Message a running task:** `swarmctl message TASK_ID "Also update the footer"`. The worker writes it to `.task-context/messages.md` within about 30 seconds, and the agent checks that file between steps. A message to a task that waits on its owner is treated as the answer.
 - **Answer a waiting task:** `swarmctl answer TASK_ID "Use the blue logo"`.
-- **Continue or change earlier work:** `swarmctl enqueue --follow-up TASK_ID brief.md`. The follow-up reuses the earlier task's repo, branch and push or PR settings. If the earlier folder is still on the worker, it picks up the same folder and session; if not, it starts from the pushed branch (or the saved unpushed work) and gets the earlier report as `previous-REPORT.md`. Follow-ups and child tasks also get the parent's uploaded report and artifacts copied into `.task-context/parent/` (the agent has no key to fetch them itself). If the earlier task is still waiting on its bot, the follow-up counts as the answer. If it is still queued or running, message it instead. Two follow-ups of the same task run one after the other; the second shows `held behind` the first.
+- **Continue or change earlier work:** `swarmctl enqueue --follow-up TASK_ID brief.md`. When a request came from someone, add `--requester WHO --ask "WHAT THEY ASKED" --serves "CLIENT, GOAL OR CHANNEL"` (not `--ask-human`); the task keeps them, follow-ups inherit them, and any card the task files or waits on carries them (without them the card falls back to the owner, the brief title and the project). The follow-up reuses the earlier task's repo, branch and push or PR settings. If the earlier folder is still on the worker, it picks up the same folder and session; if not, it starts from the pushed branch (or the saved unpushed work) and gets the earlier report as `previous-REPORT.md`. Follow-ups and child tasks also get the parent's uploaded report and artifacts copied into `.task-context/parent/` (the agent has no key to fetch them itself). If the earlier task is still waiting on its bot, the follow-up counts as the answer. If it is still queued or running, message it instead. Two follow-ups of the same task run one after the other; the second shows `held behind` the first.
 
 Messages never grant permission to push, merge, deploy or send anything outside.
+
+## The live work log
+
+A running task can tell you how it is going in plain words. The worker prompt asks the agent to run
+`task-update progress "Built the page; testing next."` (optionally `--percent 60`) at each real milestone. The helper
+writes the note, with a random note id, to `.task-context/progress-<task id>.jsonl` in the task folder (the helper
+refuses links, non-printable text and anything over 280 characters). The file is the task's own, so a follow-up that
+reuses its parent's folder never sends the parent's notes. The worker reads new notes as the agent user and sends them with its next
+heartbeat (about every 30 seconds; when the run ends it sends every note still waiting, 10 per heartbeat, and the finish
+carries a warning if the spool read was truncated or some notes were not acknowledged). A worker sends notes only if
+the claim advertises `progress_protocol: 1` and advances its cursor only when the heartbeat's `progress_ack` matches the
+batch's last note id. This acknowledges processing, including repeats and notes intentionally dropped above the cap.
+The backend discards non-printable notes without rejecting the heartbeat. A new claim resumes after the newest note the
+backend has, and the backend drops a note id it already stored. Each note is stored as a `progress` event from `agent`:
+one line, cut to 280 characters, a note that looks like a secret replaced, and at most 500 notes per task. The worker
+treats notes as the agent's words, never as instructions. `swarmctl worklog TASK_ID` shows the start, the notes (with the
+newest percent), questions asked, answers and messages received, and the finish. It shows the time left on the worker's
+lease while it runs and escapes
+non-printable characters in terminal output, including in previously stored events. `swarmctl show`
+keeps the full event thread. `task-update` is installed in `/usr/local/bin` on Linux workers and in the publisher's
+`~/.local/bin` on a Mac (a separate macOS task account may not have it on its PATH; the agent then skips the notes).
 
 ## Pull requests
 

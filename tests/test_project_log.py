@@ -79,8 +79,8 @@ class ProjectLogTest(unittest.TestCase):
         self.assertFalse([r for r in sb.ROUTES if r["pattern"].startswith("/log") and r["method"] != "GET" and r["pattern"] != "/log"])
 
     def test_filters(self):
-        self.b.req("POST", "/log", {"project": "site", "kind": "feedback", "summary": "Hero image feels stock", "by": "Gil"}, tok=self.site)
-        self.b.req("POST", "/log", {"project": "site", "kind": "learning", "summary": "Gil prefers real photos"}, tok=self.site)
+        self.b.req("POST", "/log", {"project": "site", "kind": "feedback", "summary": "Hero image feels stock", "by": "owner"}, tok=self.site)
+        self.b.req("POST", "/log", {"project": "site", "kind": "learning", "summary": "The owner prefers real photos"}, tok=self.site)
         self.b.req("POST", "/log", {"project": "site", "kind": "activity", "summary": "Fixed a typo"}, tok=self.site)
         got = self.entries("site", tok=self.site, kind="feedback,learning")
         self.assertEqual({e["kind"] for e in got}, {"feedback", "learning"})

@@ -15,6 +15,9 @@ Usage (all paths are passed by the runner; sudo removes the caller's environment
   agent-exec --work DIR --handoff DIR stop TASK [--grace 20]
   agent-exec --work DIR --handoff DIR stop-all
   agent-exec --work DIR --handoff DIR collect TASK WORKNAME
+  agent-exec --work DIR --handoff DIR progress TASK WORKNAME [--after-id ID]   (JSON: the task's task-update notes after note ID)
+  agent-exec --work DIR --handoff DIR sibling-outbox TASK WORKNAME [--after-id ID]   (JSON: task-siblings promises and notes)
+  agent-exec --work DIR --handoff DIR outbound TASK WORKNAME   (JSON: the task's newest `outbound check` requests)
   agent-exec --work DIR --handoff DIR cleanup TASK
   agent-exec --work DIR --handoff DIR exists WORKNAME
   agent-exec --work DIR --handoff DIR exec WORKNAME [--agent-env FILE] -- COMMAND ARGS...
@@ -44,10 +47,11 @@ import signal
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 import unicodedata
 
-VERSION = "0.8.2"
+VERSION = "0.9.0"
 NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.:-]{0,80}$")
 BRANCH_RE = re.compile(r"^(?!.*\.\.)(?!/)[A-Za-z0-9._/-]{1,200}$")
 MAX_ARTIFACT = 25 * 1024 * 1024
@@ -100,7 +104,7 @@ def clean_env(task=None, timeout=None, agent_env=None, task_env=None):
     if timeout:
         env["SWARM_TASK_TIMEOUT"] = str(timeout)
     for pair in (task_env or "").split(","):
-        # Per-task values from the runner (for example CLOZY_TEST_BASE=origin/main); agent.env below wins.
+        # Per-task values from the runner (for example SHOPBOT_TEST_BASE=origin/main); agent.env below wins.
         k, _, v = pair.partition("=")
         if re.match(r"^[A-Z][A-Z0-9_]*$", k) and not k.startswith("SWARM_") and re.match(r"^[A-Za-z0-9][A-Za-z0-9._/-]*$", v):
             env[k] = v
@@ -114,6 +118,30 @@ def clean_env(task=None, timeout=None, agent_env=None, task_env=None):
                 if re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", k) and not k.startswith("SWARM_"):
                     env[k] = v.strip().strip('"').strip("'")
     return env
+
+
+GH_STRIP_VARS = ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN")
+
+
+def strip_github(env, config_dir):
+    """No GitHub credentials in a task: GH_CONFIG_DIR points at an explicit empty directory (an unset or empty value makes
+    gh fall back to ~/.config/gh, where a single-user worker's sign-in lives), no token variables, and no credential
+    helper for github.com (git's env config; an empty helper resets the list)."""
+    for k in GH_STRIP_VARS:
+        env.pop(k, None)
+    env["GH_CONFIG_DIR"] = config_dir
+    try:
+        count = int(env.get("GIT_CONFIG_COUNT") or "0", 10)
+    except ValueError:
+        die("GIT_CONFIG_COUNT must be a nonnegative integer")
+    if not 0 <= count <= len(env) // 2:
+        die("GIT_CONFIG_COUNT does not match the Git configuration environment")
+    for index in range(count):
+        if not env.get(f"GIT_CONFIG_KEY_{index}") or f"GIT_CONFIG_VALUE_{index}" not in env:
+            die(f"missing Git configuration key or value at index {index}")
+    env[f"GIT_CONFIG_KEY_{count}"] = "credential.https://github.com.helper"
+    env[f"GIT_CONFIG_VALUE_{count}"] = ""
+    env["GIT_CONFIG_COUNT"] = str(count + 1)
 
 
 def user_systemd(env):
@@ -223,16 +251,24 @@ def cmd_prepare(p, task, name, branch, origin, drop_checkpoint=False):
             if NAME_RE.fullmatch(f):
                 copy_in(os.path.join(att, f), os.path.join(ctx, "attachments", f))
     copy_in(os.path.join(inbox, "README"), os.path.join(ctx, "README"))
+    # Earned autonomy: this job's project rules. A reused folder never keeps an older job's rules.
+    rules = os.path.join(ctx, "rules.md")
+    if os.path.lexists(rules):
+        os.remove(rules)
+    copy_in(os.path.join(inbox, "rules.md"), rules)
     par = os.path.join(inbox, "parent")
     if os.path.isdir(par):
         os.makedirs(os.path.join(ctx, "parent"), exist_ok=True)
         for f in os.listdir(par):
             if NAME_RE.fullmatch(f) and ".." not in f:
                 copy_in(os.path.join(par, f), os.path.join(ctx, "parent", f))
-    msg = os.path.join(ctx, "messages.md")
-    if os.path.lexists(msg):
-        os.remove(msg)
-    os.symlink(os.path.join(inbox, "messages.md"), msg)
+    # messages.md, and the sibling list and notes (docs/siblings.md), are the runner's files in this task's inbox. A new task
+    # in a reused folder links to its own, so it never sees the previous task's sibling list or notes.
+    for f in ("messages.md", "siblings.json", "sibling-notes.md"):
+        link = os.path.join(ctx, f)
+        if os.path.lexists(link):
+            os.remove(link)
+        os.symlink(os.path.join(inbox, f), link)
     # A chain cycle gets the last checkpoint as an attachment, so an old CHECKPOINT.md in a reused folder is dropped.
     for stale in ("AGENT_STATUS",) + (("CHECKPOINT.md",) if drop_checkpoint else ()):
         if os.path.lexists(os.path.join(wd, stale)):
@@ -253,18 +289,20 @@ def cmd_run(p, task, name, timeout, scope, require_scope, memory, cpu, agent_env
         path = os.path.join(wd, relative)
         if os.path.lexists(path):
             os.remove(path)
-    cmd = [timeout_command(env["PATH"]), "--kill-after=30", str(int(timeout))] + command
-    if scope:
-        if user_systemd(env):
-            cmd = ["systemd-run", "--user", "--scope", "--quiet", f"--unit=swarm-task-{task}-{int(time.time())}",
-                   "--slice=swarm-tasks.slice", "-p", f"MemoryMax={memory}", "-p", f"CPUQuota={cpu}", "-p", "TasksMax=2048"] + cmd
-        elif require_scope:
-            die("per-task limits could not be applied: no systemd user manager for this user. "
-                "Fix: sudo loginctl enable-linger agent (see docs/troubleshooting.md)", 70)
-    proc = subprocess.Popen(cmd, cwd=wd, env=env, start_new_session=True)
-    with open(p.pidfile(task), "w") as fh:
-        fh.write(str(proc.pid))
-    code = proc.wait()
+    with tempfile.TemporaryDirectory(prefix="swarm-gh-", dir="/tmp") as config_dir:
+        strip_github(env, config_dir)
+        cmd = [timeout_command(env["PATH"]), "--kill-after=30", str(int(timeout))] + command
+        if scope:
+            if user_systemd(env):
+                cmd = ["systemd-run", "--user", "--scope", "--quiet", f"--unit=swarm-task-{task}-{int(time.time())}",
+                       "--slice=swarm-tasks.slice", "-p", f"MemoryMax={memory}", "-p", f"CPUQuota={cpu}", "-p", "TasksMax=2048"] + cmd
+            elif require_scope:
+                die("per-task limits could not be applied: no systemd user manager for this user. "
+                    "Fix: sudo loginctl enable-linger agent (see docs/troubleshooting.md)", 70)
+        proc = subprocess.Popen(cmd, cwd=wd, env=env, start_new_session=True)
+        with open(p.pidfile(task), "w") as fh:
+            fh.write(str(proc.pid))
+        code = proc.wait()
     return 128 - code if code < 0 else code
 
 
@@ -319,6 +357,165 @@ def safe_name(rel):
     name = re.sub(r"[^A-Za-z0-9._-]", "_", rel.replace(os.sep, "__"))
     name = name.lstrip("._-") or "file"
     return name[:120]
+
+
+def read_tail(path, limit):
+    """The last `limit` bytes of a regular file as text, or "" (missing, a link, unreadable)."""
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+    except OSError:
+        return ""
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            return ""
+        os.lseek(fd, max(0, st.st_size - limit), os.SEEK_SET)
+        return os.read(fd, limit).decode("utf-8", errors="replace")
+    except OSError:
+        return ""
+    finally:
+        os.close(fd)
+
+
+PROGRESS_MAX_RECORD = 4096
+PROGRESS_MAX_BYTES = 4 * 1024 * 1024
+PROGRESS_BATCH = 10                # the backend takes at most 10 notes per heartbeat
+NOTE_ID_RE = re.compile(r"^[0-9a-f]{16}$")
+
+
+def progress_file(task):
+    """The task's own spool, written by task-update inside the task folder. Named by task id, so a follow-up that reuses
+    its parent's folder never reads the parent's notes."""
+    return os.path.join(".task-context", f"progress-{check_name(task, 'task id')}.jsonl")
+
+
+def read_spool(path, after_id, parse, max_record=PROGRESS_MAX_RECORD):
+    """Read a JSON-lines spool after the record `after_id`, at most PROGRESS_BATCH records, as
+    {"lines": [...], "last": "<id of the last line read>", "more": false}. `parse(entry)` returns the record's fields
+    or None to skip it. No after_id, or one that is not in the file (a fresh folder after a move), starts at the top; the
+    backend drops records it already has. A scan limit, oversized record or incomplete tail sets `truncated`."""
+    empty = {"lines": [], "last": after_id, "more": False}
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+    except OSError:
+        return empty
+    st = os.fstat(fd)
+    if not stat.S_ISREG(st.st_mode):
+        os.close(fd)
+        return empty
+    notes, found, truncated, discard = [], after_id is None, False, False
+    with os.fdopen(fd, "rb") as spool:
+        size = st.st_size
+        remaining = min(size, PROGRESS_MAX_BYTES)
+        while remaining:
+            raw = spool.readline(min(remaining, max_record))
+            if not raw:
+                truncated = True
+                break
+            remaining -= len(raw)
+            if not raw.endswith(b"\n"):
+                truncated = discard = True
+                continue
+            if discard:
+                discard = False
+                continue
+            try:
+                entry = json.loads(raw.decode("utf-8"))
+            except (ValueError, RecursionError):
+                continue
+            if not isinstance(entry, dict):
+                continue
+            note_id = entry.get("id")
+            if not isinstance(note_id, str) or not NOTE_ID_RE.fullmatch(note_id):
+                continue
+            if not found and note_id == after_id:
+                notes, found = [], True
+                continue
+            line = parse(entry) if len(notes) <= PROGRESS_BATCH else None
+            if line is None:
+                continue
+            notes.append(dict({"id": note_id}, **line))
+            if found and len(notes) > PROGRESS_BATCH:
+                break
+        else:
+            truncated = truncated or size > PROGRESS_MAX_BYTES
+    out = notes[:PROGRESS_BATCH]
+    result = {"lines": out, "last": out[-1]["id"] if out else after_id, "more": len(notes) > PROGRESS_BATCH}
+    if truncated:
+        result["truncated"] = True
+    return result
+
+
+def progress_line(entry):
+    text = entry.get("text")
+    if not isinstance(text, str) or not text.isprintable() or not text.strip():
+        return None
+    line = {"text": " ".join(text.split())[:280]}
+    pct = entry.get("percent")
+    if isinstance(pct, int) and not isinstance(pct, bool) and 0 <= pct <= 100:
+        line["percent"] = pct
+    return line
+
+
+def cmd_progress(p, task, name, after_id):
+    """Print the task's progress notes after the note `after_id` (at most 10) as JSON, for the runner's heartbeat:
+    {"lines": [{"id": "...", "text": "...", "percent": 60}], "last": "<id of the last line read>", "more": false}.
+    Invalid records are skipped (see read_spool)."""
+    print(json.dumps(read_spool(os.path.join(p.wd(name), progress_file(task)), after_id, progress_line)))
+
+
+SIBLING_MAX_RECORD = 16384   # a 1000-character note of non-BMP characters is 12000 bytes once JSON-escaped
+SIBLING_PROMISE_MAX = 500
+SIBLING_MESSAGE_MAX = 1000
+
+
+def sibling_line(entry):
+    kind, text = entry.get("kind"), entry.get("text")
+    if not isinstance(text, str):
+        return None
+    if kind == "promises":
+        text = " ".join(text.split())
+        return {"kind": kind, "text": text} if len(text) <= SIBLING_PROMISE_MAX and (not text or text.isprintable()) else None
+    to = entry.get("to")
+    if kind == "message" and isinstance(to, str) and NAME_RE.fullmatch(to) and text.strip() and len(text) <= SIBLING_MESSAGE_MAX:
+        return {"kind": kind, "to": to, "text": text.strip()}
+    return None
+
+
+def cmd_sibling_outbox(p, task, name, after_id):
+    """Print the promises and notes `task-siblings` queued after record `after_id` (at most 10) as JSON, for the runner:
+    {"lines": [{"id", "kind": "promises"|"message", "text", "to"}], "last", "more"}. The spool
+    .task-context/siblings-TASK.jsonl is named by task id, so a follow-up in its parent's folder never resends the parent's."""
+    path = os.path.join(p.wd(name), ".task-context", f"siblings-{check_name(task, 'task id')}.jsonl")
+    print(json.dumps(read_spool(path, after_id, sibling_line, SIBLING_MAX_RECORD)))
+
+
+OUTBOUND_TAIL = 64 * 1024
+OUTBOUND_BATCH = 10
+OUTBOUND_KINDS = ("send", "publish", "data")
+RID_RE = re.compile(r"^[0-9a-f]{32}$")
+
+
+def cmd_outbound(p, task, name):
+    """Print the task's newest `outbound check` requests (at most 10) as JSON for the runner, which relays each new one with
+    the task's claim (docs/safety.md): {"lines": [{"n", "rid", "kind", "count", "what", "at"}]}. Reads only the last 64 KB of
+    .task-context/outbound-TASK.jsonl (a regular file, never a link); invalid records are skipped."""
+    path = os.path.join(p.wd(name), ".task-context", f"outbound-{check_name(task, 'task id')}.jsonl")
+    out = []
+    for line in read_tail(path, OUTBOUND_TAIL).split("\n"):  # a line cut by the tail is not valid JSON and is skipped
+        try:
+            e = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if not isinstance(e, dict) or not NOTE_ID_RE.fullmatch(str(e.get("n"))) or not RID_RE.fullmatch(str(e.get("rid"))):
+            continue
+        what, count, at = e.get("what"), e.get("count"), e.get("at")
+        if e.get("kind") not in OUTBOUND_KINDS or not isinstance(what, str) or not what.isprintable() or not what.strip():
+            continue
+        if not isinstance(count, int) or isinstance(count, bool) or count < 1 or not isinstance(at, int) or isinstance(at, bool):
+            continue
+        out.append({"n": e["n"], "rid": e["rid"], "kind": e["kind"], "count": count, "what": " ".join(what.split())[:300], "at": at})
+    print(json.dumps({"lines": out[-OUTBOUND_BATCH:]}))
 
 
 def cmd_collect(p, task, name):
@@ -377,6 +574,10 @@ def cmd_collect(p, task, name):
                     manifest.append({"name": uname, "path": rel, "size": st.st_size})
     summary["artifacts"] = manifest
     summary["omitted"] = omitted
+    # The end of the AI CLI's stderr, for the runner's health guard only (a full disk or a CLI that would not start).
+    tail = read_tail(os.path.join(wd, ".task-context", "agent-stderr.log"), 4000)
+    if tail:
+        summary["stderr_tail"] = tail
     # Git: bundle every commit that is not on the remote yet, so nothing is lost and the runner can publish it.
     if os.path.isdir(os.path.join(wd, ".git")):
         head = git(wd, "rev-parse", "HEAD", check=False).stdout.strip()
@@ -987,6 +1188,15 @@ def main(argv):
         elif argv[0] == "--version":
             print(VERSION)
             return 0
+        elif argv[0] == "--mac-session-id" and sys.platform == "darwin":
+            import ctypes
+
+            security = ctypes.CDLL("/System/Library/Frameworks/Security.framework/Security")
+            session = ctypes.c_uint32()
+            if security.SessionGetInfo(ctypes.c_uint32(-1), ctypes.byref(session), None) or not session.value:
+                die("cannot determine the macOS security session")
+            print(session.value)
+            return 0
         else:
             die(f"unknown option {argv[0]}")
     if not argv or not work or not handoff:
@@ -1016,6 +1226,14 @@ def main(argv):
         cmd_stop(p, positional[0], float(opts.get("--grace") or 20))
     elif cmd == "stop-all":
         cmd_stop_all(p)
+    elif cmd == "progress" and len(positional) == 2 and not command:
+        after = opts.get("--after-id") or ""
+        cmd_progress(p, positional[0], positional[1], after if NOTE_ID_RE.match(after) else None)
+    elif cmd == "sibling-outbox" and len(positional) == 2 and not command:
+        after = opts.get("--after-id") or ""
+        cmd_sibling_outbox(p, positional[0], positional[1], after if NOTE_ID_RE.match(after) else None)
+    elif cmd == "outbound" and len(positional) == 2 and not opts and not command:
+        cmd_outbound(p, positional[0], positional[1])
     elif cmd == "collect" and len(positional) == 2:
         cmd_collect(p, positional[0], positional[1])
     elif cmd == "cleanup" and len(positional) == 1 and not opts and not command:

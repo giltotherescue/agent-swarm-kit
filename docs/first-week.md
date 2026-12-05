@@ -114,7 +114,8 @@ Have `website-bot` file a decision (it can only link items to its own tasks):
 
 ```bash
 swarmctl waiting add --project website --bot website-bot --kind decision \
-  --ask "Publish the new pricing page?" --rec "Publish it" --link https://example.com/preview --key pricing-page-v1
+  --ask "Publish the new pricing page?" --rec "Publish it" --link https://example.com/preview --key pricing-page-v1 \
+  --requester Sam --original-ask "Is the pricing page ready to publish?" --serves "website launch goal"
 ```
 
 Then see it and clear it as the human (through the Chief of Staff or the admin token):
@@ -128,6 +129,6 @@ The filing bot is told the answer. A dropped item must not be filed again.
 
 ## Day 7: routines and a usage check
 
-1. Add the morning decision batch and nightly memory cleanup routines ([routines.md](routines.md)).
+1. Add the review queue nudge and nightly memory cleanup routines ([routines.md](routines.md)).
 2. Look back at the week: `sudo swarmctl list --limit 100`, `sudo swarmctl status`, and your Claude and Codex usage pages. Were any bots chatty when nothing changed? Did tasks wait long for answers? Adjust briefs and the model routing table ([model-routing.md](model-routing.md)).
 3. Add a second project bot only when the first one runs smoothly.

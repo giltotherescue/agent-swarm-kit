@@ -1,4 +1,4 @@
-"""with-secrets (CoS 8), check-secrets (Astra 10), swarmctl (Astra 33, 34, 36, CoS 17), review gate (CoS 12), cleanup (Astra 21, CoS 20)."""
+"""with-secrets (CoS 8), check-secrets (review 10), swarmctl (review 33, 34, 36, CoS 17), review gate (CoS 12), cleanup (review 21, CoS 20)."""
 import importlib.machinery
 import importlib.util
 import json

@@ -4,7 +4,7 @@ import unittest
 
 from helpers import Backend  # noqa: F401
 import swarm_gitlink
-from test_bus_notices import NoticeBase, FAKE_SECRET, CLOZY_HOOK
+from test_bus_notices import NoticeBase, FAKE_SECRET, SHOPBOT_HOOK
 
 TOKEN_PATH = "vendor/" + FAKE_SECRET + "/engine"
 FIXTURE = "TOKEN=abcdefgh12345"   # agent-control PR 63's fixture, unchanged
@@ -24,7 +24,7 @@ class BusGitlinkTest(NoticeBase):
         return out.decode() if isinstance(out, bytes) else out if isinstance(out, str) else json.dumps(out)
 
     def test_token_shaped_path_bus_notice_is_delivered_and_redacted_in_every_sink(self):
-        t = self.finished("clozy-bot", "tg1", report="## Summary\nreview report\n", gitlink_skipped=SKIPPED)
+        t = self.finished("shopbot-bot", "tg1", report="## Summary\nreview report\n", gitlink_skipped=SKIPPED)
         m = self.bus_msgs()
         self.assertEqual(len(m), 1, "delivered, not rejected by the secret check")
         self.assertEqual(leaks(m[0]["body"] + (m[0]["meta"] or "")), [])
@@ -52,7 +52,7 @@ class BusGitlinkTest(NoticeBase):
 
     def test_note_phrase_in_report_prose_does_not_suppress_the_note(self):
         prose = "## Summary\nThe phrase gitlink pin not committed appears here in ordinary prose.\n"
-        self.finished("clozy-bot", "tg8", report=prose, gitlink_skipped=[{"path": "engine", "old": "aaaaaaa", "new": "bbbbbbb"}])
+        self.finished("shopbot-bot", "tg8", report=prose, gitlink_skipped=[{"path": "engine", "old": "aaaaaaa", "new": "bbbbbbb"}])
         rep = self.report("tg8")
         self.assertIn("ordinary prose", rep)
         self.assertIn("1 submodule pin change(s) left uncommitted: engine (aaaaaaa -> bbbbbbb)", rep)
@@ -62,7 +62,7 @@ class BusGitlinkTest(NoticeBase):
 
     def resumed(self, tid, first, second=None, report="## Summary\nfirst run\n", omit=False, fresh=None):
         """waiting (with `first`) -> answer -> claim again -> [upload `fresh` REPORT.md] -> finish done with `second`."""
-        self.b.req("POST", "/tasks", {"id": tid, "prompt": "Ship " + tid, "repo": "acme/site", "push": True, "owner": "clozy-bot"})
+        self.b.req("POST", "/tasks", {"id": tid, "prompt": "Ship " + tid, "repo": "acme/site", "push": True, "owner": "shopbot-bot"})
         c = self.b.claim()
         self.b.req("PUT", f"/tasks/{tid}/files/report/REPORT.md", None, tok=c["task_token"], raw=report.encode(),
                    headers={"X-Claim-Id": c["claim_id"]})
@@ -142,12 +142,12 @@ class BusGitlinkTest(NoticeBase):
     def test_inline_marker_in_prose_is_not_a_note_block(self):
         report = ("## Summary\nReviewed `" + self.NOTE_TAG + "` handling.\n\n## Findings\n- P1: something real\n"
                   "- the end marker `" + swarm_gitlink.NOTE_END + "` too\n")
-        self.finished("clozy-bot", "tg9", report=report, gitlink_skipped=[])
+        self.finished("shopbot-bot", "tg9", report=report, gitlink_skipped=[])
         self.assertEqual(self.report("tg9"), report)
 
     def test_unterminated_marker_line_never_consumes_to_eof(self):
         report = "## Summary\nok\n\n" + self.NOTE_TAG + "\nnot a generated note\n\n## Findings\n- keep me\n"
-        self.finished("clozy-bot", "tg10", report=report, gitlink_skipped=[])
+        self.finished("shopbot-bot", "tg10", report=report, gitlink_skipped=[])
         self.assertEqual(self.report("tg10"), report)
 
     def test_generated_and_legacy_note_blocks_are_stripped_exactly(self):
@@ -161,7 +161,7 @@ class BusGitlinkTest(NoticeBase):
         self.assertEqual(swarm_gitlink.strip_report_note(inline), inline)
 
     def test_report_note_on_publish_failure_without_a_report(self):
-        self.finished("clozy-bot", "tg7", status="failed", outcome="publish_failed", error="git fetch failed",
+        self.finished("shopbot-bot", "tg7", status="failed", outcome="publish_failed", error="git fetch failed",
                       gitlink_skipped=SKIPPED[1:])
         rep = self.report("tg7")
         self.assertIn("gitlink pin not committed", rep)
@@ -170,7 +170,7 @@ class BusGitlinkTest(NoticeBase):
     def test_true_count_survives_colliding_and_overflowing_paths(self):
         # 204 distinct pins whose display strings collide after redaction; the worker sends at most 200 plus the true count
         many = [{"path": f"TOKEN=secret{i:04d}xx", "old": "a" * 7, "new": "b" * 7} for i in range(204)]
-        t = self.finished("clozy-bot", "tg8", gitlink_skipped=many[:200], gitlink_skipped_count=204)
+        t = self.finished("shopbot-bot", "tg8", gitlink_skipped=many[:200], gitlink_skipped_count=204)
         self.assertEqual(t["gitlink_skipped_count"], 204)
         meta = json.loads(self.bus_msgs()[0]["meta"])
         self.assertEqual((meta["gitlink_skipped_count"], len(meta["gitlink_skipped"])), (204, 10))
@@ -178,26 +178,26 @@ class BusGitlinkTest(NoticeBase):
         self.assertIn("+194 more", self.bus_msgs()[0]["body"])
 
     def test_warning_precedes_a_long_report_excerpt(self):
-        self.finished("clozy-bot", "tg2", report="## Summary\n" + "x" * 3000 + "\n", gitlink_skipped=SKIPPED[2:])
+        self.finished("shopbot-bot", "tg2", report="## Summary\n" + "x" * 3000 + "\n", gitlink_skipped=SKIPPED[2:])
         body = self.bus_msgs()[0]["body"]
         self.assertIn("WARNING: 1 submodule pin change(s)", body)
         self.assertLess(body.index("WARNING"), body.index("REPORT.md (excerpt)"))
 
     def test_no_warning_when_nothing_skipped(self):
-        self.finished("clozy-bot", "tg3")
+        self.finished("shopbot-bot", "tg3")
         m = self.bus_msgs()[0]
         self.assertNotIn("WARNING", m["body"])
         self.assertNotIn("gitlink_skipped", json.loads(m["meta"]))
 
     def test_notice_list_is_bounded_but_count_is_accurate(self):
         many = [{"path": f"p{i}" + "y" * 500, "old": "a" * 40, "new": "b" * 40} for i in range(25)]
-        self.finished("clozy-bot", "tg4", gitlink_skipped=many)
+        self.finished("shopbot-bot", "tg4", gitlink_skipped=many)
         meta = json.loads(self.bus_msgs()[0]["meta"])
         self.assertEqual((len(meta["gitlink_skipped"]), meta["gitlink_skipped_count"]), (10, 25))
         self.assertTrue(len(meta["gitlink_skipped"][0]["path"]) <= 200)
 
     def test_failed_publish_still_carries_it(self):
-        self.finished("clozy-bot", "tg5", status="failed", outcome="publish_failed", error="git fetch failed", gitlink_skipped=SKIPPED[2:])
+        self.finished("shopbot-bot", "tg5", status="failed", outcome="publish_failed", error="git fetch failed", gitlink_skipped=SKIPPED[2:])
         self.assertIn("WARNING: 1 submodule pin", self.bus_msgs()[0]["body"])
 
 
@@ -205,7 +205,7 @@ class LegacyGitlinkTest(NoticeBase):
     notices = "legacy"
 
     def test_legacy_webhook_payload_carries_redacted_gitlink_fields(self):
-        self.finished("clozy-bot", "tg6", gitlink_skipped=SKIPPED)
+        self.finished("shopbot-bot", "tg6", gitlink_skipped=SKIPPED)
         rows = self.notice_rows()
         self.assertEqual(len(rows), 1)
         self.assertEqual(leaks(rows[0]["payload"]), [])
@@ -217,7 +217,7 @@ class LegacyGitlinkTest(NoticeBase):
         import swarm_backend as sb
         calls = []
         sb.deliver_once(self.api, poster=lambda url, data, headers: (calls.append((url, data)) or (200, b"{}")))
-        self.assertEqual([c[0] for c in calls], [CLOZY_HOOK])
+        self.assertEqual([c[0] for c in calls], [SHOPBOT_HOOK])
         self.assertEqual(leaks(calls[0][1].decode()), [])
 
 
@@ -232,7 +232,7 @@ class EnqueueOptInTest(NoticeBase):
         self.assertNotEqual(r2["task"]["id"], "ta1", "the opt-in is part of the duplicate check")
 
     def test_follow_up_inherits_only_when_omitted_and_explicit_values_override(self):
-        self.finished("clozy-bot", "tp", create={"allow_gitlink": True})
+        self.finished("shopbot-bot", "tp", create={"allow_gitlink": True})
         self.assertEqual(self.row("tp")["allow_gitlink"], 1)
         cases = [("omitted", None, 1), ("json-false", False, 0), ("string-false", "false", 0), ("zero", 0, 0),
                  ("json-true", True, 1)]
@@ -247,13 +247,13 @@ class EnqueueOptInTest(NoticeBase):
         self.assertEqual(st, 400, out)
 
     def test_follow_up_of_unopted_parent_opts_in_only_explicitly(self):
-        self.finished("clozy-bot", "tq")
+        self.finished("shopbot-bot", "tq")
         self.assertEqual(self.b.req("POST", "/tasks", {"prompt": "x", "follow_up": "tq"})["task"]["allow_gitlink"], 0)
         self.assertEqual(self.b.req("POST", "/tasks", {"prompt": "y", "follow_up": "tq",
                                                        "allow_gitlink": True, "allow_duplicate": True})["task"]["allow_gitlink"], 1)
 
     def test_explicit_null_allow_gitlink_is_refused(self):
-        self.finished("clozy-bot", "tn", create={"allow_gitlink": True})
+        self.finished("shopbot-bot", "tn", create={"allow_gitlink": True})
         for body in ({"prompt": "n1", "follow_up": "tn", "allow_gitlink": None},
                      {"prompt": "n2", "repo": "acme/site", "allow_gitlink": None}):
             st, out = self.b.call("POST", "/tasks", body)

@@ -7,6 +7,7 @@ import unittest
 
 import test_bus
 import test_bus_notices as tn
+from swarm_bus import SYSTEM
 
 
 @contextlib.contextmanager
@@ -43,20 +44,20 @@ def quiet():
 class FinishNoticeStoredMeansAccepted(tn.NoticeBase):
     def test_pre_store_insert_failure_still_uses_the_legacy_fallback(self):
         with fault(self.api.s, r"^INSERT INTO bus_messages", "injected pre-store failure"), quiet():
-            self.finished("clozy-bot", "tp1")
+            self.finished("shopbot-bot", "tp1")
         self.assertEqual(self.bus_msgs(), [])
-        self.assertEqual([n["target"] for n in self.notice_rows()], ["clozy-bot"], "normal path ran once")
+        self.assertEqual([n["target"] for n in self.notice_rows()], ["shopbot-bot"], "normal path ran once")
 
     def test_read_failure_after_storage_does_not_fall_back(self):
         with fault(self.api.s, r"^SELECT m\.\* FROM bus_messages m WHERE m\.id = \?$", "injected read failure", methods=("one",)), quiet():
-            self.finished("clozy-bot", "tp2")
+            self.finished("shopbot-bot", "tp2")
         self.assertEqual(len(self.bus_msgs()), 1)
         self.assertEqual(self.notice_rows(), [], "no legacy delivery after a stored bus notice")
 
     def test_clear_unreachable_failure_after_storage_does_not_fall_back(self):
-        self.api.s.run("UPDATE agents SET unreachable_since = 1 WHERE name = 'clozy'")
+        self.api.s.run("UPDATE agents SET unreachable_since = 1 WHERE name = 'shopbot'")
         with fault(self.api.s, r"^UPDATE agents SET unreachable_since = NULL", "injected cleanup failure"), quiet():
-            self.finished("clozy-bot", "tp3")
+            self.finished("shopbot-bot", "tp3")
         self.assertEqual(len(self.bus_msgs()), 1)
         self.assertEqual(self.notice_rows(), [])
 
@@ -68,11 +69,11 @@ class FinishNoticeStoredMeansAccepted(tn.NoticeBase):
                                          "brief": "Keep improving.", "start": True})
         test_bus.beat(b, "polisher", state="running")
         self.reg("polisher", {"kind": "orchestrator", "wake": "tmux", "orchestrator": "polisher", "notices": "bus",
-                              "aliases": ["clozy-bot-orch"]})
-        self.api.s.run("UPDATE agents SET bot_id = 'clozy-bot' WHERE name = 'polisher'")
-        self.api.s.run("UPDATE agents SET notices = 'legacy' WHERE name = 'clozy'")
+                              "aliases": ["shopbot-bot-orch"]})
+        self.api.s.run("UPDATE agents SET bot_id = 'shopbot-bot' WHERE name = 'polisher'")
+        self.api.s.run("UPDATE agents SET notices = 'legacy' WHERE name = 'shopbot'")
         with fault(self.api.s, r"^INSERT INTO orchestrator_messages", "injected response failure after enqueue", after=True), quiet():
-            self.finished("clozy-bot", "tp4")
+            self.finished("shopbot-bot", "tp4")
         self.assertEqual(len(self.bus_msgs("recipient = 'polisher'")), 1)
         self.assertEqual(len(self.api.s.q("SELECT * FROM orchestrator_messages WHERE bus_message_id IS NOT NULL")), 1)
         self.assertEqual(self.notice_rows(), [])
@@ -113,12 +114,57 @@ class TmuxDispatch(test_bus.BusCase):
         self.send_failing()
         self.flush(10)
         self.assertEqual(self.om(), [], "inside the 30 s grace")
-        self.flush(180)
+        with fault(self.api.s, r"^INSERT INTO orchestrator_messages", "injected tmux failure"), quiet():
+            self.assertNotIn("tmux_repaired", self.flush(120))
+        self.assertEqual(self.flush(180)["tmux_repaired"], 1)
         om = self.om()
         self.assertEqual(len(om), 1)
         self.assertEqual(om[0]["bus_message_id"], self.rows("SELECT id FROM bus_messages")[0]["id"])
         self.flush(240)
         self.assertEqual(len(self.om()), 1)
+
+    def test_flush_skips_retired_and_alert_alias_rows_before_the_repair_limit(self):
+        for name in ("retired-agent", "alert-route"):
+            aliases = ["alerts"] if name == "alert-route" else []
+            self.b.req("PUT", f"/bus/agents/{name}", {"kind": "orchestrator", "wake": "tmux",
+                                                     "orchestrator": "polisher", "aliases": aliases}, expect=201)
+            self.fill(name, n=50, held=0, sender=SYSTEM)
+        self.b.req("DELETE", "/bus/agents/retired-agent")
+        self.bus.alert_agent = "alerts"
+        _, out = self.send_failing()
+
+        with quiet():
+            self.assertEqual(self.flush(180)["tmux_repaired"], 1)
+            self.assertNotIn("tmux_repaired", self.flush(240))
+        self.assertEqual([row["bus_message_id"] for row in self.om()], [out["id"]])
+
+    def test_half_failed_legacy_mirror_leaves_no_orphan_bus_row(self):
+        """The bus row is stored, linking it fails: roll the mirror back, so the repair sweep cannot type a second copy."""
+        with fault(self.api.s, r"^UPDATE orchestrator_messages SET bus_message_id", "injected link failure"), quiet():
+            out = self.b.req("POST", "/orchestrators/polisher/messages", {"text": "once only"})
+        self.assertNotIn("bus_id", out)
+        self.assertEqual(self.count(), 0)
+        with quiet():
+            self.assertNotIn("tmux_repaired", self.flush(180))
+        self.assertEqual(test_bus.beat(self.b, "polisher")["message"]["id"], out["id"])
+        self.assertEqual(len(self.rows("SELECT * FROM orchestrator_messages")), 1)
+
+    def test_flush_skips_agents_on_a_deleted_orchestrator_before_the_repair_limit(self):
+        self.add_orch("gone")
+        self.b.req("PUT", "/bus/agents/stale", {"kind": "orchestrator", "wake": "tmux", "orchestrator": "gone"}, expect=201)
+        self.fill("stale", n=50, held=0, sender=SYSTEM)
+        self.b.req("POST", "/orchestrators/gone/stop")
+        test_bus.beat(self.b, "gone", state="stopped")
+        self.b.req("POST", "/orchestrators/gone/delete")
+        _, out = self.send_failing()
+        with quiet():
+            self.assertEqual(self.flush(180)["tmux_repaired"], 1)
+        self.assertEqual([row["bus_message_id"] for row in self.om()], [out["id"]])
+        self.assertEqual(self.rows("SELECT * FROM orchestrator_messages WHERE name = 'gone'"), [])
+        # Direct callers (send, the duplicate path) hit the same guard in tmux_enqueue.
+        stale = self.rows("SELECT * FROM bus_messages WHERE recipient = 'stale' ORDER BY id")[0]
+        self.assertFalse(self.bus.tmux_enqueue(stale, self.agent("stale")))
+        self.assertEqual(self.rows("SELECT * FROM orchestrator_messages WHERE name = 'gone'"), [])
 
     def test_enqueue_is_idempotent_per_bus_message_id(self):
         self.bus.send({"from": "chief", "to": "polisher", "body": "once"})
@@ -140,7 +186,7 @@ class TmuxDispatch(test_bus.BusCase):
 class UnreachableBookkeeping(test_bus.BusCase):
     def test_final_read_failure_still_records_the_episode_and_flush_alerts_at_15_minutes(self):
         with fault(self.api.s, r"^SELECT m\.\* FROM bus_messages m WHERE m\.id = \?$", "injected read failure", methods=("one",)), quiet():
-            st, _ = self.bus.send({"from": "gil", "to": "quiet", "body": "hello"}, now=self.t0)
+            st, _ = self.bus.send({"from": "owner1", "to": "quiet", "body": "hello"}, now=self.t0)
         self.assertEqual(st, 201)
         self.assertTrue(self.agent("quiet")["unreachable_since"], "episode started despite the failed read")
         self.flush(20 * 60)
@@ -149,7 +195,7 @@ class UnreachableBookkeeping(test_bus.BusCase):
     def test_a_failed_episode_write_is_discovered_by_the_flush_sweep(self):
         self.api.s.run("UPDATE agents SET last_seen_at = NULL WHERE name = 'quiet'")
         with fault(self.api.s, r"^UPDATE agents SET unreachable_since = COALESCE", "injected episode write failure"), quiet():
-            st, _ = self.bus.send({"from": "gil", "to": "quiet", "body": "hello"}, now=self.t0)
+            st, _ = self.bus.send({"from": "owner1", "to": "quiet", "body": "hello"}, now=self.t0)
         self.assertEqual(st, 201)
         self.assertIsNone(self.agent("quiet")["unreachable_since"])
         self.flush(0)
@@ -158,12 +204,12 @@ class UnreachableBookkeeping(test_bus.BusCase):
         self.assertGreaterEqual(len(self.rows("SELECT * FROM bus_messages WHERE recipient = 'chief' AND sender = 'agent-control'")), 1)
 
     def test_sweep_never_starts_an_episode_for_humans_or_system_mail(self):
-        self.bus.send({"from": "chief", "to": "gil", "body": "for the human"}, now=self.t0)
-        self.api.s.run("UPDATE agents SET last_seen_at = NULL WHERE name IN ('gil', 'quiet')")
+        self.bus.send({"from": "chief", "to": "owner1", "body": "for the human"}, now=self.t0)
+        self.api.s.run("UPDATE agents SET last_seen_at = NULL WHERE name IN ('owner1', 'quiet')")
         self.bus.send({"from": "agent-control", "to": "quiet", "body": "system mail"}, now=self.t0)
         self.api.s.run("UPDATE agents SET unreachable_since = NULL")
         self.flush(0)
-        self.assertIsNone(self.agent("gil")["unreachable_since"])
+        self.assertIsNone(self.agent("owner1")["unreachable_since"])
         self.assertIsNone(self.agent("quiet")["unreachable_since"])
 
 
@@ -171,7 +217,7 @@ class SafeLogs(test_bus.BusCase):
     def test_post_store_logs_never_contain_the_exception_text_of_a_secret(self):
         marker = "Bearer REVIEW_SYNTHETIC_SECRET_ONLY"
         with fault(self.api.s, r"^SELECT m\.\* FROM bus_messages m WHERE m\.id = \?$", marker, methods=("one",)), quiet() as buf:
-            st, _ = self.bus.send({"from": "chief", "to": "gil", "body": "hello"})
+            st, _ = self.bus.send({"from": "chief", "to": "owner1", "body": "hello"})
         self.assertEqual(st, 201)
         log = buf.getvalue()
         self.assertTrue(log, "something was logged")
