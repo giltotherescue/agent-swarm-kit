@@ -22,6 +22,7 @@ SWARM_TASK_SCOPE, SWARM_REQUIRE_SCOPE, SWARM_TASK_MEMORY_MAX, SWARM_TASK_CPU_QUO
 SWARM_MAX_LOAD_PER_CPU, SWARM_DRAIN_FILE, SWARM_STATE_FILE, SWARM_MIN_FREE_DISK_MB, SWARM_MIN_FREE_INODES,
 SWARM_HEALTH_RECHECK_SECONDS.
 """
+import hashlib
 import json
 import os
 import pwd
@@ -1150,6 +1151,9 @@ class Runner(threading.Thread):
             return "not filed: this task has untrusted input, so the residuals stay in this report"
         if t.get("review_followups") not in (1, True):
             return "not filed: the review was queued without a follow-up issue, so the residuals stay in this report"
+        refusal = self.authorize_followups(follow)
+        if refusal:
+            return refusal
 
         def run(cmd):
             r = sh(cmd, cwd=self.clone if os.path.isdir(self.clone) else None, check=False, timeout=120)
@@ -1161,6 +1165,33 @@ class Runner(threading.Thread):
         if problem:
             self.warnings.append(problem)
         return url or problem
+
+    def authorize_followups(self, follow):
+        """None when the exact follow-up text may go to the PR's issue now, else a "not filed" note. The text is
+        model-written and goes out verbatim with the worker's GitHub credentials, so it is scanned for secrets and
+        declared to the backend's outbound gate (docs/safety.md) with this live claim: destination, item count and a
+        digest of the exact items. Only an "allowed" answer sends; held (a card asks a human), denied, stopped (the
+        kill switch) or any error keeps the residuals in the report."""
+        t = self.task
+        pats = secret_patterns()
+        if any(p.search(f) for f in follow for p in pats):
+            return "not filed: a follow-up looks like it contains a secret, so the residuals stay in this report"
+        digest = hashlib.sha256(json.dumps([t.get("repo"), t.get("pr_number"), follow]).encode()).hexdigest()[:16]
+        what = (f"review-followup issue or comment on {t.get('repo')} PR #{t.get('pr_number')}: {len(follow)} model-written "
+                f"follow-up item(s), exact text sha256 {digest}")
+        try:
+            ans = self.tapi("POST", "/outbound", {"claim_id": self.claim_id, "kind": "publish", "count": 1, "what": what},
+                            timeout=30)
+        except ClaimLost:
+            self.lost = True
+            return "not filed: the claim ended before the follow-up issue was sent"
+        except Exception as e:
+            return f"not filed: the outbound check failed ({str(e)[:200]}), so the residuals stay in this report"
+        decision = ans.get("decision") if isinstance(ans, dict) else None
+        if decision != "allowed":
+            return (f"not filed: the outbound check answered {decision or 'nothing'} for this project, so the residuals stay in "
+                    "this report" + (" (a card asks a human; release it and re-file by hand)" if decision == "held" else ""))
+        return None
 
     def policy_note(self, policy, followup=None):
         lines = [f"- Risk tier: {policy['tier']} ({policy['why']})", f"- Round: {policy['round']} of at most {policy['cap']}"]

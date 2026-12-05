@@ -86,19 +86,22 @@ retry that now charges twice) is still must fix, with the trigger named. `swarmc
 recheck when the next round would pass the cap, and when the earlier review is not done or its report has no
 `## Must-fix findings` section (the result is unavailable; re-run it). When the earlier review had no must-fix items,
 `swarmctl` says "Ship it" only if the report is an explicit pass (every `## Must-fix findings` section is exactly
-`- None`, it says "Ready to merge" and never "Do not merge"), the reviewed commit is still the PR's head, and CI on it
-passed with at least one check that actually succeeded (all skipped or neutral is not a pass; pending or failing is a
-no). It asks `gh pr view`. Otherwise it says why and gives no ship advice.
+`- None`, its Summary has "Ready to merge" alone on a line, and it never says "Do not merge" or the conditional "Merge
+after small fixes"), the PR is open, not a draft, and GitHub reports it mergeable with its branch rules satisfied
+(merge state `CLEAN` or `HAS_HOOKS`, no changes requested or review still required), the reviewed commit is still the
+PR's head, and CI on it passed with at least one check that actually succeeded (all skipped or neutral is not a pass;
+pending or failing is a no). It asks `gh pr view`. Otherwise it says why and gives no ship advice.
 
 A recheck inherits the earlier review's restrictions: an untrusted-input review gives an untrusted recheck (it never
-publishes), and a review queued with `--no-followup-issue` gives a recheck that keeps its residuals in the report.
+publishes), and a review queued without `--followup-issue` gives a recheck that keeps its residuals in the report.
 
 ## When the cap is hit
 
 Ordinary PRs get two rounds (the first review plus one recheck). High-risk PRs get three. At the cap the bot does one
 of two things:
 
-- **ship** with the residual non-blocking items recorded (the follow-up issue below), only once a review with no
+- **ship** with the residual non-blocking items recorded (in the review report, or on the follow-up issue below when
+  opted in), only once a review with no
   must-fix items covers the PR's current head and CI is green, or
 - **retire** the PR and close it with the reason written on it.
 
@@ -108,17 +111,26 @@ worker finishes it as done without running a model and says why; no Waiting on y
 
 ## Where follow-ups go
 
-The review session has no GitHub access, so the **worker** files follow-ups on the host after the review finishes: one
-open GitHub issue per PR, in the same repo, titled `PR #N review follow-ups: <first item>`, labeled `review-followup`
+The review session has no GitHub access, so with the opt-in below the **worker** files follow-ups on the host after the
+review finishes: one open GitHub issue per PR, in the same repo, titled `PR #N review follow-ups: <first item>`, labeled `review-followup`
 (created if missing), and linked from the PR with a comment. A later round adds its follow-ups to the same issue as a
 comment. The issue link is at the end of the review report under "Review policy". If `gh` fails, the report says so and
 the follow-ups are still in the report; file the issue by hand.
 
-Filing the issue is a write with the worker's GitHub credentials, so it happens only when the caller opted in: `swarmctl
-review` does unless you pass `--no-followup-issue` (use that when the worker's token has no Issues write; the
-residuals then stay in the report). The opt-in is stored on the task (`review_followups`), not read from the prompt, so
-text a recheck quotes from an earlier report cannot turn it on; a task without it does not publish. The worker never files for a task queued with untrusted input, because the report
-may quote a private ticket or email. A fine-grained token needs **Issues: read and write** on the repository for this.
+Filing the issue sends model-written text verbatim with the worker's GitHub credentials, so it is off by default and
+happens only when the caller opts in with `swarmctl review --followup-issue`. Without it the residuals stay in the
+report. A recheck keeps an opted-in parent's choice (pass `--no-followup-issue` to drop it) and never adds one. The
+opt-in is stored on the task (`review_followups`), not read from the prompt, so text a recheck quotes from an earlier
+report cannot turn it on; a task without it does not publish. `--followup-issue` is refused with `--extra`, because the
+reviewer could quote that context into the issue. The worker never files for a task queued with untrusted input,
+because the report may quote a private ticket or email.
+
+Before sending, the worker scans the follow-ups for secrets and declares the write to the outbound gate
+([safety.md](safety.md)) with the task's live claim: one `publish` naming the repo, PR, item count and a digest of the
+exact items. It sends only on `allowed`. On a `client`-tier project (publish cap 0) the declaration is held and a card
+asks a human; the review still finishes and its report says the follow-ups were not filed. The kill switch, a denial,
+a lost claim or a gate error also keep them in the report. A fine-grained token needs **Issues: read and write** on the
+repository for this.
 
 If a bot will really do the work later, it may also queue a follow-up task on the same branch. Do not leave residuals
 only in a review report, and do not put them on the Waiting on you list unless you have to decide something.

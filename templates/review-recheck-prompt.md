@@ -18,11 +18,11 @@ Your scope:
 
 Every finding needs a file path and line (`path/to/file.ext:42`). Do not rewrite the code. Do not commit or push.
 
-Write REPORT.md. In "Summary" say "Ready to merge" when every prior must-fix item is fixed and nothing new blocks, else
-"Do not merge". Then put findings under these two headings, one list item each, and write "- None" under an empty one:
+Write REPORT.md. In "Summary" put the verdict alone on its own line: "Ready to merge" when every prior must-fix item is
+fixed and nothing new blocks, else "Do not merge". Then put findings under these two headings, one list item each, and write "- None" under an empty one:
 
 ## Must-fix findings
 ## Follow-up findings
 
-The worker files the follow-ups as one GitHub issue labeled `review-followup`, linked from the PR. Then write
-AGENT_STATUS (done).
+When the review was queued with a follow-up issue, the worker may file the follow-ups verbatim on a GitHub issue labeled
+`review-followup`, linked from the PR, so write them without secrets or private context. Then write AGENT_STATUS (done).

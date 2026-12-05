@@ -328,17 +328,24 @@ Code review policy (owner approved 2026-11-25; mirrors agent-control). See docs/
   done without a model; no Waiting-on-you card.
 - **Reviewer prompts** (`templates/review-prompt.md`, new `templates/review-recheck-prompt.md`): impact-based blocking bar,
   `## Must-fix findings` and `## Follow-up findings`.
-- **Follow-ups to GitHub, host-side**: after a marked review the worker files the follow-ups on one `review-followup` issue
-  per PR (created or commented), links it from the PR, and appends a "Review policy" note (tier, round, issue) to the report.
-- **Follow-ups are published only with a trusted opt-in**: never for an untrusted-input task, and only when the task's
-  stored `review_followups` field is set (new column; `swarmctl review` sets it unless `--no-followup-issue`). It is never
-  read from prompt text, and the worker trusts only a review marker at the start of the prompt, so a marker quoted from
-  an earlier report changes nothing. A recheck inherits the parent's `untrusted` flag and its follow-up restriction.
-  Filing needs Issues write on the token (docs/worker-setup.md, docs/updating-the-kit.md).
+- **Follow-ups stay in the report unless you opt in**: `swarmctl review --followup-issue` lets the worker file them, on
+  the host, on one `review-followup` issue per PR (created or commented) linked from the PR. Every marked review gets a
+  "Review policy" note (tier, round, issue or why not) at the end of its report.
+- **Publishing follow-ups is gated**: never for an untrusted-input task, and only when the task's stored
+  `review_followups` field is set (new column; off by default; `--followup-issue` is refused with `--extra`). It is
+  never read from prompt text, and the worker trusts only a review marker at the start of the prompt, so a marker quoted
+  from an earlier report changes nothing. A recheck inherits the parent's `untrusted` flag and its opt-in (and
+  `--no-followup-issue` drops it). Before sending, the worker scans the items for secrets and declares one `publish` to
+  the outbound gate with the live claim (repo, PR, item count, digest of the exact items); it sends only on `allowed`, so
+  the kill switch, a `client`-tier hold, a denial or a lost claim keep the follow-ups in the report. The hash used for
+  duplicate and idempotency checks includes the field only when it is on, so a keyed retry from before the upgrade still
+  returns its task. Filing needs Issues write on the token (docs/worker-setup.md, docs/updating-the-kit.md).
 - **No ship advice without a pass on the current head**: `--recheck` of a review that is not done, or whose report has no
   `## Must-fix findings` section, says the result is unavailable. A review gets "Ship it" only when its report is an
-  explicit pass (`- None` alone under every must-fix heading, "Ready to merge", no "Do not merge"), its reviewed commit is
-  the PR's current head, and CI passed with at least one successful check (skipped-only is not green) (`gh pr view`).
+  explicit pass (`- None` alone under every must-fix heading, "Ready to merge" alone on a Summary line, never "Do not
+  merge" or the conditional "Merge after small fixes"), the PR is open, not a draft, mergeable and meets its branch rules
+  (merge state `CLEAN` or `HAS_HOOKS`, no changes requested or review required), its reviewed commit is the PR's current
+  head, and CI passed with at least one successful check (skipped-only is not green) (`gh pr view`).
 - **Operational text is not docs-only**: `requirements*.txt`, `constraints*.txt`, `SKILL.md` and files under `skills/`
   or `prompts/`, `AGENTS.md`/`CLAUDE.md` are at least ordinary; skills about charging, access, admin or customers are high.
 - The recheck prompt keeps races with a realistic blocking trigger (a payment retry that charges twice) in scope.

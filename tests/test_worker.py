@@ -1,6 +1,7 @@
 """Worker end to end with a fake agent CLI: question, answer, resume, done, script task."""
 import json
 import os
+import re
 import shutil
 import stat
 import subprocess
@@ -290,9 +291,42 @@ class ReviewPolicyUnitTest(unittest.TestCase):
             note = self.runner(quoted, outbox=out, clone=out).file_followups({"followups": "issue"})
             self.assertIn("not filed", note)
             self.assertEqual(ran, [], "no gh call")
-            self.assertEqual(self.runner(dict(base, review_followups=1), outbox=out, clone=out).file_followups({}),
-                             "https://github.com/a/b/issues/1")
-            self.assertTrue(any(c[:2] == ["gh", "issue"] for c in ran), "a trusted opted-in review does publish")
+            gated = []
+
+            def runner(decision):
+                r = self.runner(dict(base, review_followups=1), outbox=out, clone=out, claim_id="c1")
+                r.tapi = lambda m, path, body=None, **k: gated.append((path, body)) or (
+                    decision() if callable(decision) else {"decision": decision})
+                return r
+            # The outbound gate decides, with the live claim: held (a card asks a human), denied, stopped (kill switch),
+            # a lost claim or a gate error keep the residuals in the report.
+            for decision in ("held", "denied", "stopped", None):
+                self.assertIn("not filed", runner(decision).file_followups({}))
+
+            def lost():
+                raise self.w.ClaimLost("claim ended")
+
+            def broken():
+                raise OSError("backend down")
+            self.assertIn("claim ended", runner(lost).file_followups({}))
+            self.assertIn("outbound check failed", runner(broken).file_followups({}))
+            self.assertEqual(ran, [], "no gh call without an allowed outbound check")
+            path, body = gated[0]
+            self.assertEqual((path, body["claim_id"], body["kind"], body["count"]), ("/outbound", "c1", "publish", 1))
+            self.assertIn("acme/site PR #4", body["what"])
+            self.assertRegex(body["what"], r"sha256 [0-9a-f]{16}")
+            self.assertEqual(runner("allowed").file_followups({}), "https://github.com/a/b/issues/1")
+            self.assertTrue(any(c[:2] == ["gh", "issue"] for c in ran), "an allowed, trusted, opted-in review does publish")
+            # A follow-up that looks like a secret is never sent, and never reaches the gate either.
+            ran.clear()
+            gated.clear()
+            real_pats = self.w.secret_patterns
+            self.w.secret_patterns = lambda: [re.compile(r"clamp")]
+            try:
+                self.assertIn("secret", runner("allowed").file_followups({}))
+            finally:
+                self.w.secret_patterns = real_pats
+            self.assertEqual((ran, gated), ([], []))
         finally:
             self.w.sh = real
 

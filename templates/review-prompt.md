@@ -25,12 +25,13 @@ Paths with no file extension are fine, for example `server/run-agent:42` or `Mak
 The worker checks this format and asks you once to fix it if a finding has no path:line.
 If you can prove a bug by running a small test, do it and say so. Run only the tests near the change.
 
-Write REPORT.md. Include a "Risks checked" section listing what you ran or read, and what you could not check. In "Summary" say one of: "Ready to merge", "Merge after small fixes" or "Do not merge". Only must-fix
-items can make it "Do not merge". Then put findings under these two headings, one list item each, most serious first,
+Write REPORT.md. Include a "Risks checked" section listing what you ran or read, and what you could not check. In "Summary" put the verdict alone on its own line, one of: "Ready to merge", "Merge after small fixes" or
+"Do not merge". Only must-fix items can make it "Do not merge". Then put findings under these two headings, one list item each, most serious first,
 and write "- None" under a heading that has nothing:
 
 ## Must-fix findings
 ## Follow-up findings
 
-The worker files the follow-ups as one GitHub issue labeled `review-followup`, linked from the PR. You have no GitHub
-access and need none. Then write AGENT_STATUS (done).
+When the review was queued with a follow-up issue, the worker may file the follow-ups verbatim on a GitHub issue labeled
+`review-followup`, linked from the PR, so write them without secrets or private context. You have no GitHub access and
+need none. Then write AGENT_STATUS (done).

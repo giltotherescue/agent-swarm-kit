@@ -83,29 +83,50 @@ class ReviewerTest(unittest.TestCase):
         self.assertNotIn("followups", cr.parse_marker(quoted))
 
 
+OPEN = {"state": "OPEN", "isDraft": False, "mergeable": "MERGEABLE", "mergeStateStatus": "CLEAN", "reviewDecision": ""}
+
+
+def pr(head="abc123", checks=(), **kw):
+    return dict(OPEN, headRefOid=head, statusCheckRollup=list(checks), **kw)
+
+
 class ShipCheckTest(unittest.TestCase):
     def test_only_a_pass_on_the_current_head_with_green_ci(self):
-        green = {"headRefOid": "abc123", "statusCheckRollup": [{"name": "unittest", "conclusion": "SUCCESS"},
-                                                                {"context": "lint", "state": "SUCCESS"}]}
+        green = pr(checks=[{"name": "unittest", "conclusion": "SUCCESS"}, {"context": "lint", "state": "SUCCESS"}])
         self.assertTrue(cr.ship_check("abc123", green)[0])
         self.assertIn("not the reviewed", cr.ship_check("old999", green)[1])
         self.assertFalse(cr.ship_check(None, green)[0])
         self.assertFalse(cr.ship_check("abc123", None)[0])
-        self.assertFalse(cr.ship_check("abc123", {"headRefOid": "abc123", "statusCheckRollup": []})[0])
-        pending = {"headRefOid": "abc123", "statusCheckRollup": [{"name": "unittest", "status": "IN_PROGRESS", "conclusion": ""}]}
+        self.assertFalse(cr.ship_check("abc123", pr())[0])
+        pending = pr(checks=[{"name": "unittest", "status": "IN_PROGRESS", "conclusion": ""}])
         self.assertIn("pending", cr.ship_check("abc123", pending)[1])
-        red = {"headRefOid": "abc123", "statusCheckRollup": [{"name": "unittest", "conclusion": "FAILURE"}]}
+        red = pr(checks=[{"name": "unittest", "conclusion": "FAILURE"}])
         self.assertFalse(cr.ship_check("abc123", red)[0])
 
     def test_skipped_or_neutral_only_is_not_green(self):
         # review item 4: a conditional workflow that skipped every test verified nothing
         for rollup in ([{"name": "unittest", "conclusion": "SKIPPED"}],
                        [{"name": "a", "conclusion": "NEUTRAL"}, {"name": "b", "conclusion": "SKIPPED"}]):
-            ok, why = cr.ship_check("abc123", {"headRefOid": "abc123", "statusCheckRollup": rollup})
+            ok, why = cr.ship_check("abc123", pr(checks=rollup))
             self.assertFalse(ok)
             self.assertIn("no CI check succeeded", why)
         mixed = [{"name": "unittest", "conclusion": "SUCCESS"}, {"name": "deploy", "conclusion": "SKIPPED"}]
-        self.assertTrue(cr.ship_check("abc123", {"headRefOid": "abc123", "statusCheckRollup": mixed})[0])
+        self.assertTrue(cr.ship_check("abc123", pr(checks=mixed))[0])
+
+    def test_only_an_open_mergeable_pr_that_meets_its_branch_rules(self):
+        # round-2 review: a passing report on an unmergeable PR with green head checks is not ship advice
+        green = [{"name": "unittest", "conclusion": "SUCCESS"}]
+        self.assertTrue(cr.ship_check("abc123", pr(checks=green, mergeStateStatus="HAS_HOOKS"))[0])
+        for bad, word in (({"state": "CLOSED"}, "not open"), ({"state": "MERGED"}, "not open"), ({"isDraft": True}, "draft"),
+                          ({"isDraft": None}, "draft"), ({"mergeable": "CONFLICTING"}, "mergeable"),
+                          ({"mergeable": "UNKNOWN"}, "mergeable"), ({"mergeStateStatus": "BLOCKED"}, "branch rules"),
+                          ({"mergeStateStatus": "BEHIND"}, "branch rules"), ({"mergeStateStatus": "DIRTY"}, "branch rules"),
+                          ({"reviewDecision": "CHANGES_REQUESTED"}, "reviews"), ({"reviewDecision": "REVIEW_REQUIRED"}, "reviews")):
+            ok, why = cr.ship_check("abc123", dict(pr(checks=green), **bad))
+            self.assertFalse(ok, bad)
+            self.assertIn(word, why)
+        legacy = {"headRefOid": "abc123", "statusCheckRollup": green}  # an answer without the PR state fields
+        self.assertFalse(cr.ship_check("abc123", legacy)[0])
 
     def test_clean_review_needs_an_explicit_pass(self):
         # review item 3: a heading with zero parsed bullets is not a clean verdict
@@ -116,7 +137,11 @@ class ShipCheckTest(unittest.TestCase):
                      "## Follow-up findings\n- None\n")
         self.assertEqual(cr.split_findings(paragraph)[0], [])  # the parser sees nothing ...
         self.assertFalse(cr.clean_review(paragraph)[0])        # ... and that is not clean
-        for bad in (clean.replace("Ready to merge", "Do not merge"),          # contradictory
+        for bad in (clean.replace("Ready to merge", "Merge after small fixes"),  # conditional: not a pass
+                    clean.replace("Ready to merge", "Ready to merge after the a.py fix"),  # conditional wording
+                    clean.replace("## Summary\nReady to merge\n", "## Summary\nok\n\n## Notes\nReady to merge\n"),  # not in Summary
+                    clean + "\nOtherwise: Merge after small fixes.\n",     # a conditional verdict elsewhere
+                    clean.replace("Ready to merge", "Do not merge"),          # contradictory
                     clean.replace("Ready to merge", "Looks fine"),            # no explicit verdict
                     clean.replace("- None\n", "- None\nbut a.py:2 loses data\n"),  # text beside None
                     clean.replace("- None\n", ""),                           # empty section
@@ -245,19 +270,61 @@ class SwarmctlReviewTest(unittest.TestCase):
     def test_pass_is_ship_advice_only_on_the_current_head_with_green_ci(self):
         clean = "## Summary\nReady to merge\n\n## Must-fix findings\n- None\n\n## Follow-up findings\n- None\n"
         tid = self.done_review(clean, head="abc123")
-        green = {"headRefOid": "abc123", "statusCheckRollup": [{"name": "unittest", "conclusion": "SUCCESS"}]}
+        green = pr(checks=[{"name": "unittest", "conclusion": "SUCCESS"}])
         r = self.sw("review", "--recheck", tid, gh=green)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertIn("Ship it", r.stdout)
-        for gh in (dict(green, headRefOid="def456"), {"headRefOid": "abc123", "statusCheckRollup": [{"name": "u", "conclusion": "FAILURE"}]},
-                   None):
+        for gh in (dict(green, headRefOid="def456"), pr(checks=[{"name": "u", "conclusion": "FAILURE"}]),
+                   dict(green, mergeable="CONFLICTING"), dict(green, isDraft=True), dict(green, state="CLOSED"),
+                   dict(green, mergeStateStatus="BLOCKED"), None):
             r = self.sw("review", "--recheck", tid, gh=gh)
             self.assertNotEqual(r.returncode, 0)
             self.assertNotIn("Ship it", r.stdout + r.stderr)
             self.assertIn("Not ship advice", r.stderr)
 
+    def test_conditional_verdict_gets_no_ship_advice(self):
+        green = pr(checks=[{"name": "unittest", "conclusion": "SUCCESS"}])
+        cond = "## Summary\nMerge after small fixes\n\n## Must-fix findings\n- None\n\n## Follow-up findings\n- a.py:1 nit\n"
+        r = self.sw("review", "--recheck", self.done_review(cond), gh=green)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertNotIn("Ship it", r.stdout + r.stderr)
+        self.assertIn("Not ship", r.stderr)
+
+    def test_followup_issue_is_an_explicit_opt_in(self):
+        # round-2 review: default `swarmctl review` keeps model-written findings internal
+        r = self.sw("review", "-r", "acme/app", "--pr-number", "9", "--author-provider", "codex")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        t = self.task(r.stdout.split()[0])
+        self.assertEqual(t["review_followups"], 0)
+        self.claim(t["id"])
+        r = self.sw("review", "-r", "acme/app", "--pr-number", "9", "--author-provider", "codex", "--followup-issue")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        t = self.task(r.stdout.split()[0])
+        self.assertEqual(t["review_followups"], 1)
+        self.claim(t["id"])
+        extra = os.path.join(self.home, "extra.md")
+        with open(extra, "w") as fh:
+            fh.write("internal context\n")
+        r = self.sw("review", "-r", "acme/app", "--pr-number", "9", "--author-provider", "codex", "--followup-issue",
+                    "--extra", extra)
+        self.assertNotEqual(r.returncode, 0)
+        self.assertIn("--extra", r.stderr)
+        r = self.sw("review", "-r", "acme/app", "--pr-number", "9", "--author-provider", "codex", "--extra", extra)
+        self.assertEqual(r.returncode, 0, r.stderr)  # --extra alone is fine: nothing is published
+        t = self.task(r.stdout.split()[0])
+        self.assertEqual(t["review_followups"], 0)
+        self.claim(t["id"])
+        # a recheck of an opted-in review keeps the opt-in, so --extra there needs --no-followup-issue
+        parent = self.queue_review()
+        r = self.sw("review", "--recheck", parent, "--extra", extra)
+        self.assertNotEqual(r.returncode, 0)
+        t = self.recheck(parent, "--extra", extra, "--no-followup-issue")
+        self.assertEqual(t["review_followups"], 0)
+        t = self.recheck(self.queue_review(followups=False), "--followup-issue")  # never added on a recheck
+        self.assertEqual(t["review_followups"], 0)
+
     def test_blocking_or_malformed_report_and_skipped_ci_get_no_ship_advice(self):
-        green = {"headRefOid": "abc123", "statusCheckRollup": [{"name": "unittest", "conclusion": "SUCCESS"}]}
+        green = pr(checks=[{"name": "unittest", "conclusion": "SUCCESS"}])
         paragraph = ("## Summary\nDo not merge.\n\n## Must-fix findings\nbilling.py:42 retries charge twice.\n\n"
                      "## Follow-up findings\n- None\n")
         r = self.sw("review", "--recheck", self.done_review(paragraph), gh=green)
@@ -265,7 +332,7 @@ class SwarmctlReviewTest(unittest.TestCase):
         self.assertNotIn("Ship it", r.stdout + r.stderr)
         self.assertIn("Not ship advice", r.stderr)
         clean = "## Summary\nReady to merge\n\n## Must-fix findings\n- None\n\n## Follow-up findings\n- None\n"
-        skipped = {"headRefOid": "abc123", "statusCheckRollup": [{"name": "unittest", "conclusion": "SKIPPED"}]}
+        skipped = pr(checks=[{"name": "unittest", "conclusion": "SKIPPED"}])
         r = self.sw("review", "--recheck", self.done_review(clean), gh=skipped)
         self.assertNotEqual(r.returncode, 0)
         self.assertNotIn("Ship it", r.stdout + r.stderr)
@@ -319,6 +386,16 @@ class SwarmctlReviewTest(unittest.TestCase):
         self.assertEqual(self.task(tid)["review_followups"], 0)
         self.claim(tid)
 
+    def test_keyed_retry_keeps_its_hash_when_followups_are_off(self):
+        # round-2 review: an identical keyed enqueue retried after the upgrade must return the original, not 409
+        body = {"prompt": "plain job", "owner": "tester", "idempotency_key": "keyed-retry-1"}
+        first = self.b.req("POST", "/tasks", body)["task"]["id"]
+        for same in (body, dict(body, review_followups=False), dict(body, review_followups=0)):
+            r = self.b.req("POST", "/tasks", same)
+            self.assertEqual((r["task"]["id"], r["duplicate"]), (first, True), same)
+        self.b.req("POST", "/tasks", dict(body, review_followups=True), expect=409)  # a real change still conflicts
+        self.claim(first)
+
     def test_recheck_keeps_the_independent_family(self):
         # Claude wrote it, so Codex reviews; the recheck must not drop back to the default provider (claude).
         first = self.done_review(REPORT, author="claude")
@@ -342,7 +419,7 @@ class SwarmctlReviewTest(unittest.TestCase):
         tid = r.stdout.split()[0]
         self.assertEqual(self.task(tid)["review_followups"], 0)
         self.claim(tid)
-        r = self.sw("review", "-r", "acme/app", "--pr-number", "9", "--author-provider", "claude")
+        r = self.sw("review", "-r", "acme/app", "--pr-number", "9", "--author-provider", "claude", "--followup-issue")
         tid = r.stdout.split()[0]
         self.assertEqual(self.task(tid)["review_followups"], 1)
         self.assertTrue(self.task(tid)["prompt"].startswith("<!-- swarm-review:"))
@@ -402,9 +479,10 @@ class SwarmctlReviewTest(unittest.TestCase):
             self.assertIn("no realistic blocking impact", text, path)
         setup = " ".join(read("docs/worker-setup.md").split())
         self.assertIn("Issues: read and write", setup)  # review item 7
-        self.assertIn("--no-followup-issue", setup)
+        self.assertIn("--followup-issue", setup)
         upgrade = " ".join(read("docs/updating-the-kit.md").split())
-        self.assertIn("--no-followup-issue", upgrade)
+        self.assertIn("--followup-issue", upgrade)
+        self.assertIn("off by default", upgrade)
 
     def test_review_tier(self):
         r = self.sw("review-tier", "--author-provider", "claude", stdin="docs/a.md\nCHANGELOG.md\n")

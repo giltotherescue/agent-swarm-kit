@@ -255,14 +255,17 @@ def file_followups(repo, pr_number, follow_ups, run, task_id=None):
 
 
 GREEN = ("SUCCESS", "NEUTRAL", "SKIPPED")
-AFFIRMATIVE = re.compile(r"\b(ready to merge|merge after small fixes)\b", re.I)
-NEGATIVE = re.compile(r"\bdo not merge\b|\bdon't merge\b|\bnot ready to merge\b|\bverdict:\s*fail\b", re.I)
+# The only pass verdict: "Ready to merge" alone on a line of the Summary ("Merge after small fixes" is conditional).
+PASS_LINE = re.compile(r"^[\s>*_-]*(?:verdict:\s*)?[*_]*ready to merge[*_]*\.?[*_]*\s*$", re.I)
+NEGATIVE = re.compile(r"\bdo not merge\b|\bdon't merge\b|\bnot ready to merge\b|\bverdict:\s*fail\b|"
+                      r"\bmerge after small fixes\b", re.I)
 
 
 def clean_review(report):
     """(ok, reason): does the report say, explicitly and without contradiction, that nothing blocks? Every must-fix
-    section must hold exactly one "- None" item and nothing else, the report must say "Ready to merge" (or "Merge after
-    small fixes"), and it must not say "Do not merge" anywhere. Anything else is unknown, not clean."""
+    section must hold exactly one "- None" item and nothing else, the Summary must give the unconditional verdict
+    "Ready to merge" alone on its own line, and the report must not say "Do not merge" or "Merge after small fixes"
+    anywhere. Anything else is unknown, not clean."""
     if not has_findings_sections(report):
         return False, "the report has no Must-fix findings section"
     cur, seen = None, []
@@ -281,22 +284,45 @@ def clean_review(report):
             return False, "its Must-fix findings section is not an explicit \"- None\" (it has other text or items)"
     if NEGATIVE.search(report):
         return False, "the report says it is not mergeable (\"Do not merge\" or a failing verdict)"
-    if not AFFIRMATIVE.search(report):
-        return False, "the report does not say \"Ready to merge\""
+    summary, cur = [], None
+    for ln in (report or "").splitlines():
+        h = re.match(r"^#+\s+(.*)", ln)
+        if h:
+            cur = h.group(1).strip().lower()
+            continue
+        if cur == "summary":
+            summary.append(ln)
+    if not any(PASS_LINE.match(ln) for ln in summary):
+        return False, "its Summary does not give the unconditional verdict \"Ready to merge\" on its own line"
     return True, "the review found no must-fix items"
 
 
+PR_FIELDS = "headRefOid,statusCheckRollup,state,isDraft,mergeable,mergeStateStatus,reviewDecision"
+
+
 def ship_check(reviewed_head, pr):
-    """(ok, reason): may a passing review be called shippable? pr is `gh pr view --json headRefOid,statusCheckRollup`
-    output (a dict) or None when it could not be read. Ship advice needs the reviewed commit to be the PR's current head
-    and every check to have passed, with at least one that actually succeeded (all skipped or neutral proves nothing);
-    anything unknown is a no."""
+    """(ok, reason): may a passing review be called shippable? pr is `gh pr view --json PR_FIELDS` output (a dict) or
+    None when it could not be read. Ship advice needs an open, non-draft PR that GitHub reports as mergeable with its
+    required checks and reviews satisfied (mergeStateStatus CLEAN or HAS_HOOKS, no changes requested or review still
+    required), the reviewed commit to be the PR's current head, and every check to have passed, with at least one that
+    actually succeeded (all skipped or neutral proves nothing); anything unknown is a no."""
     if not reviewed_head:
         return False, "the review recorded no reviewed commit"
     if not isinstance(pr, dict) or not pr.get("headRefOid"):
         return False, "could not read the PR's current head and CI from GitHub"
     if pr["headRefOid"] != reviewed_head:
         return False, f"the PR head is now {pr['headRefOid'][:12]}, not the reviewed {reviewed_head[:12]}"
+    if str(pr.get("state") or "").upper() != "OPEN":
+        return False, f"the PR is not open (state: {str(pr.get('state') or 'unknown').lower()})"
+    if pr.get("isDraft") is not False:
+        return False, "the PR is a draft (or its draft state is unknown)"
+    if str(pr.get("mergeable") or "").upper() != "MERGEABLE":
+        return False, f"GitHub does not report the PR as mergeable ({str(pr.get('mergeable') or 'unknown').lower()})"
+    if str(pr.get("mergeStateStatus") or "").upper() not in ("CLEAN", "HAS_HOOKS"):
+        return False, ("the PR does not yet satisfy its branch rules (merge state: "
+                       f"{str(pr.get('mergeStateStatus') or 'unknown').lower()})")
+    if str(pr.get("reviewDecision") or "").upper() in ("CHANGES_REQUESTED", "REVIEW_REQUIRED"):
+        return False, f"the PR's required reviews are not satisfied ({str(pr['reviewDecision']).lower()})"
     checks = pr.get("statusCheckRollup") or []
     if not checks:
         return False, "the PR has no CI results on its head"

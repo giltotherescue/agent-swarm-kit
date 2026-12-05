@@ -174,7 +174,7 @@ def review_policy():
 def gh_pr_state(repo, pr_number):
     """The PR's current head and checks, or None when gh is missing or fails (then no ship advice is given)."""
     try:
-        r = subprocess.run(["gh", "pr", "view", str(pr_number), "-R", repo, "--json", "headRefOid,statusCheckRollup"],
+        r = subprocess.run(["gh", "pr", "view", str(pr_number), "-R", repo, "--json", review_policy().PR_FIELDS],
                            capture_output=True, text=True, timeout=60)
         return json.loads(r.stdout) if r.returncode == 0 else None
     except (OSError, ValueError, subprocess.SubprocessError):
@@ -191,7 +191,8 @@ def cmd_review(a):
         dev = call("GET", f"/tasks/{a.dev_task}")["task"]
         author = dev.get("session_provider") or dev.get("provider")  # the family that wrote the final commit
     tier, round_no, prior, must, prior_provider = a.risk, 1, None, [], None
-    untrusted, followups = False, not a.no_followup_issue
+    # Follow-ups go to a public issue verbatim, so filing is an explicit opt-in (--followup-issue); off by default.
+    untrusted, followups = False, bool(a.followup_issue) and not a.no_followup_issue
     if a.recheck:
         pt = call("GET", f"/tasks/{a.recheck}")["task"]
         if pt.get("kind") != "review":
@@ -213,7 +214,8 @@ def cmd_review(a):
         # The recheck carries the parent's restrictions: untrusted input stays untrusted (it never publishes), and a
         # parent that kept its residuals in the report keeps the child's there too. Missing fields mean "restricted".
         untrusted = bool(pt.get("untrusted"))
-        followups = followups and not untrusted and pt.get("review_followups") in (1, True)
+        # An opted-in parent keeps its opt-in (unless --no-followup-issue); --followup-issue never adds one.
+        followups = not a.no_followup_issue and not untrusted and pt.get("review_followups") in (1, True)
         if (a.repo and a.repo != pt.get("repo")) or (a.pr_number and a.pr_number != pt.get("pr_number")):
             sys.exit(f"error: --repo/--pr-number do not match review {a.recheck} ({pt.get('repo')} #{pt.get('pr_number')})")
         a.repo, a.pr_number = pt.get("repo"), pt.get("pr_number")
@@ -257,6 +259,9 @@ def cmd_review(a):
               .replace("{{TIER_LINE}}", tier_line).replace("{{PRIOR}}", prior or "")
               .replace("{{MUST_FIX}}", "\n".join(f"- {m}" for m in must)))
     if a.extra:
+        if followups:
+            sys.exit("error: --extra context could be quoted into the review-followup GitHub issue. Drop --followup-issue "
+                     "(on a recheck of an opted-in review, pass --no-followup-issue), or put the context in the PR itself.")
         prompt += "\n" + read_prompt(a.extra)
     r = call("POST", "/tasks", {k: v for k, v in {"prompt": prompt, "repo": a.repo, "pr_number": a.pr_number, "kind": "review",
                                                   "report_only": True, "provider": provider, "model": model,
@@ -1441,8 +1446,11 @@ def main():
     r.add_argument("--risk", choices=["auto", "ordinary", "high"], default="auto",
                    help="override the path-based risk tier (default: the worker decides from the changed files)")
     r.add_argument("--recheck", metavar="REVIEW_TASK_ID", help="recheck only that review's must-fix items (next round)")
+    r.add_argument("--followup-issue", action="store_true",
+                   help="opt in: file the review's follow-ups verbatim on the PR's review-followup GitHub issue (after the outbound "
+                        "gate allows it; needs Issues write on the worker's token). Off by default; refused with --extra")
     r.add_argument("--no-followup-issue", action="store_true",
-                   help="keep residuals in the report only (no review-followup issue; for tokens without Issues write)")
+                   help="keep residuals in the report only (the default; on a recheck, drops an opted-in parent's issue)")
     r.add_argument("--owner"); r.add_argument("-p", "--project"); r.add_argument("--extra", help="file with extra context")
     r.set_defaults(fn=cmd_review)
     rt = sub.add_parser("review-tier", help="risk tier and round cap for changed paths on stdin (gh pr diff N --name-only)")
