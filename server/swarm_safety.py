@@ -234,6 +234,7 @@ class Safety:
     def gate(self, task, b):
         """One declaration from the task's live claim (the route checked it). Returns the answer for the CLI."""
         kind, count, what, rid = self.clean_request(b)
+        allow_hold = b.get("allow_hold") is not False
         t = task
         with self.s.tx():
             stop = self.stop_state(t["project"])
@@ -259,6 +260,13 @@ class Safety:
                 used = self.s.one("SELECT coalesce(sum(count), 0) AS n FROM safety_requests WHERE task_id = ? AND kind = ?"
                                   " AND state IN ('allowed','released')", t["id"], kind)["n"]
                 state = "allowed" if within(cap, used, count) else "held"
+                if state == "held" and not allow_hold:
+                    self.log("gate_denied", t["project"], t["id"],
+                             {"kind": kind, "count": count, "cap": cap, "used": used, "tier": tier, "what": what,
+                              "reason": "over_cap_no_hold"})
+                    return {"decision": "denied", "reason": "over_cap_no_hold", "kind": kind, "count": count,
+                            "cap": cap, "used": used, "tier": tier, "rid": rid,
+                            "message": "Over this project's cap. Do not do it; no approval card was requested."}
                 rowid = "sr" + secrets.token_hex(8)
                 self.s.run("INSERT INTO safety_requests(id, task_id, rid, project, owner, kind, count, what, tier, cap, used, state,"
                            " created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)", rowid, t["id"], rid, t["project"], t["owner"], kind,
@@ -267,7 +275,7 @@ class Safety:
                          {"request": rowid, "kind": kind, "count": count, "cap": cap, "used": used, "tier": tier, "what": what})
                 if state == "held":
                     self.file_card(self.row(rowid), t)
-            elif prior["state"] == "held" and not prior["card_id"]:
+            elif allow_hold and prior["state"] == "held" and not prior["card_id"]:
                 self.file_card(prior, t)   # the first card failed to file: try again, so someone is asked
                 prior = self.row(prior["id"])
         r = self.settle(prior or self.row(rowid))

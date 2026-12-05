@@ -59,9 +59,12 @@ re-running checks. Old helper requests fail closed; the new helper can still rea
 
 ## The card for you
 
-An over-cap request files one card in the review queue (`key` `safety:<request id>`, type `decision`, options
+An over-cap `outbound check` files one card in the review queue (`key` `safety:<request id>`, type `decision`, options
 "Let it go ahead" and "Keep it stopped"). The kit has no system filer, so the card is filed as the task's owner bot; your
 decision reaches that bot like any other, and the bot resumes the task (`swarmctl answer TASK_ID "..."`).
+
+Some worker actions do not wait for approval. Review follow-up filing sends `allow_hold: false` on its outbound
+declaration, so the gate denies a new over-cap declaration without filing a card or spending any allowance.
 
 - Only **your approve** (admin token) on **that card, exactly as filed**, with no option or "Let it go ahead", releases it.
 - Reject, request changes, "Keep it stopped", a decision by the Chief of Staff, or a card the bot edited or closed before
@@ -89,7 +92,7 @@ registered to get its own stop. While a stop covers a project:
 
 ## The safety ledger
 
-Every declaration and its answer (`gate_allowed`, `gate_held`, `gate_repeat`, `gate_stopped`), every card filed and your
+Every declaration and its answer (`gate_allowed`, `gate_held`, `gate_denied`, `gate_repeat`, `gate_stopped`), every card filed and your
 answer (`card_filed`, `human_released`, `human_denied`), every stop and resume, every push the switch refused, and every
 self-test go into `safety_events`. The table is append-only: the database refuses updates and deletes. Read it with
 `swarmctl safety ledger [--project P] [--task ID] [--kind K] [--json]` or `GET /safety/ledger`. An auditor that compares

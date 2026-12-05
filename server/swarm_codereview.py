@@ -34,7 +34,7 @@ SKILL_HIGH_RISK_WORDS = ("access", "grant", "grants", "admin", "sudo", "invite",
 # Text files an agent or a build acts on: never docs-only, whatever their extension.
 OPERATIONAL_GLOBS = ("requirements*.txt", "*requirements.txt", "constraints*.txt", "*.requirements.txt", "robots.txt",
                      "cmakelists.txt", "llms.txt", "skill.md", "agents.md", "claude.md", "gemini.md", "copilot-instructions.md")
-OPERATIONAL_DIRS = ("skill", "skills", "prompt", "prompts", ".claude", ".cursor", ".github")
+OPERATIONAL_DIRS = ("skill", "skills", "prompt", "prompts", "templates", ".claude", ".cursor", ".github")
 DOC_EXT = (".md", ".mdx", ".rst", ".txt", ".adoc")
 DOC_NAMES = ("changelog", "license", "authors", "contributors", "readme", "notice")
 COMMENT_LINE = re.compile(r"^\s*(#|//|/\*|\*|\*/|<!--|-->|--\s|;|\"\"\"|''')")
@@ -111,7 +111,7 @@ def classify(paths, diff=None, override=None, extra_globs=()):
         return "high", f"high-risk path {high[0]}"
     if all(is_doc_path(p) for p in paths):
         return "none", "docs-only change"
-    if diff is not None and comment_only(diff):
+    if diff is not None and not any(is_operational_path(p) for p in paths) and comment_only(diff):
         return "none", "comment-only change"
     return "ordinary", "ordinary code change"
 

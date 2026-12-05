@@ -195,6 +195,22 @@ class SafetyBackendTest(unittest.TestCase):
         self.assertEqual(self.check(c2, kind="data", count=500, what="Fix 500 rows")["decision"], "allowed")
         self.assertEqual(self.check(c2, kind="data", count=1, what="Fix one more row")["decision"], "held")
 
+    def test_non_waiting_publish_over_cap_does_not_create_an_approval_card(self):
+        task_id = self.queue()
+        claim = self.claim()
+        what = "Post review follow-ups to acme/site PR #4"
+        for _ in range(2):
+            answer = self.check(claim, kind="publish", what=what, allow_hold=False)
+            self.assertEqual((answer["decision"], answer["reason"], answer["cap"], answer["used"]),
+                             ("denied", "over_cap_no_hold", 0, 0))
+        self.assertEqual(self.b.req("GET", "/review/items?status=all")["total"], 0)
+        events = self.b.req("GET", f"/safety/ledger?task_id={task_id}")["events"]
+        self.assertEqual([event["kind"] for event in events], ["gate_denied", "gate_denied"])
+        self.b.req("PUT", "/projects/acme", {"safety_caps": {"publish": 1}})
+        self.assertEqual(self.check(claim, kind="publish", what=what, allow_hold=False)["decision"], "allowed")
+        self.assertTrue(self.check(claim, kind="publish", what=what, allow_hold=False)["replay"])
+        self.assertEqual(self.check(claim, kind="publish", what="Publish another issue")["decision"], "held")
+
     # ---------------- kill switch ----------------
     def test_kill_switch_refuses_the_gate_and_the_push_and_pauses_claims(self):
         self.b.req("PUT", "/projects/acme", {"allow_push": True})

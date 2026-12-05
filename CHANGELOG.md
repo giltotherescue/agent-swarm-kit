@@ -6,6 +6,9 @@ See docs/updating-the-kit.md for how to update.
 
 ## Unreleased
 
+- Review follow-up filing refuses to publish without usable secret-scan patterns, skips new approval cards when over
+  the publish cap, and reports a replayed authorization as unconfirmed filing. Upgrade the backend before the worker.
+  Prompt templates count as operational changes, even when the only edits are Markdown headings.
 - Upgrade the backend first (schema version 11). Moving a legacy protected agent off worker delivery now quarantines
   its old queue copies while preserving the original bus messages. Worker heartbeats withhold and reject receipts for
   protected copies. Upgraded supervisors can still confirm a copy handed out on an ordinary route for 90 seconds after
@@ -339,7 +342,7 @@ Code review policy (owner approved 2026-11-25; mirrors agent-control). See docs/
   publishing opt-in only within the same named project (`--no-followup-issue` drops it); a generic follow-up must opt
   in fresh. Before sending, the worker scans the items for secrets and declares one `publish` to
   the outbound gate with the live claim (repo, PR, item count, digest of the exact items); it sends only on `allowed`, so
-  the kill switch, a `client`-tier hold, a denial or a lost claim keep the follow-ups in the report. The hash used for
+  the kill switch, an over-cap denial or a lost claim keep the follow-ups in the report. The hash used for
   duplicate and idempotency checks includes the field only when it is on, so a keyed retry from before the upgrade still
   returns its task. Filing needs Issues write on the token (docs/worker-setup.md, docs/updating-the-kit.md).
 - **No ship advice without a pass on the current head**: `--recheck` of a review that is not done, or whose report has no

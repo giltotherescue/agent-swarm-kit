@@ -11,6 +11,7 @@ import threading
 import time
 import unittest
 import urllib.request
+from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.path.join(HERE, "..", "server"))
@@ -279,13 +280,17 @@ class ReviewPolicyUnitTest(unittest.TestCase):
         ran, real = [], self.w.sh
         issue_url = "https://github.com/acme/site/issues/1"
         existing_issue = ""
+        create_status = 0
 
         def gh(cmd, **kwargs):
             ran.append(cmd[:3])
             stdout = {"user": "review-bot\n", "list": existing_issue}.get(cmd[2], issue_url + "\n")
-            return subprocess.CompletedProcess(cmd, 0, stdout, "")
+            return subprocess.CompletedProcess(cmd, create_status if cmd[2] == "create" else 0, stdout, "")
 
         self.w.sh = gh
+        patterns = mock.patch.object(self.w, "secret_patterns", return_value=[re.compile(r"never-matches")])
+        patterns.start()
+        self.addCleanup(patterns.stop)
         try:
             base = {"id": "t1", "repo": "acme/site", "pr_number": 4}
             note = self.runner(dict(base, untrusted=1, review_followups=1), outbox=out, clone=out).file_followups({})
@@ -324,9 +329,20 @@ class ReviewPolicyUnitTest(unittest.TestCase):
             self.assertEqual((path, body["claim_id"], body["kind"], body["count"]), ("/outbound", "c1", "publish", 1))
             self.assertIn("acme/site PR #4", body["what"])
             self.assertRegex(body["what"], r"sha256 [0-9a-f]{16}")
+            self.assertIs(body["allow_hold"], False)
             ran.clear()
-            self.assertIn("already filed", runner(lambda: {"decision": "allowed", "replay": True}).file_followups({}))
+            self.assertIn("publish cap", runner(lambda: {"decision": "denied", "reason": "over_cap_no_hold"}).file_followups({}))
+            self.assertEqual(ran, before_write)
+            ran.clear()
+            create_status = 1
+            self.assertIn("could not open", runner("allowed").file_followups({}))
+            self.assertEqual(ran, before_write + [["gh", "issue", "create"]])
+            ran.clear()
+            note = runner(lambda: {"decision": "allowed", "replay": True}).file_followups({})
+            self.assertIn("may already have been filed", note)
+            self.assertIn("filing was not confirmed", note)
             self.assertEqual(ran, before_write, "a replayed allow does not send again")
+            create_status = 0
             for write in ("create", "comment"):
                 ran.clear()
                 gated.clear()
@@ -346,6 +362,24 @@ class ReviewPolicyUnitTest(unittest.TestCase):
             self.assertEqual((ran, gated), ([], []))
         finally:
             self.w.sh = real
+
+    def test_followups_refuse_missing_empty_or_invalid_secret_patterns(self):
+        with tempfile.TemporaryDirectory() as out:
+            with open(os.path.join(out, "REPORT.md"), "w") as report:
+                report.write("## Follow-up findings\n- a.py:1 follow up\n")
+            with open(os.path.join(out, "AGENT_STATUS"), "w") as status:
+                status.write("done\n")
+            task = {"id": "t1", "repo": "acme/site", "pr_number": 4, "review_followups": 1}
+            runner = self.runner(task, outbox=out, clone=out, tapi=mock.Mock())
+            path = os.path.join(out, "secret-patterns.txt")
+            with mock.patch.object(self.w, "PATTERNS_FILE", path), mock.patch.object(self.w, "sh") as gh:
+                for text in (None, "# No patterns\n", "[\n"):
+                    if text is not None:
+                        with open(path, "w") as patterns:
+                            patterns.write(text)
+                    self.assertIn("no usable secret-scan patterns", runner.file_followups({}))
+                gh.assert_not_called()
+                runner.tapi.assert_not_called()
 
     def test_non_utf8_diff_does_not_abort_tier_selection(self):
         repo = tempfile.mkdtemp()

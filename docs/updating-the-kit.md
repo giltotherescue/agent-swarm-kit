@@ -122,10 +122,10 @@ The database stays as the newer version left it. Newer versions only add tables 
 
 ## Upgrading to the code review policy (unreleased)
 
-- `swarmctl review --followup-issue` files a review's non-blocking follow-ups as a `review-followup` GitHub issue,
-  after the outbound gate allows it (a `client`-tier project holds it for a human). It is off by default: without the
-  flag the follow-ups stay in the report. If you opt in and the runner's GitHub login is a fine-grained token, add
-  "Issues: read and write" for the task repos. See [code-review.md](code-review.md#where-follow-ups-go).
+- `swarmctl review --followup-issue` lets the worker file a review's non-blocking follow-ups on GitHub. It is off by
+  default, and over-cap filing leaves the follow-ups in the report without creating an approval card. Upgrade the
+  backend before the worker. If you opt in and the runner's GitHub login is a fine-grained token, add "Issues: read
+  and write" for the task repos. See [code-review.md](code-review.md#where-follow-ups-go).
 - The backend adds a `tasks.review_followups` column on startup. Reviews queued before the upgrade do not have it, so
   they and their rechecks keep follow-ups in the report.
 
