@@ -27,7 +27,7 @@ jobs:
         id: plan
         run: |
           if [ "${{ github.event_name }}" = "pull_request" ]; then
-            { git diff --no-renames --name-only HEAD^1 HEAD || true; } | python3 scripts/ci_docs_only.py >> "$GITHUB_OUTPUT" \
+            { git diff --no-renames --name-only -z HEAD^1 HEAD || true; } | python3 scripts/ci_docs_only.py >> "$GITHUB_OUTPUT" \
               || echo "mode=full" >> "$GITHUB_OUTPUT"
           else
             echo "mode=full" >> "$GITHUB_OUTPUT"

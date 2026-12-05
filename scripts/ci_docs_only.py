@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Pick how much of the test suite a pull request needs (used by .github/workflows/tests.yml).
 
-Reads changed paths (one per line) on stdin and prints two lines for $GITHUB_OUTPUT:
+Reads changed paths on stdin, NUL-separated as `git diff -z` writes them, and prints two lines for $GITHUB_OUTPUT:
 
     mode=full            any change outside SKIPPABLE, or an empty or unreadable list: run the whole suite
     mode=docs            only skippable docs changed: run just the test files that name one of them
@@ -11,7 +11,11 @@ Many tests pin the wording of docs (README, setup guides, docs pages, templates)
 every test file that mentions a changed file's name anywhere, docstrings included. That errs toward running more.
 The job reports success either way, because ship advice needs a successful check on the PR head.
 
-    git diff --name-only HEAD^1 HEAD | python3 scripts/ci_docs_only.py
+    git diff --no-renames --name-only -z HEAD^1 HEAD | python3 scripts/ci_docs_only.py
+
+Paths are used byte for byte: never trim them. ` docs/a.md` (leading space) is a different file from `docs/a.md`
+and is not a doc. Without -z, Git quotes unusual names and ends each with a newline, so one path per line would
+need unquoting; NUL-separated output needs none.
 """
 import fnmatch
 import os
@@ -60,15 +64,20 @@ def tests_naming(paths, root=ROOT):
 
 
 def plan(paths, root=ROOT):
-    paths = [p.strip() for p in paths if p.strip()]
+    paths = [p for p in paths if p]  # only empty entries (the trailing NUL) are dropped; whitespace is part of a name
     if not paths or not all(skippable(p) for p in paths):
         return "full", []
     return "docs", tests_naming(paths, root)
 
 
-def main(stdin=sys.stdin, out=sys.stdout):
+def read_paths(data):
+    """Split `git diff -z` output (bytes) into paths. Undecodable bytes raise, which runs the whole suite."""
+    return data.decode("utf-8").split("\0")
+
+
+def main(stdin=sys.stdin.buffer, out=sys.stdout):
     try:
-        mode, tests = plan(stdin.read().splitlines())
+        mode, tests = plan(read_paths(stdin.read()))
     except Exception as exc:  # any doubt runs the whole suite
         print(f"ci_docs_only: {exc!r}; running the whole suite", file=sys.stderr)
         mode, tests = "full", []
