@@ -10,6 +10,8 @@ See docs/updating-the-kit.md for how to update.
   push to a pull request cancels its older run, and a pull request that only changes docs runs just the test files
   that name a changed doc (`scripts/ci_docs_only.py`). The check still reports success then, because ship advice
   needs a successful check on the PR head. Runs on `main` are never cancelled.
+- The docs-only CI planner reads `git diff --name-only -z` and no longer trims paths, so a changed file named with a
+  leading space (` docs/example.md`) runs the whole suite instead of passing as a doc.
 - Review follow-up filing refuses to publish without usable secret-scan patterns, skips new approval cards when over
   the publish cap, and reports a replayed authorization as unconfirmed filing. Upgrade the backend before the worker.
   Prompt templates count as operational changes, even when the only edits are Markdown headings.
