@@ -392,6 +392,7 @@ Start with the concepts, then follow your path.
   [Task dependencies and check-backs](docs/task-dependencies.md) · [Event wakes](docs/event-wakes.md) ·
   [Working alongside other tasks](docs/siblings.md) · [Long-running jobs](docs/long-running-jobs.md) ·
   [Orchestrators](docs/orchestrators.md) · [Results routing](docs/results-routing.md) · [Model routing](docs/model-routing.md) ·
+  [Code review](docs/code-review.md) ·
   [Which tool when](docs/which-tool-when.md) · [Git policy](docs/git-policy.md)
 - **Trust and safety:** [Earned autonomy](docs/earned-autonomy.md) · [Safety limits and kill switch](docs/safety.md) ·
   [Secrets](docs/secrets.md)

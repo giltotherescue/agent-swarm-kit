@@ -22,6 +22,7 @@ SWARM_TASK_SCOPE, SWARM_REQUIRE_SCOPE, SWARM_TASK_MEMORY_MAX, SWARM_TASK_CPU_QUO
 SWARM_MAX_LOAD_PER_CPU, SWARM_DRAIN_FILE, SWARM_STATE_FILE, SWARM_MIN_FREE_DISK_MB, SWARM_MIN_FREE_INODES,
 SWARM_HEALTH_RECHECK_SECONDS.
 """
+import hashlib
 import json
 import os
 import pwd
@@ -41,6 +42,7 @@ HERE = os.path.dirname(os.path.realpath(__file__))
 URL = os.environ.get("SWARM_URL", "http://127.0.0.1:8750").rstrip("/")
 sys.path.insert(0, HERE)
 import swarm_gitlink  # noqa: E402
+import swarm_codereview  # noqa: E402
 import swarm_health  # noqa: E402
 import swarm_siblings  # noqa: E402
 NAME = os.environ.get("SWARM_WORKER_NAME") or os.uname().nodename
@@ -618,6 +620,8 @@ class Runner(threading.Thread):
         self.workname = task["id"]
         self.branch = None
         self.default_branch = None
+        self.pr_base = None        # the PR's base branch, for a task on an existing PR
+        self.report_suffix = None  # review policy note added to the uploaded REPORT.md (docs/code-review.md)
         self.warnings = []
         self.prompt_n = 0
         self.timeout = int(self.task.get("timeout") or TIMEOUT)
@@ -837,8 +841,10 @@ class Runner(threading.Thread):
     def decide_branch(self):
         t = self.task
         if t.get("pr_number"):
-            r = sh(["gh", "pr", "view", str(t["pr_number"]), "-R", t["repo"], "--json", "headRefName,isCrossRepository"], cwd=self.clone)
+            r = sh(["gh", "pr", "view", str(t["pr_number"]), "-R", t["repo"], "--json", "headRefName,baseRefName,isCrossRepository"],
+                   cwd=self.clone)
             info = json.loads(r.stdout)
+            self.pr_base = info.get("baseRefName")
             if info.get("isCrossRepository"):
                 raise RuntimeError("this PR comes from a fork; the worker only works on PRs from branches in the same repo")
             return info["headRefName"]
@@ -1047,12 +1053,33 @@ class Runner(threading.Thread):
 
         if t.get("command"):
             return self.run_script(t)
+        policy = self.review_policy() if t.get("kind") == "review" else None
+        if policy:
+            if policy["round"] > policy["cap"]:
+                log(t["id"], f"review cap: round {policy['round']} of {policy['cap']}; not running a model")
+                msg = swarm_codereview.cap_message(policy["round"], policy["tier"])
+                self.upload({}, extra_report=(f"## Summary\nStatus: done\n\nNo review ran. {msg}\n\n" +
+                                              self.policy_note(policy)).encode())
+                return "done", {"workdir": self.workname, "summary": msg[:500]}
+            if policy.get("author") and swarm_codereview.family(provider) == policy["author"]:
+                msg = (f"review not run: the reviewer ({provider}) is the family that wrote the code ({policy['author']}). "
+                       "Re-queue it on the other family (docs/code-review.md).")
+                log(t["id"], msg)
+                return "failed", {"workdir": self.workname, "error": msg, "outcome": "same_family_reviewer"}
+            if policy["model"] == "policy" and provider == "codex" and policy["tier"] == "high":
+                model = os.environ.get("SWARM_REVIEW_CODEX_HIGH_MODEL") or model
+            note = ((note + "\n") if note else "") + (
+                f"Note from the worker: risk tier {policy['tier']} ({policy['why']}); this is review round {policy['round']} "
+                f"of at most {policy['cap']}.")
 
         code, started = self.launch([RUN_AGENT, provider, model, os.path.join(WORK, self.workname),
                                      self.write_prompt(build_prompt(t, "resume" if session else "start", note))] +
                                     ([session] if session else []))
         fb = os.environ.get("SWARM_FALLBACK_PROVIDER")
-        if code == 75 and fb and fb != provider and not self.lost:
+        if code == 75 and fb and policy and swarm_codereview.family(fb) != swarm_codereview.family(provider):
+            # A policy review stays on the independent family: the fallback would be the author's family.
+            log(t["id"], f"{provider} hit a usage limit; not falling back to {fb} for a cross-family review")
+        elif code == 75 and fb and fb != provider and not self.lost:
             log(t["id"], f"{provider} hit a usage limit; falling back to {fb}")
             provider, model = fb, os.environ.get("SWARM_FALLBACK_MODEL", "default")
             code, started = self.launch([RUN_AGENT, provider, model, os.path.join(WORK, self.workname),
@@ -1070,7 +1097,112 @@ class Runner(threading.Thread):
                        "Do not change your conclusions. Then write AGENT_STATUS again.")
                 code, started = self.launch([RUN_AGENT, provider, model, os.path.join(WORK, self.workname), self.write_prompt(fix), sid])
                 summary = self.collect()
+        if policy and (code == 0 or self.unclean_review_done(code, started, summary)) and not self.lost:
+            self.report_suffix = self.policy_note(policy, self.file_followups(policy))
         return self.decide(code, started, provider, model, summary)
+
+    def review_policy(self):
+        """Tier, round and cap for a review task queued by swarmctl review (it carries a swarm-review marker). The tier
+        comes from the PR's changed files here on the host, unless the caller set one. None for an unmarked review."""
+        t = self.task
+        m = swarm_codereview.parse_marker(t.get("prompt"))
+        if not m:
+            return None
+        paths, diff = None, None
+        override = None if m["tier"] == "auto" else m["tier"]
+        globs = swarm_codereview.extra_high_risk_globs()
+        if t.get("repo") and self.pr_base and self.branch:
+            rng = f"refs/heads/{self.pr_base}...refs/heads/{self.branch}"
+            paths = self.git_text(["diff", "--name-only", rng])
+            paths = paths.split("\n") if paths is not None else None
+            # The content diff only matters for the comment-only check; read it as bytes (a Latin-1 .po file is fine),
+            # and skip it when the paths or the caller already settle the tier, or when it is too big to scan.
+            if paths and override is None and swarm_codereview.classify(paths, extra_globs=globs)[0] == "ordinary":
+                diff = self.git_text(["diff", "--unified=0", "--no-color", "--no-ext-diff", rng], limit=2 * 1024 * 1024)
+        tier, why = swarm_codereview.classify(paths, diff, override=override, extra_globs=globs)
+        return {"tier": tier, "why": why, "round": m["round"], "cap": swarm_codereview.CAPS[tier], "model": m.get("model"),
+                "author": m.get("author")}
+
+    def git_text(self, args, limit=None):
+        """git output decoded without failing on non-UTF-8 bytes; None on error or when longer than limit bytes."""
+        try:
+            r = subprocess.run(["git"] + args, cwd=self.clone, capture_output=True, timeout=300,
+                               env=dict(os.environ, GIT_TERMINAL_PROMPT="0"))
+        except (OSError, subprocess.SubprocessError):
+            return None
+        if r.returncode != 0 or (limit is not None and len(r.stdout) > limit):
+            return None
+        return r.stdout.decode("utf-8", errors="replace")
+
+    def file_followups(self, policy):
+        """Host side (the review session has no GitHub credentials): put the report's follow-ups on the PR's
+        review-followup issue. Returns the issue URL or a note saying why not."""
+        t = self.task
+        report = (safe_read(self.outbox, "REPORT.md") or b"").decode(errors="replace")
+        must, follow = swarm_codereview.split_findings(report)
+        policy["must_fix"] = len(must)
+        status = (safe_read(self.outbox, "AGENT_STATUS", 200) or b"").decode(errors="replace").strip().lower()
+        if not follow or not status.startswith("done"):  # file once, from a finished review
+            return None
+        # Publishing is a write with the worker's GitHub credentials. Never for untrusted input (the report may quote a
+        # private ticket), and only when the caller opted in on the task's stored review_followups field.
+        if t.get("untrusted"):
+            return "not filed: this task has untrusted input, so the residuals stay in this report"
+        if t.get("review_followups") not in (1, True):
+            return "not filed: the review was queued without a follow-up issue, so the residuals stay in this report"
+        patterns = secret_patterns()
+        if any(pattern.search(item) for item in follow for pattern in patterns):
+            return "not filed: a follow-up looks like it contains a secret, so the residuals stay in this report"
+
+        def run(cmd):
+            r = sh(cmd, cwd=self.clone if os.path.isdir(self.clone) else None, check=False, timeout=120)
+            return r.returncode, r.stdout
+        try:
+            url, problem = swarm_codereview.file_followups(t.get("repo"), t.get("pr_number"), follow, run,
+                                                          lambda: self.authorize_followups(follow), t["id"])
+        except Exception as e:  # gh missing or broken: the residuals are still in the report
+            url, problem = None, f"could not open the review-followup issue ({str(e)[:200]})"
+        if problem:
+            self.warnings.append(problem)
+        return url or problem
+
+    def authorize_followups(self, follow):
+        """None when the exact follow-up text may go to the PR's issue now, else a "not filed" note. The text is
+        model-written and goes out verbatim with the worker's GitHub credentials, so it is declared to the backend's
+        outbound gate (docs/safety.md) with this live claim: destination, item count and a
+        digest of the exact items. Only an "allowed" answer sends; held (a card asks a human), denied, stopped (the
+        kill switch) or any error keeps the residuals in the report."""
+        t = self.task
+        digest = hashlib.sha256(json.dumps([t.get("repo"), t.get("pr_number"), follow]).encode()).hexdigest()[:16]
+        what = f"review-followup issue on {t.get('repo')} PR #{t.get('pr_number')}: {len(follow)} item(s), sha256 {digest}"
+        try:
+            ans = self.tapi("POST", "/outbound", {"claim_id": self.claim_id, "kind": "publish", "count": 1, "what": what},
+                            timeout=30)
+        except ClaimLost:
+            self.lost = True
+            return "not filed: the claim ended before the follow-up issue was sent"
+        except Exception as e:
+            return f"not filed: the outbound check failed ({str(e)[:200]}), so the residuals stay in this report"
+        decision = ans.get("decision") if isinstance(ans, dict) else None
+        if decision != "allowed":
+            return (f"not filed: the outbound check answered {decision or 'nothing'} for this project, so the residuals stay in "
+                    "this report" + (" (this project's limits hold publishes for a human; the review does not wait, so "
+                                     "decline the card or file the items by hand)" if decision == "held" else ""))
+        if ans.get("replay"):
+            # The same items for the same PR were already declared and allowed in this task (a retried finish):
+            # they were sent then, so sending again would only duplicate the comment.
+            return "already filed: these follow-ups were sent by an earlier attempt of this review"
+        return None
+
+    def policy_note(self, policy, followup=None):
+        lines = [f"- Risk tier: {policy['tier']} ({policy['why']})", f"- Round: {policy['round']} of at most {policy['cap']}"]
+        if followup:
+            lines.append(f"- Follow-up issue: {followup}")
+        if policy.get("must_fix") and policy["round"] >= policy["cap"]:
+            lines.append("- This was the last review round, and it is not a pass. Do not queue another: fix the must-fix items "
+                         "and ship only with the fixes verified on the PR's current head and CI green, follow-ups recorded; "
+                         "or retire the PR and close it with the reason written on it.")
+        return "## Review policy\n" + "\n".join(lines) + "\n"
 
     def unclean_review_done(self, code, started, summary):
         """A review that wrote AGENT_STATUS done and a fresh REPORT.md, but whose AI CLI exited non-zero (for example a Codex
@@ -1109,6 +1241,8 @@ class Runner(threading.Thread):
     def upload(self, summary, extra_report=None):
         h = {"X-Claim-Id": self.claim_id}
         report = extra_report if extra_report is not None else safe_read(self.outbox, "REPORT.md", 25 * 1024 * 1024)
+        if report is not None and extra_report is None and getattr(self, "report_suffix", None):
+            report = report.rstrip() + b"\n\n" + self.report_suffix.encode()
         if report is not None:
             self.tapi("PUT", "/files/report/REPORT.md", raw=report, headers=h)
         adir = os.path.join(self.outbox, "artifacts")

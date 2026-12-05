@@ -258,7 +258,10 @@ MIGRATE_COLUMNS = {
               # sibling coordination (docs/siblings.md): what this task promises other tasks on its project
               ("promises", "TEXT"), ("promises_at", "INTEGER"),
               # earned autonomy: scope tags (JSON list) for layered rules
-              ("tags", "TEXT")],
+              ("tags", "TEXT"),
+              # review policy: the caller's opt-in to filing review residuals as a GitHub issue (off unless set, never
+              # for untrusted input). Stored here, not read from prompt text a report could have quoted.
+              ("review_followups", "INTEGER DEFAULT 0")],
     # sibling coordination: 'peer_note' marks a note from a sibling task; owner-message reads exclude it
     "messages": [("kind", "TEXT")],
     "items": [("requester", "TEXT"), ("original_ask", "TEXT"), ("serves", "TEXT")],
@@ -1077,6 +1080,8 @@ class Backend:
                 raise ApiError(403, f"{who['bot']} is not bound to project {project}. The owner can bind it with: "
                                     f"swarmctl project set {project} --bot {who['bot']}")
             if repo and not project:
+                if b.get("kind") == "review" and b.get("parent_id") and b.get("project", "") is None:
+                    raise ApiError(400, "a project bot cannot recheck a review without a project; queue a fresh review in your project")
                 match = [p for p in bound if self.project_repo(p, repo)]
                 if not match:
                     raise ApiError(403, f"{who['bot']} may not work on {repo}: no project bound to this bot lists that repo")
@@ -1100,6 +1105,7 @@ class Backend:
         if b.get("pr_number") is not None and not (report_only or untrusted):
             push = 1  # working on an existing PR means updating it
         open_pr = 1 if b.get("open_pr") and not push_main else 0
+        review_followups = 1 if parse_flag(b.get("review_followups"), "review_followups") and not untrusted else 0
         if (push or open_pr) and (report_only or untrusted):
             raise ApiError(400, "report-only, script and untrusted-input tasks cannot push or open a PR")
         if (push or open_pr) and not repo:
@@ -1168,6 +1174,8 @@ class Backend:
             canon["target_worker"] = target_worker
         if allow_gitlink:
             canon["allow_gitlink"] = 1
+        if review_followups:   # only when on, so a keyed retry from before the upgrade keeps its hash
+            canon["review_followups"] = 1
         if base:
             canon["base"] = base
         if needs:
@@ -1203,8 +1211,8 @@ class Backend:
                     " branch, pr_number, provider, model, command, report_only, push, open_pr, ask_human, untrusted,"
                     " idempotency_key, state, max_attempts, parent_id, follow_up, held_behind, push_main, workspace_host,"
                     " timeout, chain, chain_root, cycle, max_cycles, target_worker, allow_gitlink, base, requester, original_ask, serves,"
-                    " needs, not_before)"
-                    " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    " needs, not_before, review_followups)"
+                    " VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                     tid, t, t, project, owner, kind, clean_text(b.get("title"), 200, "title"), prompt, phash, repo,
                     branch, int(pr_number) if pr_number is not None else None,
                     provider, model, command, report_only, push, open_pr, 1 if b.get("ask_human") else 0, untrusted,
@@ -1212,7 +1220,7 @@ class Backend:
                     1 if follow_up else 0, held_behind, push_main, b.get("_workspace_host"),
                     timeout, chain, (b.get("_chain_root") or tid) if chain else None, int(b.get("_cycle") or 1) if chain else 0,
                     max_cycles, target_worker, allow_gitlink, base, provenance["requester"], provenance["original_ask"], provenance["serves"],
-                    json.dumps(needs) if needs else None, not_before)
+                    json.dumps(needs) if needs else None, not_before, review_followups)
             except sqlite3.IntegrityError:
                 raise ApiError(409, "a task with that id or idempotency_key already exists")
             for name, data in decoded:
@@ -1375,7 +1383,11 @@ class Backend:
                     raise ApiError(400, f"task {parent_id} is waiting for an answer. A follow-up answers it and cannot add "
                                         f"{flag} when the task did not have it")
             # --base is not a publish permission: it is kept on the resumed task, written with the answer itself.
-            r = self.answer(who, parent_id, {"answer": b.get("prompt"), "base": b.get("base")}, via="follow-up")
+            requested_followups = parse_flag(b["review_followups"], "review_followups") if "review_followups" in b else None
+            if requested_followups and not parent.get("review_followups"):
+                raise ApiError(400, "a follow-up to a waiting task answers it; it cannot add review_followups")
+            r = self.answer(who, parent_id, {"answer": b.get("prompt"), "base": b.get("base")}, via="follow-up",
+                            drop_review_followups=requested_followups == 0)
             r.update(answered_parent=True, duplicate=False)
             return r
         inherit = {k: parent[k] for k in ("project", "repo", "provider", "kind", "pr_number", "push", "open_pr", "push_main",
@@ -1437,7 +1449,7 @@ class Backend:
         sql = "SELECT * FROM tasks" + (" WHERE " + " AND ".join(where) if where else "") + " ORDER BY updated_at DESC LIMIT ?"
         return {"tasks": [self.public_task(t) for t in self.s.q(sql, *args, limit)]}
 
-    def answer(self, who, task_id, b, via="answer", log=True):
+    def answer(self, who, task_id, b, via="answer", log=True, drop_review_followups=False):
         self.need(who, "admin", "chief", "bot")
         text = clean_text(b.get("answer") or b.get("text"), 20000, "answer")
         if not text:
@@ -1462,6 +1474,8 @@ class Backend:
                 extra = {"unpushed": 0, "start_fresh": 1}
             if base and base != t.get("base"):
                 extra["base"] = base  # only with an accepted answer: every refusal above raises before this
+            if drop_review_followups:
+                extra["review_followups"] = 0
             t = self.set_state(t, "queued", actor, pending_answer=text, waiting_on=None, question=None, outcome=None, not_before=0,
                                human_snooze_until=None, **extra)
         return {"task": self.public_task(t), "resumed": True}
