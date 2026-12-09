@@ -277,6 +277,7 @@ MIGRATE_COLUMNS = {
                     ("about", "INTEGER")],
     "notices": [("event", "TEXT"), ("notify_version", "INTEGER DEFAULT 0")],
     "workers": [("projects", "TEXT")],
+    "autonomy_rules": [("renewal_date", "TEXT")],
     # 0.8.0 Agent Bus: links a message typed into an orchestrator pane to its bus row; then the wake policy (agent-control 0027).
     "orchestrator_messages": [("bus_message_id", "INTEGER"),
                               # 0.8.1: an admin released a delivery-unknown hold for one more typing (counter, see release)
@@ -333,7 +334,7 @@ CREATE INDEX IF NOT EXISTS autonomy_rules_project ON autonomy_rules(project, sco
 # Bumped when the schema changes. 3 = project log (0.3.0). 4 = typed log records, rules, chains (0.3.0).
 # 7 = orchestrators (0.7.0). 8 = agent bus and wake policy (0.8.0). 9 = needs, siblings, safety, earned autonomy (0.9.0).
 # 10 = quarantine and sticky manager-level mark. 11 = proof of handoff for late worker receipts.
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 ACTIVITY_KINDS = ("activity", "shipped", "blocked", "decision")
 # Reserved owner for scripts/smoke-test.sh. Finish notices for it are dropped unless a bot with this id is registered.
 HEALTHCHECK_OWNER = "healthcheck"

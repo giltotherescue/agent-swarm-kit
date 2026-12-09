@@ -48,3 +48,4 @@
 - Feed path lists to a script as `git ... -z` (NUL-separated) and never trim them: Git keeps leading and trailing spaces in names, so ` docs/a.md` stripped becomes an allowlisted doc. Undecodable or odd input falls back to the safe answer (the full suite).
 - A review category groups existing card types before counting, ranking and limiting; never let a list filter change the caller's visibility or the decision hash.
 - A failed waiting reminder is not a new task-state event. Keep its original event key and check the current owner, attempt and wait before sending a fallback.
+- A rule renewal date is for review, not expiry. An old rule write that omits renewal metadata must keep the date already recorded.

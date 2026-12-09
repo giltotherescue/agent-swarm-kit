@@ -145,6 +145,7 @@ Every decision you make writes one ledger row (kind, outcome, card id; never you
 strong-model routine reads each project's new signals and rewrites a short note (15 lines at most), keeps a
 few scoped rules, and proposes level-ups the server says are earned. Your own words never become a shared
 rule: a pass that copies them is refused. The next task gets the matching rules in `.task-context/rules.md`.
+Use `swarmctl rules list PROJECT --due` to find active rules that need a renewal review.
 An outcome goal per project (statement, metric, target, date) is confirmed only by you.
 
 ### Guardrails

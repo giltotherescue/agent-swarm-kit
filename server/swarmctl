@@ -637,17 +637,22 @@ def cmd_autonomy(a):
 def cmd_rules(a):
     base = "/autonomy/" + urllib.parse.quote(a.project, safe="") + "/rules"
     if a.action == "list":
-        r = call("GET", base + ("?all=1" if a.all else ""))
+        query = urllib.parse.urlencode({key: 1 for key, enabled in (("all", a.all), ("due", a.due)) if enabled})
+        r = call("GET", base + ("?" + query if query else ""))
         if a.json:
             return show(r)
         for x in r["rules"]:
-            print(f"{x['id']:18} {x['scope'][:20]:20} {x['type']:4} {x['state']:7} {x['set_by']:7} {x['hits']:>3}  "
+            print(f"{x['id']:18} {x['scope'][:20]:20} {x['type']:4} {x['state']:7} {x.get('owner', x['set_by']):16} "
+                  f"{x.get('renewal_date') or '-':10} {x['hits']:>3}  "
                   + work_log_printable(x["text"][:80]))
         return
     if a.action == "add":
         if not a.arg:
             sys.exit('swarmctl: rules add PROJECT "TEXT" [--scope core|tag:name] [--ban]')
-        return show(call("POST", base, {"scope": a.scope or "core", "type": "ban" if a.ban else "rule", "text": a.arg}))
+        body = {"scope": a.scope or "core", "type": "ban" if a.ban else "rule", "text": a.arg}
+        if a.renewal_date is not None:
+            body["renewal_date"] = None if a.renewal_date == "none" else a.renewal_date
+        return show(call("POST", base, body))
     if not a.arg:
         sys.exit(f"swarmctl: rules {a.action} PROJECT RULE_ID")
     show(call("POST", base + "/" + urllib.parse.quote(a.arg, safe=""), {"state": "retired" if a.action == "retire" else "active"}))
@@ -1545,12 +1550,14 @@ def main():
     au.set_defaults(fn=cmd_autonomy)
 
     ru = sub.add_parser("rules", help="layered rules: core and tag sets for a project",
-                        epilog="""  swarmctl rules list PROJECT [--all] [--json]
-  swarmctl rules add PROJECT "TEXT" [--scope core|channel:email] [--ban]
+                        epilog="""  swarmctl rules list PROJECT [--all | --due] [--json]
+  swarmctl rules add PROJECT "TEXT" [--scope core|channel:email] [--ban] [--renewal-date YYYY-MM-DD|none]
   swarmctl rules retire|restore PROJECT RULE_ID     your choice sticks; the nightly pass never overrides it""",
                         formatter_class=argparse.RawDescriptionHelpFormatter)
     ru.add_argument("action", choices=["list", "add", "retire", "restore"]); ru.add_argument("project"); ru.add_argument("arg", nargs="?")
-    ru.add_argument("--scope"); ru.add_argument("--ban", action="store_true"); ru.add_argument("--all", action="store_true")
+    ru.add_argument("--scope"); ru.add_argument("--ban", action="store_true"); ru.add_argument("--renewal-date")
+    rule_filter = ru.add_mutually_exclusive_group()
+    rule_filter.add_argument("--all", action="store_true"); rule_filter.add_argument("--due", action="store_true")
     ru.add_argument("--json", action="store_true")
     ru.set_defaults(fn=cmd_rules)
 

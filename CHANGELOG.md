@@ -17,6 +17,9 @@ See docs/updating-the-kit.md for how to update.
   title and keep the full declaration in the approval text.
 - A reminder for a task waiting on its owner now follows the owner's Agent Bus opt-in. If delivery fails,
   the legacy reminder is queued only if the same wait is still open. Human waits and escalation are unchanged.
+- Standing rules show who maintains them and where they apply. Set a renewal date and list rules due for review
+  without retiring them. The worker card asks workers to propose changes to `PRINCIPLES.md` on a Review card.
+  The kit does not add the upstream weekly rule tidy-up, shared rule promotion, or dashboard.
 - Not ported: the dashboard and report-only “Got it” flow, Web Push, automatic shipping and ask-to-ship tracking,
   and provider quotas and recovery that require the upstream poller. The kit still uses its existing fallback,
   retry and kill switch. Private workflows, dependencies and examples stay out of the public kit.

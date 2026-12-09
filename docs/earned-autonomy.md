@@ -75,17 +75,19 @@ The note is at most 15 lines of 160 characters. You can rewrite it yourself: `sw
 
 ## Layered rules
 
-One table per project: scope `core` or a tag like `channel:email`, type `rule` or `ban`, text, sources (card ids), hits, state `active` or `retired`, set by `human` or `nightly`.
+The rule list shows who maintains each rule (`human` or `nightly-autonomy`), its project and scope, and any renewal date. Kit rules do not move between projects or scopes: their registered project and scope are also their source project and source scope. A renewal date is a reminder to review a rule, not an expiry date.
 
 - Core holds at most 15 active rules; each tag set at most 12. The nightly pass sends the whole core list (a nightly core rule it leaves out retires) and only changes for tag sets. Over a cap, the least supported nightly rules retire.
 - A derived rule keeps at most a short example in the pass's own words and the card id it came from, never your words.
 - Your choice wins: a rule you add, retire or restore is marked `human` and no pass changes it.
 
 ```sh
-swarmctl rules list acme [--all]
-swarmctl rules add acme "Say customers, not users." [--scope channel:email] [--ban]
+swarmctl rules list acme [--all | --due]
+swarmctl rules add acme "Say customers, not users." [--scope channel:email] [--ban] [--renewal-date YYYY-MM-DD|none]
 swarmctl rules retire acme RULE_ID       # or restore
 ```
+
+Update the backend before using renewal flags. To renew a rule, run `rules add` with the same text, scope and type and a new date; omitting the date preserves it, while `none` clears it. The API accepts `renewal_date` as a `YYYY-MM-DD` date or `null`. `GET /autonomy/PROJECT/rules?due=1` lists only active rules due as of the current UTC date. Existing rules have no date until an admin sets one. No scheduled task retires rules based on their renewal dates.
 
 ## What workers get
 
