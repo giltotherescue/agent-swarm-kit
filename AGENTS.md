@@ -47,3 +47,4 @@
 - CI cost cuts must not leave a PR without a successful check: ship advice (`ship_check` in server/swarm_codereview.py) refuses a head with no checks or only skipped ones, so skip work inside the job instead of with `paths`/`paths-ignore` or a job-level `if`. Many tests pin doc and template wording, so a docs-only change still runs the tests that name it (`scripts/ci_docs_only.py`).
 - Feed path lists to a script as `git ... -z` (NUL-separated) and never trim them: Git keeps leading and trailing spaces in names, so ` docs/a.md` stripped becomes an allowlisted doc. Undecodable or odd input falls back to the safe answer (the full suite).
 - A review category groups existing card types before counting, ranking and limiting; never let a list filter change the caller's visibility or the decision hash.
+- A failed waiting reminder is not a new task-state event. Keep its original event key and check the current owner, attempt and wait before sending a fallback.

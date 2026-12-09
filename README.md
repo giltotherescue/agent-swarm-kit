@@ -59,6 +59,7 @@ keeps the chat bot (your coordinator) out of the loop wherever it can:
   has to babysit them. A long job runs as a chain of short cycles on the worker.
 - **Instant wakes, not polling.** A worker claims new or answered work the moment it is queued. Bus messages
   wake a bot only when they need a reply; status-only notes wait for a digest.
+  A reminder for a task waiting on a bot follows that bot's chosen notice route.
 - **Status from the CLI, not from bot turns.** `swarmctl status`, `swarmctl worklog` and the bus digests
   answer "where are we?" without waking anyone.
 - **The worker writes the result you read.** The worker that finishes a task leaves one simple artifact (a

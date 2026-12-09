@@ -83,6 +83,63 @@ class NoticeBase(unittest.TestCase):
 
 
 class BusNoticeTest(NoticeBase):
+    def waiting_task(self, owner, waiting_on="owner"):
+        task = self.finished(owner, status="waiting", question="Which option?", waiting_on=waiting_on)
+        self.api.s.run("UPDATE tasks SET waiting_since = ? WHERE id = ?", int(time.time()) - 13 * 3600, task["id"])
+        return self.row(task["id"])
+
+    def reminders(self):
+        return [row for row in self.notice_rows() if row["event"] == "reminder"]
+
+    def bus_reminders(self):
+        return [row for row in self.bus_msgs() if json.loads(row["meta"] or "{}").get("event") == "reminder"]
+
+    def test_waiting_reminder_uses_owner_bus_once_and_leaves_other_routes_unchanged(self):
+        self.add_chief()
+        bus_wait = self.waiting_task("shopbot-old")
+        legacy_wait = self.waiting_task("other-bot")
+        missing_wait = self.waiting_task("unregistered")
+        human_wait = self.waiting_task("shopbot-bot", waiting_on="human")
+
+        self.api.escalate()
+        self.api.escalate()
+
+        reminder, = self.bus_reminders()
+        self.assertEqual((reminder["recipient"], reminder["urgent"], reminder["reply_expected"]), ("shopbot", 1, 0))
+        self.assertIn("13 hours", reminder["body"])
+        self.assertEqual(json.loads(reminder["meta"])["task_id"], bus_wait["id"])
+        self.assertEqual({(json.loads(row["payload"])["task_id"], row["target"]) for row in self.reminders()},
+                         {(legacy_wait["id"], "other-bot"), (missing_wait["id"], "chief-bot")})
+        self.assertIsNone(self.row(human_wait["id"])["reminded_at"])
+
+    def test_rejected_bus_reminder_uses_legacy_owner(self):
+        self.add_chief()
+        self.waiting_task("shopbot-bot")
+        with patch.object(self.api.bus, "send_notice", return_value=False):
+            self.api.escalate()
+        reminder, = self.reminders()
+        self.assertEqual(reminder["target"], "shopbot-bot")
+        self.assertEqual(self.bus_reminders(), [])
+
+    def test_failed_bus_reminder_replays_only_the_same_wait_once(self):
+        self.add_chief()
+        current = self.waiting_task("shopbot-bot")
+        old = self.waiting_task("shopbot-old")
+        self.api.escalate()
+        reminders = self.bus_reminders()
+        self.assertEqual(len(reminders), 2)
+        self.api.s.run("UPDATE tasks SET attempts = attempts + 1 WHERE id = ?", old["id"])
+        for reminder in reminders:
+            self.api.s.run("UPDATE bus_messages SET state = 'failed' WHERE id = ?", reminder["id"])
+
+        self.api.bus.flush(now=int(time.time()))
+        self.api.bus.flush(now=int(time.time()))
+
+        reminder, = self.reminders()
+        self.assertEqual((reminder["target"], json.loads(reminder["payload"])["task_id"]), ("shopbot-bot", current["id"]))
+        self.assertIn(":reminder:", reminder["event_id"])
+        self.assertEqual(self.notice_rows(), [reminder])
+
     def test_bus_agent_gets_the_finish_notice_on_the_bus_only(self):
         self.add_chief()
         t = self.finished("shopbot-bot", "tb1")

@@ -15,6 +15,8 @@ See docs/updating-the-kit.md for how to update.
   base when it can verify it, and the reviewer treats a wrong base as a blocker.
 - The worker attaches short, generic job guidance by task kind. Over-cap Safety cards name the action in a short
   title and keep the full declaration in the approval text.
+- A reminder for a task waiting on its owner now follows the owner's Agent Bus opt-in. If delivery fails,
+  the legacy reminder is queued only if the same wait is still open. Human waits and escalation are unchanged.
 - Not ported: the dashboard and report-only “Got it” flow, Web Push, automatic shipping and ask-to-ship tracking,
   and provider quotas and recovery that require the upstream poller. The kit still uses its existing fallback,
   retry and kill switch. Private workflows, dependencies and examples stay out of the public kit.

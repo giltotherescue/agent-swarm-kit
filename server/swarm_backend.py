@@ -1963,6 +1963,12 @@ class Backend:
                        now(), now())
 
     # ---------- reminders, escalation, watchdog, retention ----------
+    def queue_wait_reminder(self, payload):
+        owner = self.bot(payload.get("owner"))
+        if owner and owner.get("notify_url"):
+            return self.queue_notice(payload["event_id"], owner, "owner", payload)
+        return self.queue_notice(payload["event_id"], self.chief(), "owner_not_registered", payload)
+
     def escalate(self):
         remind = env_int("SWARM_REMIND_HOURS", 12) * 3600
         esc = env_int("SWARM_ESCALATE_HOURS", 24) * 3600
@@ -1974,11 +1980,10 @@ class Backend:
                     eid = f"{t['id']}:reminder:{since}"
                     p = dict(self.payload(t, eid, "owner"), event="reminder",
                              text=f"Task {t['id']} has waited {age // 3600} hours for your answer.")
-                    owner = self.bot(t["owner"])
-                    if owner and owner.get("notify_url"):
-                        self.queue_notice(eid, owner, "owner", p)
-                    else:
-                        self.queue_notice(eid, self.chief(), "owner_not_registered", p)
+                    agent = self.bus.owner_agent(t["owner"])
+                    if not agent or not self.bus.send_notice(agent, t, dict(
+                            p, notify_target="bus", wait_since=since, wait_attempt=t["attempts"])):
+                        self.queue_wait_reminder(p)
                     self.s.run("UPDATE tasks SET reminded_at = ? WHERE id = ?", now(), t["id"])
                 if age >= esc and not t["escalated_at"]:
                     bot = t["owner"] or "unowned"
