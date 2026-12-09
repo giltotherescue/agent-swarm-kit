@@ -18,6 +18,11 @@ import re
 TIERS = ("none", "ordinary", "high")
 CAPS = {"none": 2, "ordinary": 2, "high": 3}
 
+
+def is_pr_review(task):
+    return task.get("kind") == "review" and bool(task.get("pr_number"))
+
+
 # Path words that put a change in the high-risk tier. Matched against each path segment and file stem, case-insensitive.
 HIGH_RISK_WORDS = (
     "auth", "oauth", "login", "logout", "session", "sessions", "password", "passwords", "permission", "permissions", "acl",

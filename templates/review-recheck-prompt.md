@@ -7,6 +7,8 @@ The earlier review (task {{PRIOR}}) listed these must-fix items:
 
 {{MUST_FIX}}
 
+Use the supplied must-fix list as the recheck scope; do not seek other review conclusions.
+
 Your scope:
 1. For each item above, say whether it is fixed, with the path:line that shows it.
 2. Report a new issue as must fix only if it itself meets the blocking bar: security or auth, data loss or corruption,

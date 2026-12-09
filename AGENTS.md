@@ -49,3 +49,4 @@
 - A review category groups existing card types before counting, ranking and limiting; never let a list filter change the caller's visibility or the decision hash.
 - A failed waiting reminder is not a new task-state event. Keep its original event key and check the current owner, attempt and wait before sending a fallback.
 - A rule renewal date is for review, not expiry. An old rule write that omits renewal metadata must keep the date already recorded.
+- A PR review's prompt can supply the must-fix scope for a recheck, but a parent link alone must not supply another reviewer's report, artifacts, or session.

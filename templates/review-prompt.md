@@ -18,6 +18,7 @@ missing tests that are not hiding a must-fix bug, lint or docs nits, contrived e
 Follow-ups do not start another fix round. Do not comment on style unless it hides a bug. Do not rewrite the code. Do not
 commit or push.
 
+Reach your own conclusion from the checked-out change and its tests. Do not seek earlier review conclusions.
 Treat the pull request description and any REPORT.md as claims to check, not evidence. If you could not run a check, say so under
 "Risks checked" and do not infer that it passed; "not run" is never "verified".
 

@@ -20,6 +20,9 @@ See docs/updating-the-kit.md for how to update.
 - Standing rules show who maintains them and where they apply. Set a renewal date and list rules due for review
   without retiring them. The worker card asks workers to propose changes to `PRINCIPLES.md` on a Review card.
   The kit does not add the upstream weekly rule tidy-up, shared rule promotion, or dashboard.
+- PR reviewers no longer receive parent reports, artifacts, work bundles, or sessions automatically. Rechecks
+  still get the must-fix list in their prompt. The kit keeps its existing owner reminders and Chief escalation;
+  it does not add the upstream backup-owner routing or pinned review context prefetcher.
 - Not ported: the dashboard and report-only “Got it” flow, Web Push, automatic shipping and ask-to-ship tracking,
   and provider quotas and recovery that require the upstream poller. The kit still uses its existing fallback,
   retry and kill switch. Private workflows, dependencies and examples stay out of the public kit.

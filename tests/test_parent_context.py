@@ -27,7 +27,7 @@ class ParentContext(WorkerTest):
         return pid
 
     def inbox_for(self, body):
-        tid = self.admin("POST", "/tasks", dict(body, prompt="fix it", owner="web", command="true"))["task"]["id"]
+        tid = self.admin("POST", "/tasks", {"prompt": "fix it", "owner": "web", "command": "true", **body})["task"]["id"]
         task = self.w.api("POST", "/worker/claim", {"worker": "test"})["task"]
         self.assertEqual(task["id"], tid)
         sem = threading.BoundedSemaphore(1)
@@ -55,6 +55,32 @@ class ParentContext(WorkerTest):
         r, _ = self.inbox_for({"parent_id": pid})
         self.assertEqual(self.read(r, "parent", "a.txt"), b"A")
         self.assertTrue(os.path.exists(os.path.join(r.inbox, "parent", "REPORT.md")))
+
+    def test_pr_review_does_not_receive_parent_evidence(self):
+        pid = self.parent(report=b"Previous conclusion", artifacts={"findings.txt": b"Previous findings"}, command=None)
+        runner, task = self.inbox_for({"parent_id": pid, "kind": "review", "pr_number": 12,
+                                       "repo": "acme/site", "report_only": True, "command": None})
+        self.assertFalse(os.path.exists(os.path.join(runner.inbox, "parent")))
+        for path in (f"/tasks/{pid}/report", f"/tasks/{pid}/artifacts", f"/tasks/{pid}/artifacts/findings.txt"):
+            with self.assertRaises(Exception, msg=path) as err:
+                self.w.http("GET", path, task["task_token"])
+            self.assertEqual(err.exception.code, 403)
+
+    def test_pr_review_followup_does_not_receive_the_parent_session_or_report(self):
+        pid = self.parent(report=b"Previous conclusion", command=None)
+        self.api.s.run("UPDATE tasks SET workdir = ?, session_id = ? WHERE id = ?", "prior-review", "older-session", pid)
+        self.api.s.run("INSERT INTO files(task_id,kind,name,data,size,at) VALUES(?,?,?,?,?,?)",
+                       pid, "bundle", "work.bundle", b"bundle", 6, int(time.time()))
+        runner, task = self.inbox_for({"follow_up": pid, "kind": "review", "pr_number": 12,
+                                       "repo": "acme/site", "report_only": True, "command": None})
+        self.assertFalse("parent" in task, "a PR review must not inherit the parent session")
+        with self.assertRaises(Exception) as err:
+            self.w.http("GET", f"/tasks/{task['id']}/parent-bundle", task["task_token"])
+        self.assertEqual(err.exception.code, 404)
+        self.assertFalse(os.path.exists(os.path.join(runner.inbox, "attachments", "previous-REPORT.md")))
+        prompt = self.w.build_prompt(task, "start")
+        self.assertNotIn("Read it first", prompt)
+        self.assertNotIn("Previous conclusion", prompt)
 
     def test_missing_report_is_a_note_not_a_crash(self):
         pid = self.parent(report=None)

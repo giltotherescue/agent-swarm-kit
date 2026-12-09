@@ -33,6 +33,10 @@ author's family is refused, a worker refuses to run a marked review on the autho
 marked review does not fall back to the other family (`SWARM_FALLBACK_PROVIDER`); it finishes as a normal limit and is
 retried later.
 
+PR review tasks do not inherit the parent task's workspace, session, report, artifacts, or work bundle. A recheck
+still gets the must-fix list supplied in its prompt. This keeps the worker from automatically feeding one reviewer's
+conclusions into another review. Explicit attachments and messages to the review task are unchanged.
+
 ## Risk tiers
 
 | Tier | What | Review | Rounds (cap) |

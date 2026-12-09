@@ -56,6 +56,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from zoneinfo import ZoneInfo
 
 import swarm_bus
+import swarm_codereview
 import swarm_gitlink
 import swarm_health
 import swarm_mcp
@@ -810,7 +811,7 @@ class Backend:
         of the task it currently holds, even when another worker ran that parent. Never attachments or anything else."""
         if who["role"] == "task" and task_id != who["task"] and kind in ("report", "artifacts"):
             mine = self.own_task(who, who["task"])
-            if mine["parent_id"] and mine["parent_id"] == task_id:
+            if mine["parent_id"] == task_id and not swarm_codereview.is_pr_review(mine):
                 t = self.s.one("SELECT * FROM tasks WHERE id = ?", task_id)
                 if t:
                     return t
@@ -1636,7 +1637,7 @@ class Backend:
             out.update(self.autonomy.claim_extra(t))   # earned autonomy: levels and note (brief block), rules.md text
         except Exception as e:  # a read error must never fail the claim (the task already runs)
             print("autonomy claim extras skipped:", repr(e), file=sys.stderr, flush=True)
-        if t["parent_id"] and t["follow_up"]:
+        if t["parent_id"] and t["follow_up"] and not swarm_codereview.is_pr_review(t):
             p = self.s.one("SELECT * FROM tasks WHERE id = ?", t["parent_id"]) or {}
             rep = self.s.one("SELECT data FROM files WHERE task_id = ? AND kind = 'report' ORDER BY at DESC LIMIT 1", t["parent_id"])
             out["parent"] = {k: p.get(k) for k in ("id", "state", "workdir", "workspace_host", "session_provider", "session_model",
@@ -1935,8 +1936,8 @@ class Backend:
 
     def parent_bundle(self, who, task_id):
         t = self.own_task(who, task_id)
-        if not t["parent_id"] or not t["follow_up"]:
-            raise ApiError(404, "this task is not a follow-up")
+        if not t["parent_id"] or not t["follow_up"] or swarm_codereview.is_pr_review(t):
+            raise ApiError(404, "no parent work bundle is available to this task")
         f = self.s.one("SELECT data FROM files WHERE task_id = ? AND kind = 'bundle' ORDER BY at DESC LIMIT 1", t["parent_id"])
         if not f:
             raise ApiError(404, "the parent task saved no work bundle")

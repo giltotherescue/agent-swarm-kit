@@ -559,6 +559,8 @@ def build_prompt(task, mode="start", note=None):
                 "\n\n" + continuation)
     elif task.get("outcome") in ("next", "limit", "lost", "check_back") and task.get("attempts", 1) > 1:
         text = continuation + (f" Next step: {task['next_step']}" if task.get("next_step") else "")
+    elif task.get("follow_up") and swarm_codereview.is_pr_review(task):
+        text = task["prompt"]
     elif task.get("follow_up") and resumed:
         text = "Follow-up request from the owner. Continue in this folder:\n\n" + task["prompt"]
     elif task.get("follow_up"):
@@ -937,6 +939,8 @@ class Runner(threading.Thread):
         for name in t.get("attachments") or []:
             data = self.tapi("GET", f"/attachments/{urllib.parse.quote(name)}")
             self.write_inbox(os.path.join("attachments", os.path.basename(name)), data)
+        if swarm_codereview.is_pr_review(t):
+            return
         parent = t.get("parent") or {}
         if parent.get("report"):
             self.write_inbox(os.path.join("attachments", "previous-REPORT.md"), parent["report"])
@@ -988,7 +992,7 @@ class Runner(threading.Thread):
     def execute(self):
         t = self.task
         self.fill_inbox()
-        parent = t.get("parent") or {}
+        parent = {} if swarm_codereview.is_pr_review(t) else t.get("parent") or {}
         log(t["id"], f"worker card {card_version()}, project overlay {overlay_name(t) or 'none'}")
 
         # Which folder and which session?
