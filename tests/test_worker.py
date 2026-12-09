@@ -627,5 +627,58 @@ class RepoWorkerTest(WorkerTest):
         for frag in ("abcdefgh12345", "abcdefgh", "12345"):
             self.assertNotIn(frag, blob)
 
+class PrepareContextTest(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        self.root = Path(temporary.name)
+        self.inbox = self.root / "handoff/inbox/job"
+        self.context = self.root / "work/job/.task-context"
+        (self.inbox / "attachments").mkdir(parents=True)
+
+    def prepare(self, task="job", check=True):
+        return subprocess.run([sys.executable, str(Path(HERE).parent / "server/agent-exec"),
+                               "--work", str(self.root / "work"), "--handoff", str(self.root / "handoff"),
+                               "prepare", task, "job"], check=check, capture_output=True, text=True)
+
+    def test_resumed_run_only_sees_current_attachments(self):
+        (self.inbox / "attachments/old.txt").write_text("old")
+        (self.inbox / "attachments/current.txt").write_text("first")
+        self.prepare()
+        self.assertTrue((self.context / "attachments/old.txt").is_file())
+        (self.inbox / "attachments/old.txt").unlink()
+        (self.inbox / "attachments/current.txt").write_text("second")
+        outside = self.root / "outside.txt"
+        outside.write_text("unchanged")
+        current = self.context / "attachments/current.txt"
+        current.unlink()
+        current.symlink_to(outside)
+
+        self.assertEqual(json.loads(self.prepare().stdout)["state"], "existing")
+        self.assertFalse((self.context / "attachments/old.txt").exists())
+        self.assertFalse(current.is_symlink())
+        self.assertEqual(current.read_text(), "second")
+        self.assertEqual(outside.read_text(), "unchanged")
+
+    def test_reused_folder_drops_prior_parent_files(self):
+        (self.inbox / "parent").mkdir()
+        (self.inbox / "parent/REPORT.md").write_text("prior report")
+        self.prepare()
+        self.assertTrue((self.context / "parent/REPORT.md").is_file())
+        (self.inbox.parent / "follow-up").mkdir()
+        self.prepare("follow-up")
+        self.assertFalse((self.context / "parent").exists())
+
+    def test_prepare_refuses_a_link_in_place_of_generated_folder(self):
+        self.context.mkdir(parents=True)
+        outside = self.root / "outside"
+        outside.mkdir()
+        sentinel = outside / "keep.txt"
+        sentinel.write_text("unchanged")
+        (self.context / "attachments").symlink_to(outside)
+        self.assertNotEqual(self.prepare(check=False).returncode, 0)
+        self.assertEqual(sentinel.read_text(), "unchanged")
+
+
 if __name__ == "__main__":
     unittest.main()

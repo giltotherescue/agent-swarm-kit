@@ -34,6 +34,13 @@ not the media itself. Fetch the real file in an authorized checkout before colle
 and the task report are still uploaded. Check the complete bytes being uploaded, not just the opening line,
 so files that quote a pointer are not skipped.
 
+## Files on resume
+
+The worker rebuilds `.task-context/attachments/` and `.task-context/parent/` from the current inbox on each
+launch, including when a follow-up reuses a folder. Copy anything you intend to keep into your work or artifacts;
+the generated copies are replaced. The worker stops preparation if it cannot refresh these folders safely,
+rather than starting with old files. It does not follow symlinks or delete nested directories there.
+
 ## Shared job guidance
 
 The worker attaches one short [job skill](../skills/README.md) by explicit task kind, both at launch and on resume.
