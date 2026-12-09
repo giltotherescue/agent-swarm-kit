@@ -29,6 +29,11 @@ artifact too ([review-queue.md](review-queue.md#link-the-artifact-not-the-report
 Today only the card asks for it. The engine side (serving `artifacts/index.html` from the backend, the report-writer
 task template and the card link) is ported from agent-control later.
 
+The worker skips Git LFS pointers in `artifacts/` and lists them in `ARTIFACTS-NOTE.txt`. A pointer is a reference,
+not the media itself. Fetch the real file in an authorized checkout before collecting it again. Other artifacts
+and the task report are still uploaded. Check the complete bytes being uploaded, not just the opening line,
+so files that quote a pointer are not skipped.
+
 ## Shared job guidance
 
 The worker attaches one short [job skill](../skills/README.md) by explicit task kind, both at launch and on resume.

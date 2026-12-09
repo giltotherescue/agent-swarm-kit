@@ -11,6 +11,7 @@ import threading
 import time
 import unittest
 import urllib.request
+from pathlib import Path
 from unittest import mock
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -116,6 +117,23 @@ class WorkerTest(unittest.TestCase):
     def tearDown(self):
         self.w.RUN_AGENT = self.fake_agent
         self.w.TIMEOUT = 14400
+
+    def test_artifact_upload_omits_lfs_pointer_but_keeps_other_files(self):
+        pointer = b"version https://git-lfs.github.com/spec/v1\noid sha256:" + b"a" * 64 + b"\nsize 2048\n"
+        with tempfile.TemporaryDirectory(dir=self.tmp) as directory:
+            agent = Path(directory, "artifact-agent")
+            agent.write_bytes(b"#!/usr/bin/env bash\ncd \"$3\"\nmkdir -p artifacts\n"
+                              b"cat > artifacts/image.png <<'POINTER'\n" + pointer + b"POINTER\n"
+                              b"cp artifacts/image.png artifacts/example.txt\nprintf '\\nThis is documentation.\\n' >> artifacts/example.txt\n"
+                              b"printf 'Status: done\\n' > REPORT.md\nprintf 'done\\n' > AGENT_STATUS\n")
+            agent.chmod(0o700)
+            self.w.RUN_AGENT = str(agent)
+            tid = self.admin("POST", "/tasks", {"prompt": "Gather files"})["task"]["id"]
+            task = self.run_one()
+        self.assertEqual((task["id"], task["state"]), (tid, "done"))
+        self.assertEqual(set(task["artifacts"]), {"example.txt", "ARTIFACTS-NOTE.txt"})
+        note = self.admin("GET", f"/tasks/{tid}/artifacts/ARTIFACTS-NOTE.txt")
+        self.assertIn("NOT UPLOADED: image.png (Git LFS pointer", note)
 
     def test_question_answer_resume(self):
         tid = self.admin("POST", "/tasks", {"prompt": "Paint the fence", "owner": "web"})["task"]["id"]

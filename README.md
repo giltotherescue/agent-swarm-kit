@@ -33,6 +33,7 @@ decisions in one place, the review queue, instead of in chat.
 - **A worker that does the heavy lifting (optional).** A server you rent or own runs code changes,
   research and long jobs with Claude Code or Codex, and opens draft pull requests you merge. The worker gives
   each supported job kind a short shared playbook. Code review reports put the verdict on the first line.
+  If a file is only a Git LFS reference, the worker lists it as skipped instead of uploading broken media.
 - **Trust that grows.** Each kind of decision starts at *Ask*. As you approve work, the swarm proposes
   moving it to *Tell* (do it, then show you with an undo) or *Silent*. You approve every step up.
 - **Guardrails.** Per-project caps on sends, live publishes and production data changes, a hold card when

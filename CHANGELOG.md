@@ -23,6 +23,7 @@ See docs/updating-the-kit.md for how to update.
 - PR reviewers no longer receive parent reports, artifacts, work bundles, or sessions automatically. Rechecks
   still get the must-fix list in their prompt. The kit keeps its existing owner reminders and Chief escalation;
   it does not add the upstream backup-owner routing or pinned review context prefetcher.
+- Artifact uploads skip Git LFS pointers and list what was skipped. Fetch the real media before collecting it again.
 - Not ported: the dashboard and report-only “Got it” flow, Web Push, automatic shipping and ask-to-ship tracking,
   and provider quotas and recovery that require the upstream poller. The kit still uses its existing fallback,
   retry and kill switch. Private workflows, dependencies and examples stay out of the public kit.

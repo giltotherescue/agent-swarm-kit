@@ -72,6 +72,9 @@ CARD_FILE = os.environ.get("SWARM_WORKER_CARD", os.path.join(HERE, "worker-card.
 OVERLAY_DIR = os.environ.get("SWARM_PROJECT_OVERLAYS", os.path.join(HERE, "projects"))
 OVERLAY_NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,79}")
 OVERLAY_MAX = 8000
+MAX_LFS_POINTER = 1024
+LFS_POINTER = re.compile(rb"version https://git-lfs\.github\.com/spec/v1\n(?:ext-[a-z0-9.-]+ [^\n]+\n)*"
+                         rb"oid sha256:[0-9a-f]{64}\nsize [0-9]+\n")
 
 
 def overlay_name(task, folder=None):
@@ -1268,14 +1271,19 @@ class Runner(threading.Thread):
         if report is not None:
             self.tapi("PUT", "/files/report/REPORT.md", raw=report, headers=h)
         adir = os.path.join(self.outbox, "artifacts")
+        omitted = list(summary.get("omitted") or [])
+        renamed = []
         for a in summary.get("artifacts") or []:
             data = safe_read(adir, a["name"], 25 * 1024 * 1024 + 1)
             if data is None:
                 self.warnings.append(f"artifact {a['path']} could not be read")
                 continue
+            if len(data) <= MAX_LFS_POINTER and LFS_POINTER.fullmatch(data):
+                omitted.append({"path": a["path"], "why": "Git LFS pointer, not the file; fetch the real file and collect it again"})
+                continue
             self.tapi("PUT", f"/files/artifact/{urllib.parse.quote(a['name'])}", raw=data, headers=h, timeout=300)
-        omitted = summary.get("omitted") or []
-        renamed = [a for a in summary.get("artifacts") or [] if a["name"] != a["path"]]
+            if a["name"] != a["path"]:
+                renamed.append(a)
         if omitted or renamed:
             lines = [f"NOT UPLOADED: {o['path']} ({o['why']})" for o in omitted] + \
                     [f"renamed: {a['path']} -> {a['name']}" for a in renamed]
