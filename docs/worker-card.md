@@ -29,6 +29,12 @@ artifact too ([review-queue.md](review-queue.md#link-the-artifact-not-the-report
 Today only the card asks for it. The engine side (serving `artifacts/index.html` from the backend, the report-writer
 task template and the card link) is ported from agent-control later.
 
+## Shared job guidance
+
+The worker attaches one short [job skill](../skills/README.md) by explicit task kind, both at launch and on resume.
+It does not infer a skill from the brief, install tools or grant permissions. Project overlays and the worker card
+still supply the rules the task must follow.
+
 ## Project overlays
 
 A project can add its own hard rules: put them in `server/projects/<name>.md`. The worker picks the overlay by the

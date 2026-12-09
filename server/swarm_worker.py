@@ -44,6 +44,7 @@ sys.path.insert(0, HERE)
 import swarm_gitlink  # noqa: E402
 import swarm_codereview  # noqa: E402
 import swarm_health  # noqa: E402
+import swarm_job_skills  # noqa: E402
 import swarm_siblings  # noqa: E402
 NAME = os.environ.get("SWARM_WORKER_NAME") or os.uname().nodename
 PROJECTS = os.environ.get("SWARM_WORKER_PROJECTS")
@@ -572,7 +573,8 @@ def build_prompt(task, mode="start", note=None):
         text = task["prompt"] + ("\n\n" + history if history else "") + "\n\n" + text
     if note:
         text = note + "\n\n" + text
-    return text + long_job_note(task) + autonomy_block(task) + swarm_siblings.siblings_block(task) + render_rules(task, publish)
+    return (text + long_job_note(task) + autonomy_block(task) + swarm_siblings.siblings_block(task) +
+            swarm_job_skills.prompt_block(task) + render_rules(task, publish))
 
 
 def autonomy_block(task):
@@ -1025,6 +1027,8 @@ class Runner(threading.Thread):
             refs = ["HEAD", f"refs/heads/{self.default_branch}"]
             if self.remote_has(self.branch):
                 refs.append(f"refs/heads/{self.branch}")
+            if t.get("kind") == "review" and self.pr_base and self.remote_has(self.pr_base):
+                refs.append(f"refs/heads/{self.pr_base}")
             sh(["git", "bundle", "create", "--quiet", os.path.join(self.inbox, "repo.bundle")] + list(dict.fromkeys(refs)), cwd=self.clone)
             os.chmod(os.path.join(self.inbox, "repo.bundle"), 0o640)
             # Unpushed work from this task's earlier run, or from the parent of a follow-up.
@@ -1054,6 +1058,14 @@ class Runner(threading.Thread):
 
         if t.get("command"):
             return self.run_script(t)
+        if t.get("kind") == "review" and self.pr_base and safe_branch(self.pr_base) == self.pr_base:
+            base = sh(["git", "rev-parse", "--verify", f"refs/heads/{self.pr_base}^{{commit}}"],
+                      cwd=self.clone, check=False)
+            if base.returncode == 0:
+                note = ((note + "\n") if note else "") + (
+                    f"Note from the worker: the PR targets `{self.pr_base}`. Compare its base commit "
+                    f"`{base.stdout.strip()}` with the reviewed head. If that commit is not in this checkout, "
+                    "say the base comparison could not be verified rather than substituting a different branch.")
         policy = self.review_policy() if t.get("kind") == "review" else None
         if policy:
             if policy["round"] > policy["cap"]:

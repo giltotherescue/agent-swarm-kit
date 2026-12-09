@@ -566,7 +566,8 @@ def cmd_review_queue(a):
             sys.exit('swarmctl: rq search needs the words to find, for example: swarmctl rq search "starter price"')
         a.search, a.action = a.search or a.id, "list"
     if a.action == "list":
-        q = {k: v for k, v in (("status", a.status), ("project", a.project), ("bot", a.bot), ("key", a.key), ("q", a.search)) if v}
+        q = {k: v for k, v in (("status", a.status), ("project", a.project), ("bot", a.bot), ("key", a.key),
+                               ("category", a.category), ("q", a.search)) if v}
         if a.unacked:
             q["acked"] = "0"
         r = call("GET", "/review/items?" + urllib.parse.urlencode(q))
@@ -1503,7 +1504,8 @@ def main():
     rq = sub.add_parser("review-queue", aliases=["rq"], help="the review queue: bots file items, you decide them",
                         epilog="""  swarmctl rq file --project P --key K [--type T] --title T [--ask A] [--rec R] [--option O]... [--link URL]... [--body-file F] [--bot B]
       --requester WHO --original-ask QUOTE --serves CLIENT-GOAL-OR-CHANNEL   (all three required on a new item)
-  swarmctl rq list [--status open|changes_requested|pending|decided|answered|closed|all] [--unacked] [--project P] [--bot B] [--json]
+  swarmctl rq list [--status open|changes_requested|pending|decided|answered|closed|all] [--category decisions|drafts|social]
+                  [--unacked] [--project P] [--bot B] [--json]
   swarmctl rq search "WORDS"                  every word must match (id, title, ask, body, project, bot, key); all states
                                               unless --status; best first. Same as rq list --search "WORDS"
   swarmctl rq show ID                         prints the item with its content_hash
@@ -1511,6 +1513,7 @@ def main():
   swarmctl rq ack ID [--revision N]  |  swarmctl rq close ID [--note REASON]""", formatter_class=argparse.RawDescriptionHelpFormatter)
     rq.add_argument("action", choices=["file", "list", "search", "show", "decide", "ack", "close"]); rq.add_argument("id", nargs="?")
     rq.add_argument("--project"); rq.add_argument("--key"); rq.add_argument("--bot"); rq.add_argument("--status")
+    rq.add_argument("--category", choices=["decisions", "drafts", "social"])
     rq.add_argument("--type", choices=["decision", "copy", "creative", "social_post", "deliverable", "pr"])
     rq.add_argument("--title"); rq.add_argument("--ask"); rq.add_argument("--rec"); rq.add_argument("--option", action="append")
     rq.add_argument("--link", action="append"); rq.add_argument("--body-file", dest="body_file")

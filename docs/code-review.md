@@ -80,17 +80,21 @@ swarmctl review --recheck REVIEW_TASK_ID --owner app-bot
 ```
 
 The recheck gets only the earlier must-fix items. It verifies each one, and may raise a new must-fix only if the new
-issue itself meets the blocking bar. It may not raise new edge cases, races or hardening as blockers when they have no
+issue itself meets the blocking bar. Both reviews use the PR's actual target branch; a wrong base or unrelated commits
+from another branch block the PR. If the base cannot be checked, say so under Risks checked rather than assuming `main`.
+A recheck may not raise new edge cases, races or hardening as blockers when they have no
 realistic blocking impact; a race or retry with a plausible real-world trigger that meets the bar (a normal payment
 retry that now charges twice) is still must fix, with the trigger named. `swarmctl` refuses a
 recheck when the next round would pass the cap, and when the earlier review is not done or its report has no
 `## Must-fix findings` section (the result is unavailable; re-run it). When the earlier review had no must-fix items,
 `swarmctl` says "Ship it" only if the report is an explicit pass (every `## Must-fix findings` section is exactly
-`- None`, its Summary has "Ready to merge" alone on a line, and it never says "Do not merge" or the conditional "Merge
-after small fixes"), the PR is open, not a draft, and GitHub reports it mergeable with its branch rules satisfied
+`- None`, the first line is exactly `Verdict: PASS`, there is no second verdict, and the report does not contradict the
+pass), the PR is open, not a draft, and GitHub reports it mergeable with its branch rules satisfied
 (merge state `CLEAN` or `HAS_HOOKS`, no changes requested or review still required), the reviewed commit is still the
 PR's head, and CI on it passed with at least one check that actually succeeded (all skipped or neutral is not a pass;
 pending or failing is a no). It asks `gh pr view`. Otherwise it says why and gives no ship advice.
+Saved reports with the old prose format remain readable but no longer qualify for ship advice. Run a new review rather
+than editing a saved report to qualify.
 
 A recheck uses the earlier review's project, repository and PR; passing a different one is an error. It inherits the
 earlier review's restrictions: untrusted input stays untrusted, and a review queued without `--followup-issue` gives a

@@ -313,8 +313,11 @@ class Safety:
         action = KIND_TEXT[r["kind"]](r["count"])
         project = r["project"] if r["project"] and PROJECT_RE.match(r["project"]) else NO_PROJECT
         bot = (r["owner"] or "safety")[:80]
+        title = one_line(r["what"], 81)
+        if len(title) > 80:
+            title = title[:79].rstrip() + "…"
         body = {"project": project, "bot": bot, "key": f"safety:{r['id']}", "type": "decision",
-                "title": one_line(f"Held for you: {r['what']}", 200),
+                "title": title,
                 "ask": one_line(f"An agent (task {r['task_id']}) wants to {action}: {r['what']}. This is over the {r['tier']} "
                                 f"cap ({r['cap'] if r['cap'] is not None else 'none'} per task; {r['used']} used). Let it go ahead once?", 4000),
                 "body": ("Only your approve on this card releases it (with no option, or the option \"" + ALLOW_OPTION + "\"). "

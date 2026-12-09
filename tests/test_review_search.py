@@ -44,6 +44,21 @@ class ReviewSearchTest(unittest.TestCase):
         mine = self.file(self.shop, "shop", "k2", "Shared word beta")
         self.assertEqual([i["id"] for i in self.search("shared", tok=self.shop)["items"]], [mine["id"]])
 
+    def test_category_filters_before_search_limit_and_respects_scope(self):
+        post = self.file(self.site, "site", "post", "Shared item", type="social_post")
+        self.file(self.shop, "shop", "other-post", "Shared item", type="social_post")
+        self.file(self.site, "site", "copy", "Shared item", type="copy")
+        decision = self.file(self.site, "site", "pr", "Shared item", type="pr")
+        result = self.search("shared", tok=self.site, category="social", limit=1)
+        self.assertEqual([(item["id"], item["category"]) for item in result["items"]], [(post["id"], "social")])
+        self.assertEqual(result["total"], 1)
+        self.assertEqual(self.search("shared", category="social")["total"], 2)
+        self.assertEqual(self.search("shared", category="social", type="copy")["total"], 0)
+        listed = self.b.req("GET", "/review/items?category=decisions")
+        self.assertEqual([item["id"] for item in listed["items"]], [decision["id"]])
+        self.assertEqual(self.b.req("GET", "/review/items?category=drafts")["total"], 1)
+        self.b.req("GET", "/review/items?category=unknown", expect=400)
+
     def test_limit_and_long_queries(self):
         for n in range(5):
             self.file(self.site, "site", f"k{n}", f"Batch item {n}")

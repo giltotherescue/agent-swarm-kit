@@ -265,21 +265,21 @@ def file_followups(repo, pr_number, follow_ups, run, authorize, task_id=None):
 
 
 GREEN = ("SUCCESS", "NEUTRAL", "SKIPPED")
-# The only pass verdict: "Ready to merge" alone on a line of the Summary ("Merge after small fixes" is conditional).
-PASS_LINE = re.compile(r"^[\s>*_-]*(?:verdict:\s*)?[*_]*ready to merge[*_]*\.?[*_]*\s*$", re.I)
+PASS_LINE = "Verdict: PASS"
+VERDICT_LABEL = re.compile(r"\bverdict\s*:", re.I)
 NEGATIVE = re.compile(r"\bdo not merge\b|\bdon't merge\b|\bnot ready to merge\b|\bverdict:\s*fail\b|"
                       r"\bmerge after small fixes\b", re.I)
 
 
 def clean_review(report):
     """(ok, reason): does the report say, explicitly and without contradiction, that nothing blocks? Every must-fix
-    section must hold exactly one "- None" item and nothing else, the Summary must give the unconditional verdict
-    "Ready to merge" alone on its own line, and the report must not say "Do not merge" or "Merge after small fixes"
-    anywhere. Anything else is unknown, not clean."""
+    section must hold exactly one "- None" item and nothing else, and the first line must be the only verdict,
+    "Verdict: PASS". Contradictory prose also prevents ship advice. Anything else is unknown, not clean."""
     if not has_findings_sections(report):
         return False, "the report has no Must-fix findings section"
     cur, seen = None, []
-    for ln in (report or "").splitlines():
+    lines = report.splitlines()
+    for ln in lines:
         h = re.match(r"^#+\s+(.*)", ln)
         if h:
             cur = _section(h.group(1))
@@ -294,16 +294,8 @@ def clean_review(report):
             return False, "its Must-fix findings section is not an explicit \"- None\" (it has other text or items)"
     if NEGATIVE.search(report):
         return False, "the report says it is not mergeable (\"Do not merge\" or a failing verdict)"
-    summary, cur = [], None
-    for ln in (report or "").splitlines():
-        h = re.match(r"^#+\s+(.*)", ln)
-        if h:
-            cur = h.group(1).strip().lower()
-            continue
-        if cur == "summary":
-            summary.append(ln)
-    if not any(PASS_LINE.match(ln) for ln in summary):
-        return False, "its Summary does not give the unconditional verdict \"Ready to merge\" on its own line"
+    if lines[0] != PASS_LINE or any(VERDICT_LABEL.search(ln) for ln in lines[1:]):
+        return False, "the first line must be exactly \"Verdict: PASS\", with no second verdict"
     return True, "the review found no must-fix items"
 
 

@@ -22,6 +22,9 @@ import time
 import swarm_autonomy
 
 TYPES = ("decision", "copy", "creative", "social_post", "deliverable", "pr", "fyi")
+CATEGORY_TYPES = {"decisions": ("decision", "pr"), "drafts": ("copy", "creative", "deliverable", "fyi"),
+                  "social": ("social_post",)}
+TYPE_CATEGORY = {item_type: category for category, types in CATEGORY_TYPES.items() for item_type in types}
 OPEN = ("open", "changes_requested")
 ACTIONS = {"approve": "approved", "changes": "changes_requested", "request_changes": "changes_requested", "reject": "rejected"}
 KEY_RE = re.compile(r"^[A-Za-z0-9._:+-]{1,200}$")
@@ -292,6 +295,7 @@ class Review:
     def shape(self, r, who=None):
         d = json.loads(r["decision"]) if r["decision"] else None
         return {"id": r["id"], "project": r["project"], "bot": r["bot"], "key": r["key"], "type": r["type"], "title": r["title"],
+                "category": TYPE_CATEGORY.get(r["type"]),
                 "ask": r["ask"], "body": r["body"], "recommendation": r["recommendation"], "options": json.loads(r["options"] or "[]"),
                 "links": json.loads(r["links"] or "[]"), "requester": r["requester"], "original_ask": r["original_ask"],
                 "serves": r["serves"], "kind": r.get("kind"), "tell": bool(r.get("tell")), "undo": r.get("undo"),
@@ -322,6 +326,13 @@ class Review:
             if qs.get(k):
                 where.append(f"{k} = ?")
                 args.append(qs[k])
+        category = qs.get("category")
+        if category:
+            types = CATEGORY_TYPES.get(category)
+            if types is None:
+                raise ReviewError(400, "category must be one of " + ", ".join(CATEGORY_TYPES))
+            where.append("type IN (%s)" % ",".join("?" * len(types)))
+            args += types
         ids = self.identities(who)
         if ids is not None:
             where.append("lower(bot) IN (%s)" % ",".join("?" * len(ids)))

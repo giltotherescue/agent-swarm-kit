@@ -1,7 +1,7 @@
 Recheck pull request #{{PR}} in {{REPO}}. This is review round {{ROUND}}, a recheck after fixes, not a fresh review.
 {{TIER_LINE}}
 
-The pull request is checked out in this folder. Compare it with the base branch (for example `git diff origin/main...HEAD`).
+The pull request is checked out in this folder. Compare it with the pull request's actual target branch; do not assume `main`.
 
 The earlier review (task {{PRIOR}}) listed these must-fix items:
 
@@ -10,7 +10,8 @@ The earlier review (task {{PRIOR}}) listed these must-fix items:
 Your scope:
 1. For each item above, say whether it is fixed, with the path:line that shows it.
 2. Report a new issue as must fix only if it itself meets the blocking bar: security or auth, data loss or corruption,
-   wrong behavior on a common path, money or entitlements, or red CI, with the realistic trigger in one or two sentences.
+   wrong behavior on a common path, money or entitlements, red CI, or the wrong target branch or unrelated commits.
+   Explain the realistic trigger or branch mismatch in one or two sentences.
 3. Do not raise new edge cases, races or hardening as must fix when they have no realistic blocking impact (probe-only
    interleavings, leftover hardening). List those as follow-ups (non-blocking) if they are worth keeping. A race, retry or
    interleaving that a plausible real-world trigger turns into a rule 2 problem is must fix: for example a normal payment
@@ -18,8 +19,9 @@ Your scope:
 
 Every finding needs a file path and line (`path/to/file.ext:42`). Do not rewrite the code. Do not commit or push.
 
-Write REPORT.md. In "Summary" put the verdict alone on its own line: "Ready to merge" when every prior must-fix item is
-fixed and nothing new blocks, else "Do not merge". Then put findings under these two headings, one list item each, and write "- None" under an empty one:
+Write REPORT.md. The first line must be exactly `Verdict: PASS` when every prior must-fix item is fixed and nothing new
+blocks, or `Verdict: FAIL` otherwise. Do not write a second verdict. Include a short "Summary". Then put findings under
+these two headings, one list item each, and write "- None" under an empty one:
 
 ## Must-fix findings
 ## Follow-up findings

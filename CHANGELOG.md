@@ -6,6 +6,21 @@ See docs/updating-the-kit.md for how to update.
 
 ## Unreleased
 
+### Selected Swarm ports from December 3–9, 2026
+
+- Filter the Review queue by decisions, drafts and deliverables, or social posts, including when searching.
+  Install the updated backend before using the new `swarmctl rq list --category` option.
+- Code reviews and rechecks start with a single exact `Verdict: PASS` or `Verdict: FAIL`. Legacy prose verdicts
+  no longer give ship advice; queue a fresh review if you need advice from one. The worker supplies the PR's actual
+  base when it can verify it, and the reviewer treats a wrong base as a blocker.
+- The worker attaches short, generic job guidance by task kind. Over-cap Safety cards name the action in a short
+  title and keep the full declaration in the approval text.
+- Not ported: the dashboard and report-only “Got it” flow, Web Push, automatic shipping and ask-to-ship tracking,
+  and provider quotas and recovery that require the upstream poller. The kit still uses its existing fallback,
+  retry and kill switch. Private workflows, dependencies and examples stay out of the public kit.
+
+### Other changes
+
 - CI runs less: pushes test only `main` (branch work is tested through its pull request, drafts included), a newer
   push to a pull request cancels its older run, and a pull request that only changes docs runs just the test files
   that name a changed doc (`scripts/ci_docs_only.py`). The check still reports success then, because ship advice

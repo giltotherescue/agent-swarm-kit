@@ -63,7 +63,7 @@ curl -sS -X PUT "$SWARM_URL/review/items" -H "Authorization: Bearer $(cat "$BUS_
 
 ## Read
 
-- `GET /review/items?status=open|changes_requested|pending|decided|answered|approved|rejected|closed|all&acked=0|1&project=&key=&type=&limit=` lists items, newest change first (default `open`, `limit` up to 500, `total` counts every match). A bot sees only its own; admin and chief may add `bot=`. `pending` is open plus changes requested; `answered` (same as `decided`) is approved, rejected or changes requested.
+- `GET /review/items?status=open|changes_requested|pending|decided|answered|approved|rejected|closed|all&acked=0|1&project=&key=&type=&category=&limit=` lists items, newest change first (default `open`, `limit` up to 500, `total` counts every match). A bot sees only its own; admin and chief may add `bot=`. `pending` is open plus changes requested; `answered` (same as `decided`) is approved, rejected or changes requested.
 - `GET /review/items/ID` returns one item.
 - **Quick search:** `GET /review/items?q=WORDS` (CLI: `swarmctl rq search "starter price"`, or `rq list --search`). Every word
   must appear, case insensitively, in the item's id, title, ask, body, project, bot or key. A search looks across every
@@ -71,7 +71,12 @@ curl -sS -X PUT "$SWARM_URL/review/items" -H "Authorization: Bearer $(cat "$BUS_
   then open items), up to `limit` (default 30). `total` counts every match. Bots still see only their own items. Pasting an
   item id finds that item, which is the kit's version of a deep link: `swarmctl rq show ID` opens it.
 
-Every item carries `content_hash`, `status`, `revision`, and once decided `decision: {action, option, note, edited_text, revision, content_hash, by, at}` and `delivery: {state, bus_message_id, error, acked_at}`.
+- **Category filter:** `swarmctl rq list --category decisions` or `swarmctl rq search "starter price" --category drafts`.
+  `decisions` includes decision and PR cards; `drafts` includes copy, creative, deliverable and FYI cards; `social`
+  includes social posts. Categories combine with other filters before search ranking and limits. There is no separate
+  report category because the kit does not file task report cards.
+
+Every item carries `category`, `content_hash`, `status`, `revision`, and once decided `decision: {action, option, note, edited_text, revision, content_hash, by, at}` and `delivery: {state, bus_message_id, error, acked_at}`.
 
 ## Decide
 

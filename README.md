@@ -29,9 +29,10 @@ decisions in one place, the review queue, instead of in chat.
   people, limits and follow-through. It hands focused jobs to specialists on the worker and gets the
   results back.
 - **One review queue for everything that needs you.** Bots file cards (who asked, why, a recommendation).
-  You approve, request changes, reject, snooze or drop, and the bot that asked gets the answer.
+  Filter decisions, drafts or social posts from `swarmctl rq`. You decide, and the bot that asked gets the answer.
 - **A worker that does the heavy lifting (optional).** A server you rent or own runs code changes,
-  research and long jobs with Claude Code or Codex, and opens draft pull requests you merge.
+  research and long jobs with Claude Code or Codex, and opens draft pull requests you merge. The worker gives
+  each supported job kind a short shared playbook. Code review reports put the verdict on the first line.
 - **Trust that grows.** Each kind of decision starts at *Ask*. As you approve work, the swarm proposes
   moving it to *Tell* (do it, then show you with an undo) or *Silent*. You approve every step up.
 - **Guardrails.** Per-project caps on sends, live publishes and production data changes, a hold card when
