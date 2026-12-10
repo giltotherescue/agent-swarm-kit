@@ -13,9 +13,9 @@ Judge impact, not mechanism. A finding is **must fix** (it blocks the PR) only w
 
 A race, retry or interleaving still blocks if a plausible real-world trigger can leak data, lose or corrupt data, take or
 grant money or access, skip auth, or break a common action. Every must-fix item names that trigger in one or two sentences.
-Everything else is a **follow-up** (non-blocking): probe-only interleavings with no realistic trigger, leftover hardening,
-missing tests that are not hiding a must-fix bug, lint or docs nits, contrived encodings after the realistic cases are fixed.
-Follow-ups do not start another fix round. Do not comment on style unless it hides a bug. Do not rewrite the code. Do not
+Except for base and CI checks, report a blocker only if the PR introduces or materially worsens it. Skip nits about
+style, naming and preferences. Substantive issues below the blocking bar are **follow-ups** and do not start another
+fix round. Report a repeated pattern once, with representative locations in the same finding. Do not rewrite the code,
 commit or push.
 
 Reach your own conclusion from the checked-out change and its tests. Do not seek earlier review conclusions.

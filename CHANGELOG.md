@@ -13,6 +13,8 @@ See docs/updating-the-kit.md for how to update.
 - Code reviews and rechecks start with a single exact `Verdict: PASS` or `Verdict: FAIL`. Legacy prose verdicts
   no longer give ship advice; queue a fresh review if you need advice from one. The worker supplies the PR's actual
   base when it can verify it, and the reviewer treats a wrong base as a blocker.
+- Reviews group repeated findings and skip nits. Except for base and CI checks, new blockers must be introduced or
+  materially worsened by the change. Rechecks keep unresolved blockers without reopening fixed ones absent a regression.
 - The worker attaches short, generic job guidance by task kind. Over-cap Safety cards name the action in a short
   title and keep the full declaration in the approval text.
 - A reminder for a task waiting on its owner now follows the owner's Agent Bus opt-in. If delivery fails,
@@ -31,6 +33,7 @@ See docs/updating-the-kit.md for how to update.
 - Sibling coordination now explains when a note is only queued and how to hand off evidence for a task waiting for an answer.
 - Not ported: the dashboard and report-only “Got it” flow, Web Push, automatic shipping and ask-to-ship tracking,
   the standalone shadow risk experiment, and provider quotas, check-driven task completion and recovery tied to the upstream poller.
+  The kit does not adopt CI waits across restarts, narrow diffs from an upstream review ledger, or retire deployment-specific routes.
   The kit still uses its existing fallback, retry and kill switch. Private workflows, dependencies and examples stay out of the public kit.
 
 ### Other changes

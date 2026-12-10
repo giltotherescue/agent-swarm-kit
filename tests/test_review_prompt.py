@@ -39,6 +39,18 @@ class ReviewPromptTest(unittest.TestCase):
         self.assertNotIn("## Shared job skill", guessed)
         self.assertNotIn("## Shared job skill", script)
 
+    def test_review_templates_limit_new_findings_to_the_change(self):
+        for name in ("review-prompt.md", "review-recheck-prompt.md"):
+            with self.subTest(name=name):
+                template = (TEMPLATES / name).read_text()
+                self.assertIn("Except for base and CI", template)
+                self.assertRegex(template, r"introduces? or materially worsens?")
+                self.assertIn("Skip nits", template)
+                self.assertIn("Report a repeated pattern once", template)
+        recheck = (TEMPLATES / "review-recheck-prompt.md").read_text()
+        self.assertIn("Keep every unresolved supplied blocker", recheck)
+        self.assertIn("Do not reopen fixed findings without evidence of a regression", recheck)
+
 
 if __name__ == "__main__":
     unittest.main()

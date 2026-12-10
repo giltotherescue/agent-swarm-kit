@@ -69,8 +69,9 @@ impact, not the mechanism: a race, retry or interleaving still blocks if a plaus
 lose or corrupt data, take or grant money or access, skip auth, or break a common user or operator action. A blocking
 finding names that trigger in one or two sentences.
 
-Everything else is a **follow-up**: probe-only interleavings with no realistic trigger, leftover hardening, lint or docs
-false positives, contrived encodings after the realistic cases are fixed. Follow-ups do not start another fix round.
+Apart from base and CI checks, a new blocker must be introduced or materially worsened by the PR. Skip style, naming and
+preference nits. Keep substantive non-blocking issues as **follow-ups**; they do not start another fix round. Report a
+repeated pattern once with representative locations.
 
 The reviewer writes them under two headings in REPORT.md, `## Must-fix findings` and `## Follow-up findings`, each item
 with a `path:line`.
@@ -83,8 +84,9 @@ One full review per PR. After fixes, queue a recheck of that review:
 swarmctl review --recheck REVIEW_TASK_ID --owner app-bot
 ```
 
-The recheck gets only the earlier must-fix items. It verifies each one, and may raise a new must-fix only if the new
-issue itself meets the blocking bar. Both reviews use the PR's actual target branch; a wrong base or unrelated commits
+The recheck gets only the earlier must-fix items. It verifies each one, keeps every unresolved blocker, and does not
+reopen a fixed one without evidence of a regression. New findings still have to meet the blocking bar to fail the PR.
+Both reviews use the PR's actual target branch; a wrong base or unrelated commits
 from another branch block the PR. If the base cannot be checked, say so under Risks checked rather than assuming `main`.
 A recheck may not raise new edge cases, races or hardening as blockers when they have no
 realistic blocking impact; a race or retry with a plausible real-world trigger that meets the bar (a normal payment

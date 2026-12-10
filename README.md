@@ -64,6 +64,8 @@ keeps the chat bot (your coordinator) out of the loop wherever it can:
   A reminder for a task waiting on a bot follows that bot's chosen notice route.
 - **Status from the CLI, not from bot turns.** `swarmctl status`, `swarmctl worklog` and the bus digests
   answer "where are we?" without waking anyone.
+- **Code reviews focus on what the change breaks.** Reviewers group repeated findings, keep unresolved blockers on
+  rechecks, and still check the target branch and CI.
 - **The worker writes the result you read.** The worker that finishes a task leaves one simple artifact (a
   short page with pictures, or a clickable HTML report for a big deliverable); the coordinator links it and
   never relays raw reports ([worker card](docs/worker-card.md#the-worker-writes-its-own-artifact)).
