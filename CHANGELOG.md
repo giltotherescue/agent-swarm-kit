@@ -19,6 +19,7 @@ See docs/updating-the-kit.md for how to update.
   the legacy reminder is queued only if the same wait is still open. Human waits and escalation are unchanged.
 - When a task notice's details cannot fit safely on the Agent Bus, send a short task and report pointer on the same route.
   Wake rules are unchanged; the kit does not add incident batching, wake replay, or automatic closure of waits.
+- When workers stop checking in and work is due, send the watchdog alert to the Bus alert agent if there is no Chief webhook.
 - Standing rules show who maintains them and where they apply. Set a renewal date and list rules due for review
   without retiring them. The worker card asks workers to propose changes to `PRINCIPLES.md` on a Review card.
   The kit does not add the upstream weekly rule tidy-up, shared rule promotion, or dashboard.

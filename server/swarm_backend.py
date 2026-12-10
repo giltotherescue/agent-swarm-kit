@@ -2032,10 +2032,17 @@ class Backend:
             flag = self.s.one("SELECT value FROM meta WHERE key = 'worker_silent_since'")
             if due and last < now() - WORKER_SILENT_SECONDS:
                 if not flag:
-                    self.s.run("INSERT OR REPLACE INTO meta(key, value) VALUES('worker_silent_since', ?)", str(last))
-                    self.alert(f"worker-silent:{last}", f"No worker has checked in for {(now() - last) // 60} minutes and "
-                                                        f"{due} task(s) are waiting to run. Check: systemctl status swarm-worker",
-                               "watchdog", event="watchdog")
+                    key = f"worker-silent:{last}"
+                    text = (f"No worker has checked in for {(now() - last) // 60} minutes and "
+                            f"{due} task(s) are waiting to run. Check: systemctl status swarm-worker")
+                    chief = self.chief()
+                    if chief:
+                        self.alert(key, text, "watchdog", event="watchdog")
+                        result = True
+                    else:
+                        result = self.bus.alert_to_agent(key, text)
+                    if result != "failed":
+                        self.s.run("INSERT OR REPLACE INTO meta(key, value) VALUES('worker_silent_since', ?)", str(last))
             elif flag and last >= now() - WORKER_SILENT_SECONDS:
                 self.s.run("DELETE FROM meta WHERE key = 'worker_silent_since'")
             default = env_int("SWARM_TASK_TIMEOUT", 14400)

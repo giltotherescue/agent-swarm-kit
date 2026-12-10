@@ -83,6 +83,20 @@ class NoticeBase(unittest.TestCase):
 
 
 class BusNoticeTest(NoticeBase):
+    def test_worker_silence_alert_reaches_bus_without_chief_webhook(self):
+        self.reg("chief", {"kind": "bot", "wake": "poll"})
+        self.b.req("POST", "/tasks", {"prompt": "Run when a worker is available", "owner": "shopbot-bot"})
+        self.api.started_at = int(time.time()) - 3600
+
+        self.api.watchdog()
+        self.api.watchdog()
+
+        alert, = self.bus_msgs()
+        self.assertEqual((alert["recipient"], alert["thread"], alert["urgent"]), ("chief", "alerts", 1))
+        self.assertTrue(alert["client_msg_id"].startswith("worker-silent:"))
+        self.assertIn("No worker has checked in", alert["body"])
+        self.assertEqual(self.notice_rows(), [])
+
     def waiting_task(self, owner, waiting_on="owner"):
         task = self.finished(owner, status="waiting", question="Which option?", waiting_on=waiting_on)
         self.api.s.run("UPDATE tasks SET waiting_since = ? WHERE id = ?", int(time.time()) - 13 * 3600, task["id"])
