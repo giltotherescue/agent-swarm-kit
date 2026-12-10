@@ -452,6 +452,46 @@ class RepoWorkerTest(WorkerTest):
     test_answer_on_another_worker_starts_a_new_session = None
     test_script_task = None
 
+    def test_pr_recheck_starts_fresh_with_legacy_saved_context(self):
+        parent_id = self.admin("POST", "/tasks", {"prompt": "Prior review", "kind": "review", "report_only": True})["task"]["id"]
+        self.api.s.run("UPDATE tasks SET state = 'done' WHERE id = ?", parent_id)
+        task_id = self.admin("POST", "/tasks", {
+            "prompt": "<!-- swarm-review: round=2 tier=ordinary author=codex -->\nRecheck the supplied finding.",
+            "follow_up": parent_id, "repo": "acme/site", "pr_number": 12,
+            "kind": "review", "report_only": True, "provider": "claude", "model": "default",
+        })["task"]["id"]
+        legacy_workdir = os.path.join(self.w.WORK, parent_id)
+        subprocess.run(["git", "clone", "-q", self.bare, legacy_workdir], check=True)
+        with open(os.path.join(legacy_workdir, "REPORT.md"), "w") as report:
+            report.write("Prior reviewer conclusion\n")
+        with open(os.path.join(legacy_workdir, "prior-notes.txt"), "w") as notes:
+            notes.write("Legacy work bundle content\n")
+        git_args = ["git", "-C", legacy_workdir, "-c", "user.name=Reviewer", "-c", "user.email=reviewer"]
+        subprocess.run(git_args + ["add", "prior-notes.txt"], check=True)
+        subprocess.run(git_args + ["commit", "-qm", "Save legacy notes"], check=True)
+        bundle = os.path.join(self.tmp, "legacy-review.bundle")
+        subprocess.run(git_args + ["bundle", "create", bundle, "HEAD"], check=True)
+        with open(bundle, "rb") as saved_bundle:
+            data = saved_bundle.read()
+        self.api.s.run("INSERT INTO files(task_id,kind,name,data,size,at) VALUES(?,?,?,?,?,?)",
+                       task_id, "bundle", "work.bundle", data, len(data), int(time.time()))
+        self.api.s.run("UPDATE tasks SET workdir = ?, workspace_host = 'test', session_id = ?, session_provider = 'claude',"
+                       " session_model = 'older-model', attempts = 1, unpushed = 1 WHERE id = ?",
+                       parent_id, "sess-prior-review", task_id)
+        with mock.patch.object(self.w.Runner, "decide_branch", return_value="main"):
+            result = self.run_one()
+        self.assertEqual(result["state"], "done", result)
+        self.assertNotEqual(result["workdir"], parent_id)
+        self.assertFalse(os.path.exists(os.path.join(self.w.WORK, result["workdir"], "prior-notes.txt")))
+        saved = self.api.s.one("SELECT session_id, session_model FROM tasks WHERE id = ?", task_id)
+        self.assertTrue(saved["session_id"].startswith("sess-"))
+        self.assertNotEqual(saved["session_id"], "sess-prior-review")
+        self.assertEqual(saved["session_model"], "default")
+        with open(os.path.join(self.w.WORK, result["workdir"], "CALLS")) as calls:
+            self.assertEqual(calls.read().strip(), "claude")
+        with open(os.path.join(legacy_workdir, "REPORT.md")) as report:
+            self.assertEqual(report.read(), "Prior reviewer conclusion\n")
+
     def test_push_then_follow_up_resumes_the_parent_folder(self):
         tid = self.admin("POST", "/tasks", {"prompt": "COMMIT a.txt", "repo": "acme/site", "push": True})["task"]["id"]
         t = self.run_one()

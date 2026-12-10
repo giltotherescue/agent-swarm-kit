@@ -9,6 +9,20 @@ TEMPLATES = Path(SERVER).parent / "templates"
 
 
 class ReviewPromptTest(unittest.TestCase):
+    def test_fresh_recheck_retains_scope_and_owner_answers_not_saved_next_step(self):
+        for follow_up in (False, True):
+            with self.subTest(follow_up=follow_up):
+                task = {"kind": "review", "pr_number": 12, "parent_id": "prior-review", "follow_up": follow_up,
+                        "prompt": "Recheck the supplied finding.", "outcome": "next", "attempts": 2,
+                        "next_step": "Legacy reviewer conclusion.", "answers": [{"text": "Earlier owner clarification."}]}
+                for answer in (None, "Current owner clarification."):
+                    prompt = swarm_worker.build_prompt(dict(task, pending_answer=answer))
+                    self.assertIn(task["prompt"], prompt)
+                    self.assertIn("Earlier owner clarification.", prompt)
+                    self.assertNotIn(task["next_step"], prompt)
+                    if answer:
+                        self.assertIn(answer, prompt)
+
     def test_claims_not_evidence(self):
         t = (TEMPLATES / "review-prompt.md").read_text()
         self.assertIn("claims to check, not evidence", t)

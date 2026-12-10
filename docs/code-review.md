@@ -34,7 +34,8 @@ marked review does not fall back to the other family (`SWARM_FALLBACK_PROVIDER`)
 retried later.
 
 PR review tasks do not inherit the parent task's workspace, session, report, artifacts, or work bundle. A recheck
-still gets the must-fix list supplied in its prompt. This keeps the worker from automatically feeding one reviewer's
+starts in a fresh workspace and model session on each claim, even if an older worker saved inherited context on the
+recheck itself. It gets the original must-fix brief and owner answers, not a saved next-step note. This keeps the worker from feeding one reviewer's
 conclusions into another review. Explicit attachments and messages to the review task are unchanged.
 
 ## Risk tiers
