@@ -890,8 +890,17 @@ class Bus:
             cmid = re.sub(r"[^A-Za-z0-9._:-]", "_", str(payload["idempotency_key"]))
             if len(cmid) > 100:
                 cmid = cmid[:35] + ":" + hashlib.sha256(cmid.encode()).hexdigest()[:48]
+            body = self.notice_body(task, payload)
+            if payload.get("event") == "task":
+                encoded_meta = json.dumps(payload)
+                if len(encoded_meta) > META_MAX or self.be.secret_hit(encoded_meta) or self.be.secret_hit(body):
+                    payload = {key: payload[key] for key in ("event", "event_id", "idempotency_key", "task_id", "state",
+                                                           "waiting_on", "notify_target") if key in payload}
+                    path = f"/tasks/{task['id']}"
+                    body = (f"[swarm] Task {task['id']} {task['state']}: notice details withheld. "
+                            f"Task: GET {path}. Report: GET {path}/report")
             st, data = self.send({"from": SYSTEM, "to": agent["name"], "thread": thread, "client_msg_id": cmid,
-                                  "body": self.notice_body(task, payload), "meta": payload, "urgent": self.notice_is_urgent(task),
+                                  "body": body, "meta": payload, "urgent": self.notice_is_urgent(task),
                                   "actionable": task.get("state") != "cancelled", "reply_expected": False})
             if st in (200, 201):
                 return True

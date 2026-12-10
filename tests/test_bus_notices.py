@@ -172,6 +172,29 @@ class BusNoticeTest(NoticeBase):
         self.assertEqual(self.bus_msgs()[0]["state"], "delivered")
         self.assertEqual(self.notice_rows(), [])
 
+    def test_oversized_finish_notice_keeps_its_bus_route_and_key(self):
+        self.add_chief()
+        task = self.finished("shopbot-bot", "tb-large", status="waiting", waiting_on="owner",
+                             question="Choose an option: " + "界" * 1600)
+        notice, = self.bus_msgs()
+        meta = json.loads(notice["meta"])
+        self.assertEqual((notice["recipient"], notice["urgent"], notice["reply_expected"]), ("shopbot", 1, 0))
+        self.assertEqual((meta["task_id"], meta["state"], meta["idempotency_key"]),
+                         (task["id"], "waiting", notice["client_msg_id"]))
+        self.assertNotIn("question", meta)
+        self.assertIn("GET /tasks/tb-large", notice["body"])
+        self.assertEqual(self.notice_rows(), [])
+        self.api.notify_task(task)
+        self.assertEqual(self.bus_msgs(), [notice])
+
+    def test_sensitive_finish_detail_uses_a_pointer_without_copying_the_detail(self):
+        self.finished("shopbot-bot", "tb-hidden", status="waiting", waiting_on="owner",
+                      question="Withhold this test value: " + FAKE_SECRET)
+        notice, = self.bus_msgs()
+        self.assertNotIn(FAKE_SECRET, notice["body"] + notice["meta"])
+        self.assertIn("notice details withheld", notice["body"])
+        self.assertEqual(self.notice_rows(), [])
+
     def test_waiting_on_a_human_gets_no_chief_copy_when_the_bus_took_it(self):
         self.add_chief()
         t = self.finished("shopbot-bot", "tw1", status="waiting", question="Blue or green?", waiting_on="human")
