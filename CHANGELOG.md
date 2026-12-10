@@ -28,9 +28,10 @@ See docs/updating-the-kit.md for how to update.
   it does not add the upstream backup-owner routing or pinned review context prefetcher.
 - Artifact uploads skip Git LFS pointers and list what was skipped. Fetch the real media before collecting it again.
 - Resumed jobs and follow-ups read only the current inbox's attachments and parent files, even in a reused folder.
+- Sibling coordination now explains when a note is only queued and how to hand off evidence for a task waiting for an answer.
 - Not ported: the dashboard and report-only “Got it” flow, Web Push, automatic shipping and ask-to-ship tracking,
-  and provider quotas, check-driven task completion, and recovery that require the upstream poller. The kit still
-  uses its existing fallback, retry and kill switch. Private workflows, dependencies and examples stay out of the public kit.
+  the standalone shadow risk experiment, and provider quotas, check-driven task completion and recovery tied to the upstream poller.
+  The kit still uses its existing fallback, retry and kill switch. Private workflows, dependencies and examples stay out of the public kit.
 
 ### Other changes
 

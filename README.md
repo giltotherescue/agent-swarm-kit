@@ -57,7 +57,8 @@ keeps the chat bot (your coordinator) out of the loop wherever it can:
   coordinator turn in between. A bot asks you only about money, public sends, direction and taste; it
   decides merges, fixes and small product calls itself.
 - **Workers carry the work.** Tasks can wait on other tasks and check back on their own schedule, so no bot
-  has to babysit them. A long job runs as a chain of short cycles on the worker.
+  has to babysit them. A long job runs as a chain of short cycles on the worker. The sibling-note command
+  distinguishes a queued note from delivery and points you to the answer route for a waiting task.
 - **Instant wakes, not polling.** A worker claims new or answered work the moment it is queued. Bus messages
   wake a bot only when they need a reply; status-only notes wait for a digest.
   A reminder for a task waiting on a bot follows that bot's chosen notice route.
