@@ -83,6 +83,77 @@ class NoticeBase(unittest.TestCase):
 
 
 class BusNoticeTest(NoticeBase):
+    def test_worker_silence_alert_reaches_bus_without_chief_webhook(self):
+        self.reg("chief", {"kind": "bot", "wake": "poll"})
+        self.b.req("POST", "/tasks", {"prompt": "Run when a worker is available", "owner": "shopbot-bot"})
+        self.api.started_at = int(time.time()) - 3600
+
+        self.api.watchdog()
+        self.api.watchdog()
+
+        alert, = self.bus_msgs()
+        self.assertEqual((alert["recipient"], alert["thread"], alert["urgent"]), ("chief", "alerts", 1))
+        self.assertTrue(alert["client_msg_id"].startswith("worker-silent:"))
+        self.assertIn("No worker has checked in", alert["body"])
+        self.assertEqual(self.notice_rows(), [])
+
+    def waiting_task(self, owner, waiting_on="owner"):
+        task = self.finished(owner, status="waiting", question="Which option?", waiting_on=waiting_on)
+        self.api.s.run("UPDATE tasks SET waiting_since = ? WHERE id = ?", int(time.time()) - 13 * 3600, task["id"])
+        return self.row(task["id"])
+
+    def reminders(self):
+        return [row for row in self.notice_rows() if row["event"] == "reminder"]
+
+    def bus_reminders(self):
+        return [row for row in self.bus_msgs() if json.loads(row["meta"] or "{}").get("event") == "reminder"]
+
+    def test_waiting_reminder_uses_owner_bus_once_and_leaves_other_routes_unchanged(self):
+        self.add_chief()
+        bus_wait = self.waiting_task("shopbot-old")
+        legacy_wait = self.waiting_task("other-bot")
+        missing_wait = self.waiting_task("unregistered")
+        human_wait = self.waiting_task("shopbot-bot", waiting_on="human")
+
+        self.api.escalate()
+        self.api.escalate()
+
+        reminder, = self.bus_reminders()
+        self.assertEqual((reminder["recipient"], reminder["urgent"], reminder["reply_expected"]), ("shopbot", 1, 0))
+        self.assertIn("13 hours", reminder["body"])
+        self.assertEqual(json.loads(reminder["meta"])["task_id"], bus_wait["id"])
+        self.assertEqual({(json.loads(row["payload"])["task_id"], row["target"]) for row in self.reminders()},
+                         {(legacy_wait["id"], "other-bot"), (missing_wait["id"], "chief-bot")})
+        self.assertIsNone(self.row(human_wait["id"])["reminded_at"])
+
+    def test_rejected_bus_reminder_uses_legacy_owner(self):
+        self.add_chief()
+        self.waiting_task("shopbot-bot")
+        with patch.object(self.api.bus, "send_notice", return_value=False):
+            self.api.escalate()
+        reminder, = self.reminders()
+        self.assertEqual(reminder["target"], "shopbot-bot")
+        self.assertEqual(self.bus_reminders(), [])
+
+    def test_failed_bus_reminder_replays_only_the_same_wait_once(self):
+        self.add_chief()
+        current = self.waiting_task("shopbot-bot")
+        old = self.waiting_task("shopbot-old")
+        self.api.escalate()
+        reminders = self.bus_reminders()
+        self.assertEqual(len(reminders), 2)
+        self.api.s.run("UPDATE tasks SET attempts = attempts + 1 WHERE id = ?", old["id"])
+        for reminder in reminders:
+            self.api.s.run("UPDATE bus_messages SET state = 'failed' WHERE id = ?", reminder["id"])
+
+        self.api.bus.flush(now=int(time.time()))
+        self.api.bus.flush(now=int(time.time()))
+
+        reminder, = self.reminders()
+        self.assertEqual((reminder["target"], json.loads(reminder["payload"])["task_id"]), ("shopbot-bot", current["id"]))
+        self.assertIn(":reminder:", reminder["event_id"])
+        self.assertEqual(self.notice_rows(), [reminder])
+
     def test_bus_agent_gets_the_finish_notice_on_the_bus_only(self):
         self.add_chief()
         t = self.finished("shopbot-bot", "tb1")
@@ -113,6 +184,29 @@ class BusNoticeTest(NoticeBase):
         self.assertEqual((p["from"], p["to"], p["thread"], p["urgent"], p["reply_expected"]), ("agent-control", "shopbot", "task:tb2", True, False))
         self.assertEqual(p["meta"]["notify_target"], "bus")
         self.assertEqual(self.bus_msgs()[0]["state"], "delivered")
+        self.assertEqual(self.notice_rows(), [])
+
+    def test_oversized_finish_notice_keeps_its_bus_route_and_key(self):
+        self.add_chief()
+        task = self.finished("shopbot-bot", "tb-large", status="waiting", waiting_on="owner",
+                             question="Choose an option: " + "界" * 1600)
+        notice, = self.bus_msgs()
+        meta = json.loads(notice["meta"])
+        self.assertEqual((notice["recipient"], notice["urgent"], notice["reply_expected"]), ("shopbot", 1, 0))
+        self.assertEqual((meta["task_id"], meta["state"], meta["idempotency_key"]),
+                         (task["id"], "waiting", notice["client_msg_id"]))
+        self.assertNotIn("question", meta)
+        self.assertIn("GET /tasks/tb-large", notice["body"])
+        self.assertEqual(self.notice_rows(), [])
+        self.api.notify_task(task)
+        self.assertEqual(self.bus_msgs(), [notice])
+
+    def test_sensitive_finish_detail_uses_a_pointer_without_copying_the_detail(self):
+        self.finished("shopbot-bot", "tb-hidden", status="waiting", waiting_on="owner",
+                      question="Withhold this test value: " + FAKE_SECRET)
+        notice, = self.bus_msgs()
+        self.assertNotIn(FAKE_SECRET, notice["body"] + notice["meta"])
+        self.assertIn("notice details withheld", notice["body"])
         self.assertEqual(self.notice_rows(), [])
 
     def test_waiting_on_a_human_gets_no_chief_copy_when_the_bus_took_it(self):

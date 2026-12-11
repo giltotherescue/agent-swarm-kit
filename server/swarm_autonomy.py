@@ -18,6 +18,7 @@ import json
 import re
 import secrets
 import time
+from datetime import date, datetime, timezone
 
 from swarm_siblings import allows_project_context
 
@@ -358,18 +359,26 @@ class Autonomy:
                    project, json.dumps(lines), by, now())
 
     # ---------------- rules ----------------
+    @staticmethod
+    def registry_rule(row):
+        row["sources"] = json.loads(row["sources"] or "[]")
+        return dict(row, owner="human" if row["set_by"] == "human" else "nightly-autonomy",
+                    source_project=row["project"], source_scope=row["scope"])
+
     def rules(self, project, scopes=None, states=("active",)):
         rows = [r for r in self.s.q("SELECT * FROM autonomy_rules WHERE project = ?", project)
                 if r["state"] in states and (scopes is None or r["scope"] in scopes)]
         rows.sort(key=lambda r: (r["set_by"] != "human", -r["hits"], -(r["updated_at"] or 0), r["id"]))
-        for r in rows:
-            r["sources"] = json.loads(r["sources"] or "[]")
-        return rows
+        return [self.registry_rule(row) for row in rows]
 
     def list_rules(self, who, project, qs):
         project = self.project(who, project)
         states = ("active", "retired") if qs.get("all") == "1" else ("active",)
-        return {"project": project, "rules": self.rules(project, states=states)}
+        rows = self.rules(project, states=states)
+        if qs.get("due") == "1":
+            today = datetime.now(timezone.utc).date().isoformat()
+            rows = [row for row in rows if row["state"] == "active" and row["renewal_date"] and row["renewal_date"] <= today]
+        return {"project": project, "rules": rows}
 
     def add_rule(self, who, project, b):
         """The human adds a rule (set_by human: no nightly pass changes or retires it)."""
@@ -384,6 +393,13 @@ class Autonomy:
         if not text:
             raise AutonomyError(400, "text is required")
         self.check_text(text, "rule", RULE_TEXT_MAX, None)
+        renewal = b.get("renewal_date")
+        if renewal is not None:
+            try:
+                if date.fromisoformat(renewal).isoformat() != renewal:
+                    raise ValueError
+            except (TypeError, ValueError):
+                raise AutonomyError(400, "renewal_date must be YYYY-MM-DD or null") from None
         t = now()
         with self.s.tx():
             rid = rule_id(project, scope, rtype, text)
@@ -393,19 +409,19 @@ class Autonomy:
             if n >= (CORE_MAX if scope == CORE else SET_MAX):
                 raise AutonomyError(409, f"{scope} already holds {n} active rules; retire one first", code="full")
             if have:
-                self.s.run("UPDATE autonomy_rules SET state = 'active', set_by = 'human', text = ?, updated_at = ? WHERE id = ?",
-                           text, t, rid)
+                if "renewal_date" not in b:
+                    renewal = have["renewal_date"]
+                self.s.run("UPDATE autonomy_rules SET state = 'active', set_by = 'human', text = ?, updated_at = ?,"
+                           " renewal_date = ? WHERE id = ?", text, t, renewal, rid)
             else:
                 self.s.run("INSERT INTO autonomy_rules(id, project, scope, type, text, example, sources, hits, state, set_by,"
-                           " created_at, updated_at) VALUES(?,?,?,?,?,NULL,'[]',1,'active','human',?,?)", rid, project, scope, rtype,
-                           text, t, t)
+                           " created_at, updated_at, renewal_date) VALUES(?,?,?,?,?,NULL,'[]',1,'active','human',?,?,?)",
+                           rid, project, scope, rtype, text, t, t, renewal)
         return {"rule": self.rule(rid)}
 
     def rule(self, rid):
         r = self.s.one("SELECT * FROM autonomy_rules WHERE id = ?", rid)
-        if r:
-            r["sources"] = json.loads(r["sources"] or "[]")
-        return r
+        return self.registry_rule(r) if r else None
 
     def set_rule_state(self, who, project, rid, b):
         """The human retires or restores a rule. It stays that way: the nightly pass never overrides the human's choice."""

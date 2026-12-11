@@ -106,7 +106,7 @@ class SafetyBackendTest(unittest.TestCase):
         self.assertEqual((held["decision"], held["used"]), ("held", 1))
         item = self.card(held)
         self.assertEqual((item["bot"], item["key"], item["project"]), ("acme-bot", f"safety:{held['request']}", "acme"))
-        self.assertIn("Email five more trial users", item["title"])
+        self.assertEqual(item["title"], "Email five more trial users")
         # asking again files no second card and does not count the held request
         self.assertEqual(self.check(c, count=5, what="Email five more trial users")["card"], held["card"])
         self.assertEqual(self.b.req("GET", "/review/items?key=" + item["key"] + "&status=all")["total"], 1)
@@ -144,6 +144,20 @@ class SafetyBackendTest(unittest.TestCase):
                 self.decide(item, action, tok=tok, **extra)
                 ans = self.check(c, count=3, what=f"Post to three groups, batch {i}")
                 self.assertEqual(ans["decision"], "denied", ans)
+
+    def test_held_title_is_short_without_truncating_the_approval_text(self):
+        self.queue()
+        claim = self.claim()
+        what = "Publish a long guide for the sample shop. " + "Keep this detail in the ask. " * 4 + "End."
+        held = self.check(claim, kind="publish", what=what)
+        self.assertEqual(held["decision"], "held")
+        item = self.card(held)
+        self.assertLessEqual(len(item["title"]), 80)
+        self.assertTrue(item["title"].endswith("…"))
+        self.assertIn(what, item["ask"])
+        self.assertIn(what, item["original_ask"])
+        self.decide(item)
+        self.assertEqual(self.check(claim, kind="publish", what=what)["decision"], "allowed")
 
     def test_approval_cannot_be_replayed_for_a_differently_cased_target(self):
         self.queue()

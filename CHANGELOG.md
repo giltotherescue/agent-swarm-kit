@@ -6,6 +6,38 @@ See docs/updating-the-kit.md for how to update.
 
 ## Unreleased
 
+### Selected Swarm ports from December 3–9, 2026
+
+- Filter the Review queue by decisions, drafts and deliverables, or social posts, including when searching.
+  Install the updated backend before using the new `swarmctl rq list --category` option.
+- Code reviews and rechecks start with a single exact `Verdict: PASS` or `Verdict: FAIL`. Legacy prose verdicts
+  no longer give ship advice; queue a fresh review if you need advice from one. The worker supplies the PR's actual
+  base when it can verify it, and the reviewer treats a wrong base as a blocker.
+- Reviews group repeated findings and skip nits. Except for base and CI checks, new blockers must be introduced or
+  materially worsened by the change. Rechecks keep unresolved blockers without reopening fixed ones absent a regression.
+- The worker attaches short, generic job guidance by task kind. Over-cap Safety cards name the action in a short
+  title and keep the full declaration in the approval text.
+- A reminder for a task waiting on its owner now follows the owner's Agent Bus opt-in. If delivery fails,
+  the legacy reminder is queued only if the same wait is still open. Human waits and escalation are unchanged.
+- When a task notice's details cannot fit safely on the Agent Bus, send a short task and report pointer on the same route.
+  Wake rules are unchanged; the kit does not add incident batching, wake replay, or automatic closure of waits.
+- When workers stop checking in and work is due, send the watchdog alert to the Bus alert agent if there is no Chief webhook.
+- Standing rules show who maintains them and where they apply. Set a renewal date and list rules due for review
+  without retiring them. The worker card asks workers to propose changes to `PRINCIPLES.md` on a Review card.
+  The kit does not add the upstream weekly rule tidy-up, shared rule promotion, or dashboard.
+- PR reviewers no longer receive parent reports, artifacts, work bundles, or sessions automatically. Rechecks
+  still get the must-fix list in their prompt. The kit keeps its existing owner reminders and Chief escalation;
+  it does not add the upstream backup-owner routing or pinned review context prefetcher.
+- Artifact uploads skip Git LFS pointers and list what was skipped. Fetch the real media before collecting it again.
+- Resumed jobs and follow-ups read only the current inbox's attachments and parent files, even in a reused folder.
+- Sibling coordination now explains when a note is only queued and how to hand off evidence for a task waiting for an answer.
+- Not ported: the dashboard and report-only “Got it” flow, Web Push, automatic shipping and ask-to-ship tracking,
+  the standalone shadow risk experiment, and provider quotas, check-driven task completion and recovery tied to the upstream poller.
+  The kit does not adopt CI waits across restarts, narrow diffs from an upstream review ledger, or retire deployment-specific routes.
+  The kit still uses its existing fallback, retry and kill switch. Private workflows, dependencies and examples stay out of the public kit.
+
+### Other changes
+
 - CI runs less: pushes test only `main` (branch work is tested through its pull request, drafts included), a newer
   push to a pull request cancels its older run, and a pull request that only changes docs runs just the test files
   that name a changed doc (`scripts/ci_docs_only.py`). The check still reports success then, because ship advice

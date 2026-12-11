@@ -151,7 +151,7 @@ def user_systemd(env):
     return r.stdout.strip() in ("running", "degraded")
 
 
-def copy_in(src, dst):
+def copy_in(src, dst, dst_dir=None):
     """Copy a regular file without following links."""
     try:
         fd = os.open(src, os.O_RDONLY | NOFOLLOW)
@@ -160,9 +160,50 @@ def copy_in(src, dst):
     with os.fdopen(fd, "rb") as fin:
         if not os.path.isfile(src) or os.path.islink(src):
             return False
-        with open(dst, "wb") as fout:
+        if dst_dir is None:
+            output = open(dst, "wb")
+        else:
+            output = os.fdopen(os.open(dst, os.O_WRONLY | os.O_CREAT | os.O_EXCL | NOFOLLOW, 0o666, dir_fd=dst_dir), "wb")
+        with output as fout:
             shutil.copyfileobj(fin, fout)
     return True
+
+
+def stage_context_files(ctx, inbox, folder):
+    """Replace the launch's generated flat file set without following links or removing trees."""
+    source = os.path.join(inbox, folder)
+    present = os.path.isdir(source)
+    flags = os.O_RDONLY | os.O_DIRECTORY | NOFOLLOW
+    try:
+        ctx_fd = os.open(ctx, flags)
+        try:
+            if present or folder == "attachments":
+                try:
+                    os.mkdir(folder, dir_fd=ctx_fd)
+                except FileExistsError:
+                    pass
+            try:
+                dst_fd = os.open(folder, flags, dir_fd=ctx_fd)
+            except FileNotFoundError:
+                if present or folder == "attachments":
+                    raise
+                return
+            try:
+                for name in os.listdir(dst_fd):
+                    os.unlink(name, dir_fd=dst_fd)
+                if present:
+                    for name in os.listdir(source):
+                        if NAME_RE.fullmatch(name) and (folder != "parent" or ".." not in name):
+                            if not copy_in(os.path.join(source, name), name, dst_dir=dst_fd):
+                                die(f"could not stage a file in .task-context/{folder}", 3)
+            finally:
+                os.close(dst_fd)
+            if not present and folder != "attachments":
+                os.rmdir(folder, dir_fd=ctx_fd)
+        finally:
+            os.close(ctx_fd)
+    except OSError as exc:
+        die(f"could not refresh .task-context/{folder}: {exc.strerror}", 3)
 
 
 def make_handoff_dir(path):
@@ -234,7 +275,9 @@ def cmd_prepare(p, task, name, branch, origin, drop_checkpoint=False):
         else:
             os.makedirs(wd)
     ctx = os.path.join(wd, ".task-context")
-    os.makedirs(os.path.join(ctx, "attachments"), exist_ok=True)
+    os.makedirs(ctx, exist_ok=True)
+    stage_context_files(ctx, inbox, "attachments")
+    stage_context_files(ctx, inbox, "parent")
     os.makedirs(os.path.join(wd, "artifacts"), exist_ok=True)
     if os.path.isdir(os.path.join(wd, ".git")):
         exclude = os.path.join(wd, ".git", "info", "exclude")
@@ -245,23 +288,12 @@ def cmd_prepare(p, task, name, branch, origin, drop_checkpoint=False):
                 if pat not in have.split("\n"):
                     fh.write(pat + "\n")
     copy_in(os.path.join(inbox, "brief.md"), os.path.join(ctx, "brief.md"))
-    att = os.path.join(inbox, "attachments")
-    if os.path.isdir(att):
-        for f in os.listdir(att):
-            if NAME_RE.fullmatch(f):
-                copy_in(os.path.join(att, f), os.path.join(ctx, "attachments", f))
     copy_in(os.path.join(inbox, "README"), os.path.join(ctx, "README"))
     # Earned autonomy: this job's project rules. A reused folder never keeps an older job's rules.
     rules = os.path.join(ctx, "rules.md")
     if os.path.lexists(rules):
         os.remove(rules)
     copy_in(os.path.join(inbox, "rules.md"), rules)
-    par = os.path.join(inbox, "parent")
-    if os.path.isdir(par):
-        os.makedirs(os.path.join(ctx, "parent"), exist_ok=True)
-        for f in os.listdir(par):
-            if NAME_RE.fullmatch(f) and ".." not in f:
-                copy_in(os.path.join(par, f), os.path.join(ctx, "parent", f))
     # messages.md, and the sibling list and notes (docs/siblings.md), are the runner's files in this task's inbox. A new task
     # in a reused folder links to its own, so it never sees the previous task's sibling list or notes.
     for f in ("messages.md", "siblings.json", "sibling-notes.md"):

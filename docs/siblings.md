@@ -47,15 +47,19 @@ heartbeat (`GET /tasks/ID/siblings`).
 ```
 task-siblings                          the list, with its age, any notes and any refused updates
 task-siblings promise "TEXT"           what your work produces that others may rely on (replaces the last one; "" clears)
-task-siblings message TASK-ID "TEXT"   a note to a queued or running sibling
+task-siblings message TASK-ID "TEXT"   queue a note for a queued or running sibling
 ```
 
 Like `task-update`, it never talks to the backend. It writes `.task-context/siblings-<task id>.jsonl`; the worker reads that
 through `agent-exec sibling-outbox` on its heartbeat and sends each entry with the task's own token. Each entry has an id: the
 backend drops one it already has, and a new claim of the task resumes after the last one the backend took.
 
-A refused entry (for example a note to a task that is waiting) is kept with the reason in `siblings.json`, shown by
+Queued does not mean delivered or read. A refused entry is kept with the reason in `siblings.json`, shown by
 `task-siblings`, and listed as a warning in the task's timeline at finish. A refusal never holds or fails the finish.
+
+Waiting tasks reject peer notes. Record a missed handoff in `REPORT.md`; a peer note cannot answer or resume a task.
+Once the evidence is available, the person or bot authorized to answer that wait can use `swarmctl answer TASK-ID "TEXT"`
+or the [task answer API](backend.md). A bot can answer only a task it owns and only when it is waiting on the bot, not the human.
 
 ## Promises
 

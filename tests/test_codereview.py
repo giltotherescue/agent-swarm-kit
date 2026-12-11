@@ -138,19 +138,24 @@ class ShipCheckTest(unittest.TestCase):
 
     def test_clean_review_needs_an_explicit_pass(self):
         # review item 3: a heading with zero parsed bullets is not a clean verdict
-        clean = "## Summary\nReady to merge\n\n## Must-fix findings\n- None\n\n## Follow-up findings\n- a.py:1 nit\n"
+        clean = "Verdict: PASS\n\n## Summary\nLooks good.\n\n## Must-fix findings\n- None\n\n## Follow-up findings\n- a.py:1 nit\n"
         self.assertTrue(cr.clean_review(clean)[0])
         self.assertTrue(cr.clean_review(clean.replace("- None", "- **None.**"))[0])
         paragraph = ("## Summary\nDo not merge.\n\n## Must-fix findings\nbilling.py:42 retries charge twice.\n\n"
                      "## Follow-up findings\n- None\n")
         self.assertEqual(cr.split_findings(paragraph)[0], [])  # the parser sees nothing ...
         self.assertFalse(cr.clean_review(paragraph)[0])        # ... and that is not clean
-        for bad in (clean.replace("Ready to merge", "Merge after small fixes"),  # conditional: not a pass
-                    clean.replace("Ready to merge", "Ready to merge after the a.py fix"),  # conditional wording
-                    clean.replace("## Summary\nReady to merge\n", "## Summary\nok\n\n## Notes\nReady to merge\n"),  # not in Summary
+        for bad in (clean.replace("Verdict: PASS", "Verdict: PASS after the a.py fix"),
+                    clean.replace("Verdict: PASS", "Verdict: pass"),
+                    clean.replace("Verdict: PASS", "**Verdict: PASS**"),
+                    clean.replace("Verdict: PASS", "Verdict: FAIL"),
+                    clean + "\nVerdict: PASS\n",
+                    clean + "\n1. Verdict: FIX\n",
+                    "## Summary\nReady to merge\n\n## Must-fix findings\n- None\n",
+                    "## Summary\n" + clean,
                     clean + "\nOtherwise: Merge after small fixes.\n",     # a conditional verdict elsewhere
-                    clean.replace("Ready to merge", "Do not merge"),          # contradictory
-                    clean.replace("Ready to merge", "Looks fine"),            # no explicit verdict
+                    clean + "\nDo not merge.\n",
+                    clean + "\nVerdict: FAIL\n",
                     clean.replace("- None\n", "- None\nbut a.py:2 loses data\n"),  # text beside None
                     clean.replace("- None\n", ""),                           # empty section
                     clean + "\n## Blocking issues\nsee a.py:3\n",            # a second must section with text
@@ -290,7 +295,7 @@ class SwarmctlReviewTest(unittest.TestCase):
             self.assertNotIn("Ship it", r.stdout + r.stderr)
 
     def test_pass_is_ship_advice_only_on_the_current_head_with_green_ci(self):
-        clean = "## Summary\nReady to merge\n\n## Must-fix findings\n- None\n\n## Follow-up findings\n- None\n"
+        clean = "Verdict: PASS\n\n## Summary\nLooks good.\n\n## Must-fix findings\n- None\n\n## Follow-up findings\n- None\n"
         tid = self.done_review(clean, head="abc123")
         green = pr(checks=[{"name": "unittest", "conclusion": "SUCCESS"}])
         r = self.sw("review", "--recheck", tid, gh=green)
@@ -353,7 +358,7 @@ class SwarmctlReviewTest(unittest.TestCase):
         self.assertNotEqual(r.returncode, 0)
         self.assertNotIn("Ship it", r.stdout + r.stderr)
         self.assertIn("Not ship advice", r.stderr)
-        clean = "## Summary\nReady to merge\n\n## Must-fix findings\n- None\n\n## Follow-up findings\n- None\n"
+        clean = "Verdict: PASS\n\n## Summary\nLooks good.\n\n## Must-fix findings\n- None\n\n## Follow-up findings\n- None\n"
         skipped = pr(checks=[{"name": "unittest", "conclusion": "SKIPPED"}])
         r = self.sw("review", "--recheck", self.done_review(clean), gh=skipped)
         self.assertNotEqual(r.returncode, 0)

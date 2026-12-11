@@ -44,6 +44,7 @@ sys.path.insert(0, HERE)
 import swarm_gitlink  # noqa: E402
 import swarm_codereview  # noqa: E402
 import swarm_health  # noqa: E402
+import swarm_job_skills  # noqa: E402
 import swarm_siblings  # noqa: E402
 NAME = os.environ.get("SWARM_WORKER_NAME") or os.uname().nodename
 PROJECTS = os.environ.get("SWARM_WORKER_PROJECTS")
@@ -71,6 +72,9 @@ CARD_FILE = os.environ.get("SWARM_WORKER_CARD", os.path.join(HERE, "worker-card.
 OVERLAY_DIR = os.environ.get("SWARM_PROJECT_OVERLAYS", os.path.join(HERE, "projects"))
 OVERLAY_NAME = re.compile(r"[a-z0-9][a-z0-9._-]{0,79}")
 OVERLAY_MAX = 8000
+MAX_LFS_POINTER = 1024
+LFS_POINTER = re.compile(rb"version https://git-lfs\.github\.com/spec/v1\n(?:ext-[a-z0-9.-]+ [^\n]+\n)*"
+                         rb"oid sha256:[0-9a-f]{64}\nsize [0-9]+\n")
 
 
 def overlay_name(task, folder=None):
@@ -552,12 +556,19 @@ def build_prompt(task, mode="start", note=None):
     else:
         publish = "Commit your work on the current branch. Nothing is pushed for this task."
     resumed = mode == "resume"
+    fresh_recheck = not resumed and swarm_codereview.is_pr_review(task) and bool(task.get("parent_id"))
     continuation = "Continue the task from where you stopped." if resumed else "Use the earlier context to continue the task."
-    if task.get("pending_answer"):
+    if fresh_recheck:
+        text = task["prompt"] + "".join(f"\n\nEarlier answer: {a['text']}" for a in task.get("answers") or [])
+        if task.get("pending_answer"):
+            text += "\n\nAnswer to your question: " + task["pending_answer"]
+    elif task.get("pending_answer"):
         text = ("You were waiting on a question. Here is the answer:\n\n" + task["pending_answer"] +
                 "\n\n" + continuation)
     elif task.get("outcome") in ("next", "limit", "lost", "check_back") and task.get("attempts", 1) > 1:
         text = continuation + (f" Next step: {task['next_step']}" if task.get("next_step") else "")
+    elif task.get("follow_up") and swarm_codereview.is_pr_review(task):
+        text = task["prompt"]
     elif task.get("follow_up") and resumed:
         text = "Follow-up request from the owner. Continue in this folder:\n\n" + task["prompt"]
     elif task.get("follow_up"):
@@ -566,13 +577,14 @@ def build_prompt(task, mode="start", note=None):
                 "copied into .task-context/parent/.\n\n" + task["prompt"])
     else:
         text = task["prompt"]
-    if not resumed and text != task["prompt"] and not task.get("follow_up"):
+    if not resumed and not fresh_recheck and text != task["prompt"] and not task.get("follow_up"):
         # No saved session: give the full brief again plus every earlier answer.
         history = "\n\n".join(f"Earlier answer: {a['text']}" for a in task.get("answers") or [])
         text = task["prompt"] + ("\n\n" + history if history else "") + "\n\n" + text
     if note:
         text = note + "\n\n" + text
-    return text + long_job_note(task) + autonomy_block(task) + swarm_siblings.siblings_block(task) + render_rules(task, publish)
+    return (text + long_job_note(task) + autonomy_block(task) + swarm_siblings.siblings_block(task) +
+            swarm_job_skills.prompt_block(task) + render_rules(task, publish))
 
 
 def autonomy_block(task):
@@ -935,6 +947,8 @@ class Runner(threading.Thread):
         for name in t.get("attachments") or []:
             data = self.tapi("GET", f"/attachments/{urllib.parse.quote(name)}")
             self.write_inbox(os.path.join("attachments", os.path.basename(name)), data)
+        if swarm_codereview.is_pr_review(t):
+            return
         parent = t.get("parent") or {}
         if parent.get("report"):
             self.write_inbox(os.path.join("attachments", "previous-REPORT.md"), parent["report"])
@@ -986,7 +1000,9 @@ class Runner(threading.Thread):
     def execute(self):
         t = self.task
         self.fill_inbox()
-        parent = t.get("parent") or {}
+        pr_review = swarm_codereview.is_pr_review(t)
+        fresh_recheck = pr_review and bool(t.get("parent_id"))
+        parent = {} if pr_review else t.get("parent") or {}
         log(t["id"], f"worker card {card_version()}, project overlay {overlay_name(t) or 'none'}")
 
         # Which folder and which session?
@@ -994,7 +1010,9 @@ class Runner(threading.Thread):
         resume_wanted = bool(t.get("session_id") or t.get("attempts", 1) > 1 or (parent and not t.get("chain")))
         worker = t.get("lease_worker") or NAME
         moved = t.get("workspace_host") not in (None, worker)
-        if t.get("follow_up") and parent.get("workdir") and parent.get("workspace_host") in (None, worker) \
+        if fresh_recheck:
+            self.workname = f"{t['id'][:62]}-{self.claim_id}"
+        elif t.get("follow_up") and parent.get("workdir") and parent.get("workspace_host") in (None, worker) \
                 and parent.get("session_provider") in (None, t["provider"]) \
                 and self.agent("exists", parent["workdir"], check=False).returncode == 0:
             self.workname = parent["workdir"]
@@ -1008,13 +1026,17 @@ class Runner(threading.Thread):
                 model = t.get("session_model") or model
                 session = t["session_id"]
         folder_exists = self.agent("exists", self.workname, check=False).returncode == 0
+        if fresh_recheck and folder_exists:
+            raise RuntimeError("independent review requires an unused workspace for this claim")
         if moved and folder_exists:
             self.workname = f"{t['id'][:62]}-{self.claim_id}"
             folder_exists = False
         note = None
         if not folder_exists:
             session = None
-        if resume_wanted and not session:
+        if fresh_recheck:
+            note = "Note from the worker: this recheck starts in a fresh workspace and model session. Use only the supplied review scope."
+        elif resume_wanted and not session:
             note = ("Note from the worker: this run is starting a new model session, not resuming the earlier one. "
                     "Use the supplied brief and previous context. Say this in REPORT.md under Handoff.")
 
@@ -1025,18 +1047,20 @@ class Runner(threading.Thread):
             refs = ["HEAD", f"refs/heads/{self.default_branch}"]
             if self.remote_has(self.branch):
                 refs.append(f"refs/heads/{self.branch}")
+            if t.get("kind") == "review" and self.pr_base and self.remote_has(self.pr_base):
+                refs.append(f"refs/heads/{self.pr_base}")
             sh(["git", "bundle", "create", "--quiet", os.path.join(self.inbox, "repo.bundle")] + list(dict.fromkeys(refs)), cwd=self.clone)
             os.chmod(os.path.join(self.inbox, "repo.bundle"), 0o640)
             # Unpushed work from this task's earlier run, or from the parent of a follow-up.
             src = None
-            if t.get("has_bundle") and t.get("unpushed"):
+            if not fresh_recheck and t.get("has_bundle") and t.get("unpushed"):
                 src = "/bundle"
             elif t.get("follow_up") and parent.get("has_bundle") and parent.get("unpushed"):
                 src = "/parent-bundle"
             if src:
                 self.write_inbox("restore.bundle", self.tapi("GET", src, timeout=300))
                 restore_needed = True
-            elif not t.get("start_fresh") and (t.get("unpushed") or (t.get("follow_up") and parent.get("unpushed"))):
+            elif not (fresh_recheck or t.get("start_fresh")) and (t.get("unpushed") or (t.get("follow_up") and parent.get("unpushed"))):
                 return "waiting", {"question": (
                     "The earlier run left commits that were never pushed, and they are not on this worker or saved anywhere. "
                     "Answer 'continue fresh' to start again from the pushed branch, or cancel this task if it is no longer needed."),
@@ -1054,6 +1078,14 @@ class Runner(threading.Thread):
 
         if t.get("command"):
             return self.run_script(t)
+        if t.get("kind") == "review" and self.pr_base and safe_branch(self.pr_base) == self.pr_base:
+            base = sh(["git", "rev-parse", "--verify", f"refs/heads/{self.pr_base}^{{commit}}"],
+                      cwd=self.clone, check=False)
+            if base.returncode == 0:
+                note = ((note + "\n") if note else "") + (
+                    f"Note from the worker: the PR targets `{self.pr_base}`. Compare its base commit "
+                    f"`{base.stdout.strip()}` with the reviewed head. If that commit is not in this checkout, "
+                    "say the base comparison could not be verified rather than substituting a different branch.")
         policy = self.review_policy() if t.get("kind") == "review" else None
         if policy:
             if policy["round"] > policy["cap"]:
@@ -1252,14 +1284,19 @@ class Runner(threading.Thread):
         if report is not None:
             self.tapi("PUT", "/files/report/REPORT.md", raw=report, headers=h)
         adir = os.path.join(self.outbox, "artifacts")
+        omitted = list(summary.get("omitted") or [])
+        renamed = []
         for a in summary.get("artifacts") or []:
             data = safe_read(adir, a["name"], 25 * 1024 * 1024 + 1)
             if data is None:
                 self.warnings.append(f"artifact {a['path']} could not be read")
                 continue
+            if len(data) <= MAX_LFS_POINTER and LFS_POINTER.fullmatch(data):
+                omitted.append({"path": a["path"], "why": "Git LFS pointer, not the file; fetch the real file and collect it again"})
+                continue
             self.tapi("PUT", f"/files/artifact/{urllib.parse.quote(a['name'])}", raw=data, headers=h, timeout=300)
-        omitted = summary.get("omitted") or []
-        renamed = [a for a in summary.get("artifacts") or [] if a["name"] != a["path"]]
+            if a["name"] != a["path"]:
+                renamed.append(a)
         if omitted or renamed:
             lines = [f"NOT UPLOADED: {o['path']} ({o['why']})" for o in omitted] + \
                     [f"renamed: {a['path']} -> {a['name']}" for a in renamed]

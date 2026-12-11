@@ -220,6 +220,23 @@ class AutonomyCase(unittest.TestCase):
         self.b.req("GET", "/autonomy/acme/nightly-input", tok=self.bot, expect=403)
 
     # ---------------- rules ----------------
+    def test_rule_registry_flags_due_rules_without_changing_scope_or_state(self):
+        path = "/autonomy/acme/rules"
+        data = {"text": "Use short labels.", "scope": "channel:email"}
+        self.b.req("POST", path, dict(data, renewal_date="2024-02-30"), expect=400)
+        rule = self.b.req("POST", path, dict(data, renewal_date="2024-02-29"), expect=201)["rule"]
+        self.assertEqual((rule["owner"], rule["source_project"], rule["source_scope"]),
+                         ("human", "acme", "channel:email"))
+        refreshed = self.b.req("POST", path, data, expect=201)["rule"]
+        self.assertEqual((refreshed["id"], refreshed["renewal_date"]), (rule["id"], "2024-02-29"))
+        due, = self.b.req("GET", path + "?due=1", tok=self.bot)["rules"]
+        self.assertEqual((due["id"], due["state"]), (rule["id"], "active"))
+        self.assertIn(rule["text"], self.api.autonomy.rules_file("acme", ["channel:email"]))
+        self.assertIsNone(self.api.autonomy.rules_file("acme", ["channel:social"]))
+        self.b.req("GET", path + "?due=1", tok=self.other, expect=404)
+        self.b.req("POST", path, dict(data, renewal_date=None), expect=201)
+        self.assertEqual(self.b.req("GET", path + "?due=1")["rules"], [])
+
     def test_rules_human_wins_and_caps(self):
         r = self.b.req("POST", "/autonomy/acme/rules", {"text": "No exclamation marks.", "scope": "core"}, expect=201)["rule"]
         self.b.req("POST", "/autonomy/acme/rules", {"text": "x"}, tok=self.chief, expect=403)
@@ -230,6 +247,8 @@ class AutonomyCase(unittest.TestCase):
                    tok=self.chief)
         texts = {x["text"]: x for x in self.b.req("GET", "/autonomy/acme/rules")["rules"]}
         self.assertEqual(set(texts), {"No exclamation marks.", "Short sentences.", "Subject under 50 characters."})
+        self.assertEqual(texts["Short sentences."]["owner"], "nightly-autonomy")
+        self.assertIsNone(texts["Short sentences."]["renewal_date"])
         # The human retires the pass's rule; the next pass cannot bring it back.
         self.b.req("POST", f"/autonomy/acme/rules/{texts['Short sentences.']['id']}", {"state": "retired"})
         self.b.req("POST", f"/autonomy/acme/rules/{r['id']}", {"state": "retired"})

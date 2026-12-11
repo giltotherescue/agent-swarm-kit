@@ -29,9 +29,11 @@ decisions in one place, the review queue, instead of in chat.
   people, limits and follow-through. It hands focused jobs to specialists on the worker and gets the
   results back.
 - **One review queue for everything that needs you.** Bots file cards (who asked, why, a recommendation).
-  You approve, request changes, reject, snooze or drop, and the bot that asked gets the answer.
+  Filter decisions, drafts or social posts from `swarmctl rq`. You decide, and the bot that asked gets the answer.
 - **A worker that does the heavy lifting (optional).** A server you rent or own runs code changes,
-  research and long jobs with Claude Code or Codex, and opens draft pull requests you merge.
+  research and long jobs with Claude Code or Codex, and opens draft pull requests you merge. The worker gives
+  each supported job kind a short shared playbook. Code review reports put the verdict on the first line.
+  If a file is only a Git LFS reference, the worker lists it as skipped instead of uploading broken media.
 - **Trust that grows.** Each kind of decision starts at *Ask*. As you approve work, the swarm proposes
   moving it to *Tell* (do it, then show you with an undo) or *Silent*. You approve every step up.
 - **Guardrails.** Per-project caps on sends, live publishes and production data changes, a hold card when
@@ -55,11 +57,15 @@ keeps the chat bot (your coordinator) out of the loop wherever it can:
   coordinator turn in between. A bot asks you only about money, public sends, direction and taste; it
   decides merges, fixes and small product calls itself.
 - **Workers carry the work.** Tasks can wait on other tasks and check back on their own schedule, so no bot
-  has to babysit them. A long job runs as a chain of short cycles on the worker.
+  has to babysit them. A long job runs as a chain of short cycles on the worker. The sibling-note command
+  distinguishes a queued note from delivery and points you to the answer route for a waiting task.
 - **Instant wakes, not polling.** A worker claims new or answered work the moment it is queued. Bus messages
   wake a bot only when they need a reply; status-only notes wait for a digest.
+  A reminder for a task waiting on a bot follows that bot's chosen notice route.
 - **Status from the CLI, not from bot turns.** `swarmctl status`, `swarmctl worklog` and the bus digests
   answer "where are we?" without waking anyone.
+- **Code reviews focus on what the change breaks.** Reviewers group repeated findings, keep unresolved blockers on
+  rechecks, and still check the target branch and CI.
 - **The worker writes the result you read.** The worker that finishes a task leaves one simple artifact (a
   short page with pictures, or a clickable HTML report for a big deliverable); the coordinator links it and
   never relays raw reports ([worker card](docs/worker-card.md#the-worker-writes-its-own-artifact)).
@@ -143,6 +149,7 @@ Every decision you make writes one ledger row (kind, outcome, card id; never you
 strong-model routine reads each project's new signals and rewrites a short note (15 lines at most), keeps a
 few scoped rules, and proposes level-ups the server says are earned. Your own words never become a shared
 rule: a pass that copies them is refused. The next task gets the matching rules in `.task-context/rules.md`.
+Use `swarmctl rules list PROJECT --due` to find active rules that need a renewal review.
 An outcome goal per project (statement, metric, target, date) is confirmed only by you.
 
 ### Guardrails

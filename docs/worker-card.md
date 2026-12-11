@@ -29,6 +29,24 @@ artifact too ([review-queue.md](review-queue.md#link-the-artifact-not-the-report
 Today only the card asks for it. The engine side (serving `artifacts/index.html` from the backend, the report-writer
 task template and the card link) is ported from agent-control later.
 
+The worker skips Git LFS pointers in `artifacts/` and lists them in `ARTIFACTS-NOTE.txt`. A pointer is a reference,
+not the media itself. Fetch the real file in an authorized checkout before collecting it again. Other artifacts
+and the task report are still uploaded. Check the complete bytes being uploaded, not just the opening line,
+so files that quote a pointer are not skipped.
+
+## Files on resume
+
+The worker rebuilds `.task-context/attachments/` and `.task-context/parent/` from the current inbox on each
+launch, including when a follow-up reuses a folder. Copy anything you intend to keep into your work or artifacts;
+the generated copies are replaced. The worker stops preparation if it cannot refresh these folders safely,
+rather than starting with old files. It does not follow symlinks or delete nested directories there.
+
+## Shared job guidance
+
+The worker attaches one short [job skill](../skills/README.md) by explicit task kind, both at launch and on resume.
+It does not infer a skill from the brief, install tools or grant permissions. Project overlays and the worker card
+still supply the rules the task must follow.
+
 ## Project overlays
 
 A project can add its own hard rules: put them in `server/projects/<name>.md`. The worker picks the overlay by the

@@ -868,6 +868,15 @@ class Bus:
         except Exception as e:
             print("bus notice fallback failed", repr(e), file=sys.stderr, flush=True)
 
+    def fallback_wait_reminder(self, meta):
+        with self.s.tx():
+            task = self.s.one("SELECT * FROM tasks WHERE id = ? AND state = 'waiting' AND waiting_on = 'owner'",
+                              meta["task_id"])
+            if (task and task["owner"] == meta.get("owner") and task["attempts"] == meta.get("wait_attempt")
+                    and (task["waiting_since"] or task["updated_at"]) == meta.get("wait_since")):
+                payload = {key: value for key, value in meta.items() if key not in ("wait_since", "wait_attempt")}
+                self.be.queue_wait_reminder(payload)
+
     # ---------------- finish notices (agents.notices = 'bus') ----------------
     @staticmethod
     def notice_is_urgent(task):
@@ -881,8 +890,17 @@ class Bus:
             cmid = re.sub(r"[^A-Za-z0-9._:-]", "_", str(payload["idempotency_key"]))
             if len(cmid) > 100:
                 cmid = cmid[:35] + ":" + hashlib.sha256(cmid.encode()).hexdigest()[:48]
+            body = self.notice_body(task, payload)
+            if payload.get("event") == "task":
+                encoded_meta = json.dumps(payload)
+                if len(encoded_meta) > META_MAX or self.be.secret_hit(encoded_meta) or self.be.secret_hit(body):
+                    payload = {key: payload[key] for key in ("event", "event_id", "idempotency_key", "task_id", "state",
+                                                           "waiting_on", "notify_target") if key in payload}
+                    path = f"/tasks/{task['id']}"
+                    body = (f"[swarm] Task {task['id']} {task['state']}: notice details withheld. "
+                            f"Task: GET {path}. Report: GET {path}/report")
             st, data = self.send({"from": SYSTEM, "to": agent["name"], "thread": thread, "client_msg_id": cmid,
-                                  "body": self.notice_body(task, payload), "meta": payload, "urgent": self.notice_is_urgent(task),
+                                  "body": body, "meta": payload, "urgent": self.notice_is_urgent(task),
                                   "actionable": task.get("state") != "cancelled", "reply_expected": False})
             if st in (200, 201):
                 return True
@@ -892,6 +910,8 @@ class Bus:
         return False
 
     def notice_body(self, task, p):
+        if p.get("event") == "reminder":
+            return clean_body(self.be.scrub(p["text"]))[:BODY_MAX]
         lines = [f"[swarm] Task {task['id']} {p.get('state') or task['state']}/{p.get('outcome') or 'none'}: {p.get('title') or p.get('summary') or ''}"]
         if p.get("summary"):
             lines.append(p["summary"])
@@ -997,6 +1017,9 @@ class Bus:
                     # Alerts themselves (no task payload) are never alerted about, so this cannot loop.
                     meta = parse_meta(m["meta"]) or {}
                     if failed and m["actionable"] and meta.get("task_id"):
+                        if meta.get("event") == "reminder":
+                            self.fallback_wait_reminder(meta)
+                            continue
                         self.fallback_legacy_notice(meta)
                         to = self.s.one("SELECT * FROM agents WHERE name = ?", m["recipient"])
                         if to:

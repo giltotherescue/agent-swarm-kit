@@ -33,6 +33,11 @@ author's family is refused, a worker refuses to run a marked review on the autho
 marked review does not fall back to the other family (`SWARM_FALLBACK_PROVIDER`); it finishes as a normal limit and is
 retried later.
 
+PR review tasks do not inherit the parent task's workspace, session, report, artifacts, or work bundle. A recheck
+starts in a fresh workspace and model session on each claim, even if an older worker saved inherited context on the
+recheck itself. It gets the original must-fix brief and owner answers, not a saved next-step note. This keeps the worker from feeding one reviewer's
+conclusions into another review. Explicit attachments and messages to the review task are unchanged.
+
 ## Risk tiers
 
 | Tier | What | Review | Rounds (cap) |
@@ -65,8 +70,9 @@ impact, not the mechanism: a race, retry or interleaving still blocks if a plaus
 lose or corrupt data, take or grant money or access, skip auth, or break a common user or operator action. A blocking
 finding names that trigger in one or two sentences.
 
-Everything else is a **follow-up**: probe-only interleavings with no realistic trigger, leftover hardening, lint or docs
-false positives, contrived encodings after the realistic cases are fixed. Follow-ups do not start another fix round.
+Apart from base and CI checks, a new blocker must be introduced or materially worsened by the PR. Skip style, naming and
+preference nits. Keep substantive non-blocking issues as **follow-ups**; they do not start another fix round. Report a
+repeated pattern once with representative locations.
 
 The reviewer writes them under two headings in REPORT.md, `## Must-fix findings` and `## Follow-up findings`, each item
 with a `path:line`.
@@ -79,18 +85,23 @@ One full review per PR. After fixes, queue a recheck of that review:
 swarmctl review --recheck REVIEW_TASK_ID --owner app-bot
 ```
 
-The recheck gets only the earlier must-fix items. It verifies each one, and may raise a new must-fix only if the new
-issue itself meets the blocking bar. It may not raise new edge cases, races or hardening as blockers when they have no
+The recheck gets only the earlier must-fix items. It verifies each one, keeps every unresolved blocker, and does not
+reopen a fixed one without evidence of a regression. New findings still have to meet the blocking bar to fail the PR.
+Both reviews use the PR's actual target branch; a wrong base or unrelated commits
+from another branch block the PR. If the base cannot be checked, say so under Risks checked rather than assuming `main`.
+A recheck may not raise new edge cases, races or hardening as blockers when they have no
 realistic blocking impact; a race or retry with a plausible real-world trigger that meets the bar (a normal payment
 retry that now charges twice) is still must fix, with the trigger named. `swarmctl` refuses a
 recheck when the next round would pass the cap, and when the earlier review is not done or its report has no
 `## Must-fix findings` section (the result is unavailable; re-run it). When the earlier review had no must-fix items,
 `swarmctl` says "Ship it" only if the report is an explicit pass (every `## Must-fix findings` section is exactly
-`- None`, its Summary has "Ready to merge" alone on a line, and it never says "Do not merge" or the conditional "Merge
-after small fixes"), the PR is open, not a draft, and GitHub reports it mergeable with its branch rules satisfied
+`- None`, the first line is exactly `Verdict: PASS`, there is no second verdict, and the report does not contradict the
+pass), the PR is open, not a draft, and GitHub reports it mergeable with its branch rules satisfied
 (merge state `CLEAN` or `HAS_HOOKS`, no changes requested or review still required), the reviewed commit is still the
 PR's head, and CI on it passed with at least one check that actually succeeded (all skipped or neutral is not a pass;
 pending or failing is a no). It asks `gh pr view`. Otherwise it says why and gives no ship advice.
+Saved reports with the old prose format remain readable but no longer qualify for ship advice. Run a new review rather
+than editing a saved report to qualify.
 
 A recheck uses the earlier review's project, repository and PR; passing a different one is an error. It inherits the
 earlier review's restrictions: untrusted input stays untrusted, and a review queued without `--followup-issue` gives a

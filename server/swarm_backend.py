@@ -56,6 +56,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from zoneinfo import ZoneInfo
 
 import swarm_bus
+import swarm_codereview
 import swarm_gitlink
 import swarm_health
 import swarm_mcp
@@ -277,6 +278,7 @@ MIGRATE_COLUMNS = {
                     ("about", "INTEGER")],
     "notices": [("event", "TEXT"), ("notify_version", "INTEGER DEFAULT 0")],
     "workers": [("projects", "TEXT")],
+    "autonomy_rules": [("renewal_date", "TEXT")],
     # 0.8.0 Agent Bus: links a message typed into an orchestrator pane to its bus row; then the wake policy (agent-control 0027).
     "orchestrator_messages": [("bus_message_id", "INTEGER"),
                               # 0.8.1: an admin released a delivery-unknown hold for one more typing (counter, see release)
@@ -333,7 +335,7 @@ CREATE INDEX IF NOT EXISTS autonomy_rules_project ON autonomy_rules(project, sco
 # Bumped when the schema changes. 3 = project log (0.3.0). 4 = typed log records, rules, chains (0.3.0).
 # 7 = orchestrators (0.7.0). 8 = agent bus and wake policy (0.8.0). 9 = needs, siblings, safety, earned autonomy (0.9.0).
 # 10 = quarantine and sticky manager-level mark. 11 = proof of handoff for late worker receipts.
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 ACTIVITY_KINDS = ("activity", "shipped", "blocked", "decision")
 # Reserved owner for scripts/smoke-test.sh. Finish notices for it are dropped unless a bot with this id is registered.
 HEALTHCHECK_OWNER = "healthcheck"
@@ -809,7 +811,7 @@ class Backend:
         of the task it currently holds, even when another worker ran that parent. Never attachments or anything else."""
         if who["role"] == "task" and task_id != who["task"] and kind in ("report", "artifacts"):
             mine = self.own_task(who, who["task"])
-            if mine["parent_id"] and mine["parent_id"] == task_id:
+            if mine["parent_id"] == task_id and not swarm_codereview.is_pr_review(mine):
                 t = self.s.one("SELECT * FROM tasks WHERE id = ?", task_id)
                 if t:
                     return t
@@ -1635,7 +1637,7 @@ class Backend:
             out.update(self.autonomy.claim_extra(t))   # earned autonomy: levels and note (brief block), rules.md text
         except Exception as e:  # a read error must never fail the claim (the task already runs)
             print("autonomy claim extras skipped:", repr(e), file=sys.stderr, flush=True)
-        if t["parent_id"] and t["follow_up"]:
+        if t["parent_id"] and t["follow_up"] and not swarm_codereview.is_pr_review(t):
             p = self.s.one("SELECT * FROM tasks WHERE id = ?", t["parent_id"]) or {}
             rep = self.s.one("SELECT data FROM files WHERE task_id = ? AND kind = 'report' ORDER BY at DESC LIMIT 1", t["parent_id"])
             out["parent"] = {k: p.get(k) for k in ("id", "state", "workdir", "workspace_host", "session_provider", "session_model",
@@ -1934,8 +1936,8 @@ class Backend:
 
     def parent_bundle(self, who, task_id):
         t = self.own_task(who, task_id)
-        if not t["parent_id"] or not t["follow_up"]:
-            raise ApiError(404, "this task is not a follow-up")
+        if not t["parent_id"] or not t["follow_up"] or swarm_codereview.is_pr_review(t):
+            raise ApiError(404, "no parent work bundle is available to this task")
         f = self.s.one("SELECT data FROM files WHERE task_id = ? AND kind = 'bundle' ORDER BY at DESC LIMIT 1", t["parent_id"])
         if not f:
             raise ApiError(404, "the parent task saved no work bundle")
@@ -1963,6 +1965,12 @@ class Backend:
                        now(), now())
 
     # ---------- reminders, escalation, watchdog, retention ----------
+    def queue_wait_reminder(self, payload):
+        owner = self.bot(payload.get("owner"))
+        if owner and owner.get("notify_url"):
+            return self.queue_notice(payload["event_id"], owner, "owner", payload)
+        return self.queue_notice(payload["event_id"], self.chief(), "owner_not_registered", payload)
+
     def escalate(self):
         remind = env_int("SWARM_REMIND_HOURS", 12) * 3600
         esc = env_int("SWARM_ESCALATE_HOURS", 24) * 3600
@@ -1974,11 +1982,10 @@ class Backend:
                     eid = f"{t['id']}:reminder:{since}"
                     p = dict(self.payload(t, eid, "owner"), event="reminder",
                              text=f"Task {t['id']} has waited {age // 3600} hours for your answer.")
-                    owner = self.bot(t["owner"])
-                    if owner and owner.get("notify_url"):
-                        self.queue_notice(eid, owner, "owner", p)
-                    else:
-                        self.queue_notice(eid, self.chief(), "owner_not_registered", p)
+                    agent = self.bus.owner_agent(t["owner"])
+                    if not agent or not self.bus.send_notice(agent, t, dict(
+                            p, notify_target="bus", wait_since=since, wait_attempt=t["attempts"])):
+                        self.queue_wait_reminder(p)
                     self.s.run("UPDATE tasks SET reminded_at = ? WHERE id = ?", now(), t["id"])
                 if age >= esc and not t["escalated_at"]:
                     bot = t["owner"] or "unowned"
@@ -2025,10 +2032,17 @@ class Backend:
             flag = self.s.one("SELECT value FROM meta WHERE key = 'worker_silent_since'")
             if due and last < now() - WORKER_SILENT_SECONDS:
                 if not flag:
-                    self.s.run("INSERT OR REPLACE INTO meta(key, value) VALUES('worker_silent_since', ?)", str(last))
-                    self.alert(f"worker-silent:{last}", f"No worker has checked in for {(now() - last) // 60} minutes and "
-                                                        f"{due} task(s) are waiting to run. Check: systemctl status swarm-worker",
-                               "watchdog", event="watchdog")
+                    key = f"worker-silent:{last}"
+                    text = (f"No worker has checked in for {(now() - last) // 60} minutes and "
+                            f"{due} task(s) are waiting to run. Check: systemctl status swarm-worker")
+                    chief = self.chief()
+                    if chief:
+                        self.alert(key, text, "watchdog", event="watchdog")
+                        result = True
+                    else:
+                        result = self.bus.alert_to_agent(key, text)
+                    if result != "failed":
+                        self.s.run("INSERT OR REPLACE INTO meta(key, value) VALUES('worker_silent_since', ?)", str(last))
             elif flag and last >= now() - WORKER_SILENT_SECONDS:
                 self.s.run("DELETE FROM meta WHERE key = 'worker_silent_since'")
             default = env_int("SWARM_TASK_TIMEOUT", 14400)

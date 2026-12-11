@@ -19,6 +19,9 @@ This page explains how a task's result gets back to the bot that asked for it. T
 
 An owner cancelling its own task sends no notice. Nothing is sent while a task is queued or running. The reminder and escalation times are `SWARM_REMIND_HOURS` and `SWARM_ESCALATE_HOURS` in the settings file.
 
+When workers stop checking in and work is due, a setup without a Chief webhook gets the watchdog alert through its
+registered Agent Bus alert agent instead. This does not change routing for individual overdue tasks.
+
 Two fields tell a bot what it is looking at:
 
 - `event` says **what happened**: `task` (a task changed state), `item_answer` or `item_drop` (the human answered or dropped a Waiting on you item), `alert`, `test`, `reminder`, `escalated` or `watchdog`.

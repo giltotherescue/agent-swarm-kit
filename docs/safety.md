@@ -62,6 +62,7 @@ re-running checks. Old helper requests fail closed; the new helper can still rea
 An over-cap `outbound check` files one card in the review queue (`key` `safety:<request id>`, type `decision`, options
 "Let it go ahead" and "Keep it stopped"). The kit has no system filer, so the card is filed as the task's owner bot; your
 decision reaches that bot like any other, and the bot resumes the task (`swarmctl answer TASK_ID "..."`).
+The short title names the action; the ask and original declaration carry the full text and count for the decision.
 
 Some worker actions do not wait for approval. Review follow-up filing sends `allow_hold: false` on its outbound
 declaration, so the gate denies a new over-cap declaration without filing a card or spending any allowance.

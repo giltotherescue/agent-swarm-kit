@@ -173,6 +173,8 @@ class PromptBlockTest(unittest.TestCase):
         lines = text.strip().splitlines()
         self.assertLessEqual(len(lines), 10)  # separator + heading + 6 + more + how-to
         self.assertIn("Sibling check:", text)
+        self.assertIn("Queuing is not delivery", text)
+        self.assertIn("unconfirmed handoff under Open questions", text)
         self.assertNotIn("\x1b", text)
         self.assertTrue(all(len(ln) < 700 for ln in lines))
         import swarm_worker as w
@@ -199,7 +201,9 @@ class SpoolAndCliTest(unittest.TestCase):
 
     def test_cli_queues_and_agent_exec_reads_the_largest_unicode_records(self):
         big = "\U0001F600" * ss.MESSAGE_MAX
-        self.assertEqual(self.cli("message", "t2", big).returncode, 0)
+        result = self.cli("message", "t2", big)
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("not delivered yet", result.stdout)
         self.assertEqual(self.cli("promise", "\U0001F600" * ss.PROMISES_MAX).returncode, 0)
         self.assertEqual(self.cli("promise", "").returncode, 0)
         self.assertEqual(self.cli("promise", "x" * 501).returncode, 2)
@@ -211,6 +215,12 @@ class SpoolAndCliTest(unittest.TestCase):
                          [("message", "t2", ss.MESSAGE_MAX), ("promises", None, ss.PROMISES_MAX), ("promises", None, 0)])
         self.assertEqual(self.outbox(after=got["last"])["lines"], [])
         self.assertEqual(self.outbox(task="child")["lines"], [])  # a follow-up never resends its parent's spool
+
+    def test_help_explains_how_to_answer_a_waiting_task(self):
+        result = self.cli("--help")
+        self.assertEqual(result.returncode, 0)
+        self.assertIn("Waiting tasks reject peer notes", result.stdout)
+        self.assertIn("swarmctl answer", result.stdout)
 
     def test_listing_escapes_other_tasks_text_and_shows_refusals(self):
         with open(os.path.join(self.ctx, "siblings.json"), "w") as fh:
